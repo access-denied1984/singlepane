@@ -52,8 +52,12 @@ def pair(tmp_path, **kw):
 
 def test_list_tasks_equals_api(tmp_path):
     ctx = serve(tmp_path / "w")
+    Journal(REPOSITORY, 2, ctx.folder / "state").append({"step": "merge", "result": "ok", "data": {"pr": 2, "pr_url": "https://pr"}})
     status, expected = call(ctx, "GET", "/api/tasks")
-    assert status == 200 and expected and application.list_tasks(ctx) == expected
+    assert status == 200 and application.list_tasks(ctx) == expected
+    done = daemon.done_rows(ctx.loaded, ctx.daemon.state, ctx.daemon.facts(), daemon.week_start())
+    assert [row.reference for row in done] == [f"{REPOSITORY}#2"]
+    assert f"{REPOSITORY}#2" in json.dumps(expected) and len(expected) > len(done)
 
 
 def test_show_queue_equals_api(tmp_path):
@@ -181,3 +185,17 @@ def test_step_task_equals_engine_step(tmp_path, monkeypatch):
         assert len(added) == len(recorded(one)) - before
         assert added == Journal(REPOSITORY, 1, two.folder / "state").read()[before:]
     assert [(role, number) for role, number, handle in two.engine.agent.starts][:1] == [("worker", 1)]
+
+
+def test_step_task_returns_no_entries_while_another_step_runs(tmp_path, monkeypatch):
+    ctx = serve(tmp_path / "w", until="branch")
+    journal = Journal(REPOSITORY, 1, ctx.folder / "state")
+    real = run.step
+
+    def meanwhile(engine, ref):                              # the step holding the lock writes before ours returns
+        journal.append({"step": "worker", "result": "started"})
+        return real(engine, ref)
+
+    monkeypatch.setattr(run, "step", meanwhile)
+    with run.locked(journal.path.with_suffix(".lock")):
+        assert application.step_task(ctx, REFERENCE) == {"entries": []}

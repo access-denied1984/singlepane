@@ -13,7 +13,7 @@ from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
-from singlepane.engine.ports import Facts, Pr, Task
+from singlepane.engine.ports import Facts, Task
 from tests.engine.golden import oracle
 from tests.product.world import Agent, Git, Host, Tracker, World
 

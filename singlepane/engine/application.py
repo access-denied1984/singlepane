@@ -2,7 +2,8 @@
 API handlers receive. Each calls what its handler calls and returns the same JSON; where the handler answers an error status, it raises:
 `api.UnknownRepository` (404), `ValueError` (400), `inbox.AnswerError` or its `inbox.BadOption` (409).
 """
-from . import api, api_json, daemon, inbox, run
+from . import api, api_json, inbox, run
+from .decisions import Wait
 
 
 def list_tasks(ctx) -> list[dict]:
@@ -12,8 +13,7 @@ def list_tasks(ctx) -> list[dict]:
 
 def show_queue(ctx) -> dict:
     """`GET /api/queue`."""
-    rows = daemon.task_rows(ctx.loaded, ctx.daemon.engines(), ctx.daemon.state, ctx.daemon.facts())
-    return api_json.queue(ctx.loaded, rows)
+    return api.get_queue(ctx, {}, {}, b"")[1]
 
 
 def list_inbox(ctx) -> list[dict]:
@@ -66,10 +66,11 @@ def task_history(ctx, ref: str) -> dict:
 
 
 def step_task(ctx, ref: str) -> dict:
-    """One decision and step of the task, as `singlepane engine step` does: `{"entries": [...]}`, the journal entries it added
-    (none when it only waits, or another step of the task is running)."""
+    """One decision and step of the task, as `singlepane engine step` does: `{"entries": [...]}`, the entries the journal gained during
+    the call (an owner's answer recorded meanwhile is among them); none when another step of the task is running."""
     engine, found = api.locate(ctx, ref)
     journal = inbox.journal_of(engine, found)
     before = len(journal.read())
-    run.step(engine, found)
+    if run.step(engine, found).decision == Wait("busy"):       # what the journal gained is the other step's
+        return {"entries": []}
     return {"entries": journal.read()[before:]}
