@@ -155,6 +155,11 @@ def dependency_order(tracker, members):
         ordered.append(ready[0])
 
 
+def row_mark(task):
+    """The mark of change of a task's list row: its update time, state and status."""
+    return f"{task.updated}|{task.state}|{task.status}"
+
+
 def tracker_queue(engine, workflow, since, queue):
     """The tasks of the tracker's queue as references of `workflow`, in the order of the queue, and its epics as groups; the version of a task is the mark of its entry in the list (its update time, state and status).
     `queue` is what the daemon read this poll (`QueueRead`): the order comes from its tree, no read is made here; None (the read failed) finds nothing."""
@@ -163,7 +168,7 @@ def tracker_queue(engine, workflow, since, queue):
     prefix = engine.loaded.workflow_value(engine.repository, workflow, "prefix") or ""
     text = lambda id: Ref(engine.repository, workflow, str(id), prefix).text()
     entries = queue.entries
-    marks = {entry.task.number: f"{entry.task.updated}|{entry.task.state}|{entry.task.status}" for entry in entries if entry.kind == "task"}
+    marks = {entry.task.number: row_mark(entry.task) for entry in entries if entry.kind == "task"}
     numbers, epics = queue_tree.ordered(queue.tree)
     ids = {str(queue_tree.key(entry.epic.id)): entry.epic.id for entry in entries if entry.kind == "epic"}
     epic_marks = {text(entry.epic.id): (entry.epic.id, entry.epic.updated) for entry in entries if entry.kind == "epic"}
