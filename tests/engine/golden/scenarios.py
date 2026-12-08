@@ -34,34 +34,34 @@ class Played:
 
 def run_moves(scenario, step=run.step):
     with tempfile.TemporaryDirectory(prefix=PREFIX) as folder:
-        fake = fakes.build(Path(folder))
+        fake = fakes.build(Path(folder), scenario.workflow)
         for move in scenario.moves:
             apply(fake, move, step)
-        return Played(Journal(fakes.REPOSITORY, fakes.NUMBER, Path(folder) / "state").read(), fake.world)
+        return Played(Journal(fake.repository, fake.name, Path(folder) / "state").read(), fake.world)
 
 
 def apply(fake, move, step):
     engine, world = fake.engine, fake.world
     if move.kind == "step":
         for _ in range(move.arg or 1):
-            step(engine, fakes.TASK)
+            step(engine, fake.ref)
     elif move.kind == "world":
         move.arg(world)
     elif move.kind == "answer":
         option, text = move.arg
-        inbox.record(engine, fakes.TASK, option, text)
+        inbox.record(engine, fake.ref, option, text)
     elif move.kind == "crash":
         world.crash = move.arg
         try:
-            step(engine, fakes.TASK)
-        except fakes.Crash:
+            step(engine, fake.ref)
+        except fake.Crash:
             pass
         else:
             raise AssertionError(f"the engine did not die at {move.arg!r}")
         finally:
             world.crash = None
     elif move.kind == "settings":
-        engine.loaded = fakes.load(fake.tmp, move.arg)
+        fake.settings(move.arg)
     else:
         raise ValueError(f"not a move: {move.kind!r}")
 
