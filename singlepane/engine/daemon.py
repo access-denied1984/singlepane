@@ -1351,7 +1351,7 @@ class Daemon:
         return next((one for one in api_json.items(self.state, self.engines().get, self.facts().get) if one["qid"] == qid), None)
 
     def answer_tap(self, qid, option, user):
-        """What an adapter's tap does (C3, C4): `option` is a choice key (`a:<id>`: `inbox.record_choice`; `e:<option>`: `inbox.answer_qid`) or
+        """What an adapter's tap does (C3, C4): `option` is a choice key (`a:<id>`: `inbox.record_choice`; `c:<n>`: `inbox.record_custom`; `e:<option>`: `inbox.answer_qid`) or
         an engine option as it is (a bridge adapter); `ok`, or `already answered`."""
         repository = qid.rpartition("@")[0].rpartition("#")[0]
         engine = self.engine(repository)
@@ -1360,6 +1360,8 @@ class Daemon:
         try:
             if option.startswith("a:"):
                 inbox.record_choice(engine, qid, option[2:], None)
+            elif option.startswith("c:"):
+                inbox.record_custom(engine, qid, option)
             else:
                 inbox.answer_qid(engine, qid, option[2:] if option.startswith("e:") else option)
         except inbox.AnswerError as error:
