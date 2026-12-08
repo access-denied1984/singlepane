@@ -157,3 +157,10 @@ def test_notify_is_read_and_with_write_one_item_is_sent(setup):
     found = outcomes(adapter_check.check(loaded, "file", "demo", 1, None, True))
     assert found[("notify", "taps")] == found[("notify", "send")] == "passed"
     assert len(notes.read_text().splitlines()) == 1
+
+
+def test_adapter_check_reads_epic_members(setup):
+    found = outcomes(check(setup, task=1))
+    assert found[("tracker", "epic_members")] == "passed"
+    setup.data.write_text(json.dumps({"tasks": [{**DATA["tasks"][3], "epic": None}], "epics": [], "mentions": []}))
+    assert outcomes(check(setup, task=7))[("tracker", "epic_members")] == "not exercised"

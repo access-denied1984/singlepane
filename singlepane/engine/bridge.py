@@ -527,6 +527,9 @@ class TrackerProxy:
     def epic_tasks(self, id):
         return self._call("epic_tasks", id=id)
 
+    def epic_members(self, id):
+        return self._call("epic_members", lambda found: [_task(one) for one in found], id=id)
+
     def epic_of(self, number):
         return self._call("epic_of", number=number)
 

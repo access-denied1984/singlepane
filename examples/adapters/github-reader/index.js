@@ -50,6 +50,7 @@ const tracker = {
   closing_reference: async ({number}) => `Closes #${number}`,
   epic: async ({id}) => { throw new Failure(`no epic ${id}`, "not_found"); },
   epic_tasks: async () => [],
+  epic_members: async () => [],
   epic_of: async () => null,
   mentions: async () => [],
   mention: async () => null,

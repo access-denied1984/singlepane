@@ -450,3 +450,17 @@ def test_bridge_task_labels_of_a_wrong_type_are_invalid(setup):
     with pytest.raises(TrackerError, match="labels") as caught:
         tracker_of(setup).task(1)
     assert caught.value.kind == "other"
+
+
+def test_bridge_epic_members_round_trip(setup):
+    data = json.loads(setup.data.read_text())
+    data["tasks"][1].update(open_blockers=0, blockers_total=1, subtasks=0)
+    setup.data.write_text(json.dumps(data))
+    tracker = tracker_of(setup)
+    members = tracker.epic_members("E1")
+    assert [one.number for one in members] == [1, 2] and all(isinstance(one, Task) for one in members)
+    assert (members[1].open_blockers, members[1].blockers_total, members[1].subtasks) == (0, 1, 0)
+    assert (members[0].open_blockers, members[0].subtasks) == (None, None)       # an adapter that omits the counts
+    tracker.close(2, "completed")
+    assert [(one.number, one.state) for one in tracker.epic_members("E1")] == [(1, "open"), (2, "closed")]     # closed members are kept
+    assert tracker.epic_members("nope") == []
