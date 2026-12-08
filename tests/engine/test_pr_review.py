@@ -3,7 +3,8 @@ import subprocess
 from pathlib import Path
 
 from singlepane.engine import ports, refs, run, settings
-from singlepane.engine.decide import End, Step, Workflow, decide
+from singlepane.engine.decide import Workflow, decide
+from singlepane.engine.decisions import End, Step
 from singlepane.engine.works_on import SOURCES, WORKS_ON
 
 REPOSITORY = "o/r"
@@ -123,7 +124,7 @@ import pytest
 
 from singlepane.engine import inbox, providers
 from singlepane.engine.agent import FINISHED, UNKNOWN
-from singlepane.engine.decide import Ask, End, Wait
+from singlepane.engine.decisions import Ask, End, Wait
 from singlepane.engine.inbox import AnswerError
 from singlepane.engine.journal import Journal
 

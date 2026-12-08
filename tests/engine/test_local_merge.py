@@ -10,7 +10,8 @@ import pytest
 
 from singlepane.engine import decide, inbox, run, settings, works_on
 from singlepane.engine.adapters import git as git_module
-from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
+from singlepane.engine.decide import Workflow
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Facts, LockTimeout, Pr
 from singlepane.engine.vocabulary import ENGINE_OWN
