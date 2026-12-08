@@ -511,3 +511,30 @@ def test_attach_failure_raises(parent, child):
     with pytest.raises(forgejo.TrackerError):
         tracker.attach(parent, child)
     assert server.writes == []
+
+
+# ---- create_task and attach: recorded in anon/harness-sandbox (fixtures/forgejo/create_attach.json)
+
+ATTACH = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "create_attach.json").read_text())
+
+
+def test_create_task_and_attach_on_the_recorded_answers():
+    """Each call is the next recorded one, with its body: create, attach, attach again, a same-title create, the read-back."""
+    left = list(ATTACH["calls"])
+
+    def fetch(method, url, headers, body):
+        call = left.pop(0)
+        assert (method, url, json.loads(body) if body else None) == (call["method"], call["url"], call["request"])
+        return call["status"], dict(call["headers"]), json.dumps(call["body"]).encode()
+
+    tracker = forgejo.ForgejoTracker(ATTACH["repository"], forgejo.Transport(lambda: "t0ken", fetch, API), STATUSES, "status/",
+                                     "Part of #{number}")
+    parent, child, twin = (ATTACH["numbers"][key] for key in ("parent", "child", "twin"))
+    assert tracker.create_task("q7b recorded parent", "The parent of the recording.") == parent
+    assert tracker.create_task("q7b recorded child", "The child of the recording.") == child
+    assert tracker.attach(parent, child) is True
+    assert tracker.attach(parent, child) is False
+    assert tracker.create_task("q7b recorded child", "The child of the recording.") == twin != child
+    assert tracker.epic_of(child) == str(parent) and tracker.epic_tasks(parent) == [child]
+    with pytest.raises(forgejo.TrackerError):
+        tracker.attach(parent, 999999)
