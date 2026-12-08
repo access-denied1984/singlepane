@@ -13,6 +13,7 @@ html { font-family: var(--ion-font-family, system-ui, sans-serif); }
 :root { --line: #8884; --bad: #c0392b; }
 * { box-sizing: border-box; }
 main { padding: 1rem; max-width: 60rem; margin: 0 auto; }
+main[aria-busy="true"]::before { content: ""; display: block; position: sticky; top: 0; height: 2px; margin-bottom: -2px; background: var(--ion-color-primary); }
 h3 { font-size: 1rem; margin: .8rem 0 .3rem; }
 input, select { font: inherit; padding: .3rem .6rem; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; }
 button { font: inherit; padding: .3rem .6rem; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
