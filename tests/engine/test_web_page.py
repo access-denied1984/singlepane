@@ -303,7 +303,7 @@ def test_a_role_instruction_is_saved_with_its_version_and_reset(settings_screen)
 
 
 def test_mini_app_link(tmp_path):
-    """The Open button's URL (api, qid, choice in its fragment) opens a session with Telegram's initData and the Inbox screen with the choice selected."""
+    """The Open button's URL (api, qid, choice in its fragment) opens a session with Telegram's initData and the question with the choice selected and Send enabled (nothing sent)."""
     import shutil
     import subprocess
     from urllib.parse import parse_qs, unquote
@@ -319,7 +319,8 @@ def test_mini_app_link(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
     found = json.loads(done.stdout.strip().splitlines()[-1])
     assert found["session"] == ["init=1"] and (found["qid"], found["choice"]) == ("a/b#5@1", "a:worker-runs") and found["cleared"] == 1
-    assert found["confirm_for_choice"] and found["confirm_for_old_option"] and not found["confirm_for_qid_only"]
+    assert found["opened"] and found["chosen_selected"] == "a:worker-runs" and found["chosen_send"]["enabled"] and found["chosen_posts"] == 0
+    assert found["plain_selected"] == "a:me" and found["old_selected"] == "e:stop" and not found["none_opened"]
 
 
 @pytest.fixture(scope="module")
@@ -413,3 +414,65 @@ def test_report_limits_not_recorded_and_caveat(report_screen):
 def test_report_fixes_scope_label(report_screen):
     assert report_screen["fixes_scope"] and report_screen["scope_without_fixes"]
     assert report_screen["since_shown"] and report_screen["since_hidden"] and report_screen["cause_rows"]
+
+
+@pytest.fixture(scope="module")
+def inbox_screen():
+    return node_json("page_inbox.js", WEB)
+
+
+def test_inbox_lists_one_row_per_item_with_the_badge_of_its_kind(inbox_screen):
+    assert inbox_screen["list_rows"] == 3 and inbox_screen["list_badges"] == ["question", "merge", "notice"]
+    assert inbox_screen["list_open"] == ["question", "o/r#1@1"] and inbox_screen["list_count"] == ["count", 3]
+    assert inbox_screen["list_epics"][0] == ["The epic · 2 of 5 · #3"] and inbox_screen["list_empty"] == "Nothing is asked of you."
+
+
+def test_question_shows_text_lines_and_the_choices_in_order(inbox_screen):
+    for part in ("Who runs the live check?", "docs written", "live check", "in a separate folder", "the agent's full text"):
+        assert part in inbox_screen["q_text"]
+    assert [r["value"] for r in inbox_screen["q_radios"]] == ["a:worker", "a:me", "e:stop", "e:one more round", "own"]
+    assert "Recommended" in inbox_screen["q_radios"][0]["text"] and "Recommended" not in inbox_screen["q_radios"][1]["text"]
+    assert "Stop task" in inbox_screen["q_radios"][2]["text"] and "One more round" in inbox_screen["q_radios"][3]["text"]
+    assert "Own answer" in inbox_screen["q_radios"][4]["text"]
+    assert inbox_screen["q_selected"] == "a:worker" and inbox_screen["q_send_enabled"] and inbox_screen["q_send_label"].strip() == "Send"
+
+
+def test_own_answer_shows_the_text_field_and_needs_text(inbox_screen):
+    assert inbox_screen["q_own_hidden"] == "none" and inbox_screen["q_own_shown"] == ""
+    assert inbox_screen["q_own_empty_disabled"] and inbox_screen["q_own_filled_enabled"]
+    assert inbox_screen["q_posted_before_send"] == 0
+    assert inbox_screen["q_own_post"] == [["/api/answer", {"qid": "o/r#1@1", "choice": {"text": "do it by hand"}}]]
+    assert inbox_screen["q_after_send"] == {"backs": 1, "refreshed": True}
+
+
+def test_send_posts_a_choice_for_agent_options_and_an_option_for_engine_ones(inbox_screen):
+    assert inbox_screen["q_agent_post"] == [["/api/answer", {"qid": "o/r#1@1", "choice": {"option": "me"}}]]
+    assert inbox_screen["q_engine_post"] == [["/api/answer", {"qid": "o/r#1@1", "option": "one more round"}]]
+
+
+def test_item_without_a_question_shows_its_choices(inbox_screen):
+    assert [r["value"] for r in inbox_screen["m_radios"]] == ["e:yes", "e:no", "e:stop"]
+    assert [r["text"].strip() for r in inbox_screen["m_radios"]] == ["Approve", "Send back", "Stop task"]
+    assert inbox_screen["m_selected"] is None and not inbox_screen["m_send_enabled"] and inbox_screen["m_own"] == 0
+    assert inbox_screen["m_pr"] == ["https://pr/2"]
+
+
+def test_already_answered_is_said_and_the_list_read_again(inbox_screen):
+    assert inbox_screen["conflict"] == {"noticed": ["Already answered; the list was read again."], "backs": 1, "refreshed": True}
+
+
+def test_a_link_selects_its_choice_and_sends_nothing(inbox_screen):
+    assert inbox_screen["link_selected"] == "a:me" and inbox_screen["link_posts"] == 0 and inbox_screen["link_send_enabled"]
+    assert inbox_screen["link_consumed"] is None
+    assert inbox_screen["link_bare_selected"] == "a:worker" and inbox_screen["link_gone_selected"] == "a:worker"
+
+
+def test_a_notice_has_one_seen_button(inbox_screen):
+    assert inbox_screen["n_radios"] == 0 and inbox_screen["n_button"].strip() == "Seen" and inbox_screen["n_enabled"]
+    assert inbox_screen["n_post"] == [["/api/answer", {"qid": "o/r#0@3", "option": "seen"}]]
+
+
+def test_epic_line_follows_the_epic(inbox_screen):
+    assert inbox_screen["epic_line"] == ["The epic · 2 of 5 · #3"]
+    assert len(inbox_screen["epic_unread"]) == 1 and "not read yet" in inbox_screen["epic_unread"][0]
+    assert inbox_screen["epic_none"] == 0 and inbox_screen["epic_none_task"] == 0
