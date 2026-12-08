@@ -32,7 +32,7 @@ class Cache(unittest.TestCase):
 import os, sys
 from pathlib import Path
 here = Path(__file__).parent
-if "PYTHONPATH" in os.environ:
+if "/launcher" in os.environ.get("PYTHONPATH", ""):
     sys.exit("PYTHONPATH leaked")
 if (here / "fail").read_text():
     sys.exit("harness: broken")

@@ -203,6 +203,7 @@
   "inbox.own_answer": "Свой ответ",
   "inbox.own_placeholder": "Напишите, что сделать",
   "inbox.already_answered": "Уже отвечено; список прочитан заново.",
+  "inbox.unreadable": "Вопрос агента не удалось прочитать: {reason}",
   "inbox.raw": "Что написал агент целиком",
   "inbox.epic": "{title} · {done} из {all}",
   "inbox.position": "#{position}",
