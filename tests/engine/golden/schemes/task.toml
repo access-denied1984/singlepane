@@ -353,7 +353,7 @@ order = 0
 phase = "before"
 when = "pr != null && wanted != '' && base != wanted && (!visited('final') || result('merge') == 'behind' || result('merge') == 'changed') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
 to = "retarget"
-order = 3
+order = 0
 return = true
 via = "retarget"
 

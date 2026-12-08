@@ -451,3 +451,47 @@ def test_a_conflict_of_a_redone_merge_before_the_worker_ran_does_not_skip_the_wo
     journal = EARLY[:3] + CONFLICT_RUN + [e("merge base", "ok", via="redo")]
     assert decide_task(facts(), journal) == plain(Step("worker"))
     assert decide_task(facts(), journal + RETRIED) == plain(Step("worker"))
+
+
+# ---- a base that moved under a conflict
+
+APPROVED = CHECKED[5:] + [e("owner yes on merge", "yes", "h1", "owner")]
+WORKER_AT_LIMIT = EARLY[:3] + RESOLVES + CHECKED[4:]
+WRONG_BASE = {
+    "the worker has rounds left": CHECKED,
+    "the worker is at its round limit": WORKER_AT_LIMIT,
+    "the conflicts are at their limit": EARLY + CONFLICT_RUN * 5,
+}
+
+
+@pytest.mark.parametrize("name", WRONG_BASE)
+def test_a_wrong_base_is_retargeted_before_a_conflict_of_a_moved_base_is_handled(name):
+    found = facts(wanted="other", conflict=True, base_ahead=1, **PR)
+    assert interpret.decide(SCHEME, found, WRONG_BASE[name], LIVE)[0] == Step("retarget", via="retarget")
+
+
+# The merge gate holds the run on the unanswered threads: the `after` conflict interrupts do not act there, only the `redo` ones.
+HELD_GATE = dict(needs_work=(("t", "c", "u"),), **PR)
+
+
+def held(journal, base_ahead, loaded=SCHEME):
+    return interpret.decide(loaded, facts(conflict=True, base_ahead=base_ahead, **HELD_GATE), journal, LIVE)[0]
+
+
+def test_a_conflict_of_a_moved_base_goes_to_the_worker_while_a_gate_holds():
+    journal = CHECKED + APPROVED[-1:]
+    assert plain(held(journal, 0)) == plain(Wait("merge: needs_work"))
+    assert plain(held(journal, 1)) == plain(Step("worker"))
+
+
+def test_a_conflict_of_a_moved_base_asks_at_the_worker_limit_while_a_gate_holds():
+    journal = WORKER_AT_LIMIT + APPROVED[-1:]
+    assert plain(held(journal, 0)) == plain(Wait("merge: needs_work"))
+    assert plain(held(journal, 1)) == plain(Ask("worker: round limit", WORKER_LIMIT))
+
+
+def test_a_conflict_of_a_moved_base_asks_at_the_conflict_limit_while_a_gate_holds():
+    journal = EARLY + CONFLICT_RUN * 2 + CHECKED[5:] + APPROVED[-1:]
+    workflow = conflicts_of(2)
+    assert plain(held(journal, 0, workflow)) == plain(Wait("merge: needs_work"))
+    assert plain(held(journal, 1, workflow)) == plain(Ask("base conflict: round limit", CONFLICT_LIMIT))
