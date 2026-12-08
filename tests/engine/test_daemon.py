@@ -1531,6 +1531,20 @@ def test_failed_blockers_read_keeps_old_blockers(machine):
     assert found.read_queue(engine, REPOSITORY).nodes[2].blockers == (3,)
 
 
+def test_failed_blockers_read_is_tried_again(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.add(2, 2, 2)
+    tracker.blocked[2] = [3, 1]
+    tracker.down = {"blockers"}
+    found.read_queue(engine, REPOSITORY)
+    tracker.down = set()
+    tracker.calls.clear()
+    found.read_queue(engine, REPOSITORY)                    # the edge is still unread: the next poll reads it
+    assert [c for c in tracker.calls if c[0] == "blockers"] == [("blockers", 2)]
+    assert found.trees[REPOSITORY].nodes[2].blockers == (3, 1)
+
+
 def test_tree_survives_restart(machine):
     tracker, found, engine = tree_world(machine)
     found.read_queue(engine, REPOSITORY)

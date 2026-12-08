@@ -679,7 +679,11 @@ class Daemon:
             except Exception as error:
                 self.log(f"engine: {repository}#{number}: the blockers were not read: {error}")
                 if old is not None and number in old.nodes and old.nodes[number].blockers is not None:
-                    tree = queue_tree.with_blockers(tree, number, old.nodes[number].blockers)
+                    # the old blockers stay with the old counts, so the next poll sees the row's counts changed and reads again
+                    before = old.nodes[number]
+                    kept = replace(tree.nodes[number], blockers=before.blockers, open_blockers=before.open_blockers,
+                                   blockers_total=before.blockers_total)
+                    tree = replace(tree, nodes={**tree.nodes, number: kept})
         for number in queue_tree.outside_due(tree):
             try:
                 tree = queue_tree.with_outside(tree, tracker.task(number))
