@@ -51,6 +51,7 @@ import signal
 import sys
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -264,6 +265,7 @@ class Known:
     retry: bool = False             # try again at the next poll (a failure, or a wait that nothing outside will end)
     facts: object = None            # the facts of that read (`ports.Facts`): what the lists and reports show; None before the first read
     pr: object = None               # the open PR of the reference's branch at that read (`ports.Pr`), None when it has none
+    confirmed_at: float = 0.0       # when a restart took the stored facts for current, the list row being the stored one: counts as a read for the quiet interval
     rested: bool = False            # the queue tree held it waiting at the last poll: no facts were read
 
     @property
@@ -402,6 +404,10 @@ class Daemon:
             if (before := self.stored.references.get(reference)) is not None and before.facts is not None:    # a restart: the lists keep what was read before it
                 self.known[reference].facts, self.known[reference].pr, self.known[reference].read_at = before.facts, before.pr, before.read_at
                 self.known[reference].held = before.facts.blocked
+                if (task := before.facts.task) is not None:
+                    self.known[reference].version = works_on.row_mark(task)    # the mark `tracker_queue` gives its row: an unchanged row is no news
+                    # confirmed at a staggered moment of the last quiet interval, so the restored tasks do not all fall due in one tick
+                    self.known[reference].confirmed_at = self.clock() - self.value("daemon.quiet_poll_interval") * (zlib.crc32(reference.encode()) % 1000) / 1000
             self.sequence[reference] = next(self.discovered)
             self.wake(reference, why)
         return self.known[reference]
@@ -721,7 +727,7 @@ class Daemon:
         for reference, known in list(self.known.items()):
             if known.repository != repository or known.ended or reference in self.busy or reference in self.flying:
                 continue
-            unchanged = not news.get(reference) and self.clock() - known.read_at < self.value("daemon.quiet_poll_interval")
+            unchanged = not news.get(reference) and self.clock() - max(known.read_at, known.confirmed_at) < self.value("daemon.quiet_poll_interval")
             # a listed entry that did not change is not read further (while it waits for no checks and no blocker, which the list does not show)
             listed = reference in marked and known.facts is not None and known.facts.checks != "pending" and not known.held
             waits = self.waits_in_tree(repository, engine, known)
