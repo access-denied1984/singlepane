@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import agents, processes, settings
+from singlepane.engine import agents, processes, run, settings
 from singlepane.engine.adapters import claude_agent, codex_agent, hermes_agent
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -664,17 +664,15 @@ def test_adapter_env_tmpdir_wins(runner):
 def test_check_command_gets_tmpdir(runner):
     found = runner("check")
     start(found, "h", "echo $TMPDIR", runner.folder)
-    assert output_of(found, "h") == str(runner.folder / ".singlepane" / "tmp")
+    assert output_of(found, "h") == str(runner.folder.resolve() / ".singlepane" / "tmp")
 
 
 def test_tmpdir_is_ignored_by_git(runner):
-    import subprocess
     subprocess.run(["git", "init", "-q", str(runner.folder)], check=True)
+    run.keep_result_out_of_git(runner.folder)
     found = runner()
     start(found, "h", "touch $TMPDIR/x", runner.folder)
     output_of(found, "h")
-    (runner.folder / "tracked").write_text("x")
-    exclude = runner.folder / ".git" / "info" / "exclude"
-    exclude.write_text(exclude.read_text() + "\n.singlepane/\n")
+    assert (runner.folder / ".singlepane" / "tmp" / "x").exists()
     status = subprocess.run(["git", "-C", str(runner.folder), "status", "--porcelain"], capture_output=True, text=True).stdout
-    assert ".singlepane" not in status and "tracked" in status
+    assert ".singlepane" not in status
