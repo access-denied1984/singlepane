@@ -248,7 +248,7 @@ def sub_issue_rows(number):
 
 def test_github_queue_types_an_issue_with_sub_issues_as_an_epic_and_epic_of_names_its_parent_by_id():
     tracker, _, _ = gh.make({
-        ("GET", gh.url("/issues?state=open&labels=status%2Fready&per_page=100")): (200, [gh.issue(7, ["status/ready"]), gh.issue(12, ["status/ready"])]),
+        ("GET", gh.url("/issues?state=open&labels=status%2Fready&per_page=100")): (200, [gh.issue(7, ["status/ready"]), {**gh.issue(12, ["status/ready"]), "sub_issues_summary": {"total": 2, "completed": 0, "percent_completed": 0}}]),
         ("GET", gh.url("/issues/7/sub_issues?per_page=100")): (200, []),
         ("GET", gh.url("/issues/12/sub_issues?per_page=100")): (200, sub_issue_rows(12)),
         ("GET", gh.url("/issues/12")): (200, gh.issue(12, ["status/ready"]))}, gh.STATUSES)
