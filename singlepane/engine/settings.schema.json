@@ -752,6 +752,267 @@
                 }
               ]
             }
+          },
+          "start": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A scheme workflow: the id of the node it starts at."
+          },
+          "on_end": {
+            "type": "string",
+            "description": "A scheme workflow: the action run once when the round ends (a key of `ACTIONS`); empty: none."
+          },
+          "nodes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "enum": [
+                    "role",
+                    "command",
+                    "action",
+                    "ask",
+                    "wait",
+                    "xor",
+                    "fork",
+                    "join",
+                    "end"
+                  ],
+                  "description": "What the node is."
+                },
+                "role": {
+                  "type": "string"
+                },
+                "do": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "recommended": {
+                  "type": "string"
+                },
+                "shows": {
+                  "type": "string"
+                },
+                "auto_yes": {
+                  "type": "string"
+                },
+                "why": {
+                  "type": "string"
+                },
+                "why_from": {
+                  "type": "string"
+                },
+                "legacy": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "next": {
+                  "type": "string"
+                },
+                "on_limit": {
+                  "type": "string"
+                },
+                "until": {
+                  "type": "string"
+                },
+                "done_when": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "object",
+                  "description": "The arguments of the action, validated by the action."
+                },
+                "run": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "env": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "resets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "passes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "per": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "options": {
+                  "type": "array",
+                  "maxItems": 3,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "The owner's answers of an ask: at most three, each of one to three words."
+                },
+                "timeout": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "max_visits": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "repeat": {
+                  "type": "string",
+                  "minLength": 1,
+                  "enum": [
+                    "safe"
+                  ]
+                },
+                "approves": {
+                  "type": "string",
+                  "minLength": 1,
+                  "enum": [
+                    "head",
+                    "target"
+                  ]
+                },
+                "interruptible": {
+                  "type": "boolean",
+                  "description": "A `wait` node an interrupt may leave."
+                },
+                "join": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "of": {
+                      "type": "string",
+                      "description": "The id of the `fork` this join collects."
+                    }
+                  }
+                },
+                "disabled": {
+                  "type": "boolean",
+                  "description": "true: the node of a lower layer is removed."
+                }
+              }
+            }
+          },
+          "edges": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "when": {
+                  "type": "string"
+                },
+                "via": {
+                  "type": "string"
+                },
+                "limit_of": {
+                  "type": "string"
+                },
+                "order": {
+                  "type": "integer"
+                },
+                "return": {
+                  "type": "boolean"
+                },
+                "disabled": {
+                  "type": "boolean",
+                  "description": "true: the edge of a lower layer is removed."
+                }
+              }
+            }
+          },
+          "interrupts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "phase": {
+                  "type": "string",
+                  "minLength": 1,
+                  "enum": [
+                    "first",
+                    "before",
+                    "after"
+                  ]
+                },
+                "when": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "via": {
+                  "type": "string"
+                },
+                "after_abort": {
+                  "type": "string"
+                },
+                "order": {
+                  "type": "integer"
+                },
+                "return": {
+                  "type": "boolean"
+                },
+                "reset_on": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "node": {
+                      "type": "string"
+                    },
+                    "result": {
+                      "type": "string"
+                    },
+                    "clean": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "disabled": {
+                  "type": "boolean",
+                  "description": "true: the interrupt of a lower layer is removed."
+                }
+              }
+            }
           }
         }
       }
@@ -1691,6 +1952,267 @@
                         }
                       }
                     ]
+                  }
+                },
+                "start": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A scheme workflow: the id of the node it starts at."
+                },
+                "on_end": {
+                  "type": "string",
+                  "description": "A scheme workflow: the action run once when the round ends (a key of `ACTIONS`); empty: none."
+                },
+                "nodes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "minLength": 1,
+                        "enum": [
+                          "role",
+                          "command",
+                          "action",
+                          "ask",
+                          "wait",
+                          "xor",
+                          "fork",
+                          "join",
+                          "end"
+                        ],
+                        "description": "What the node is."
+                      },
+                      "role": {
+                        "type": "string"
+                      },
+                      "do": {
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "recommended": {
+                        "type": "string"
+                      },
+                      "shows": {
+                        "type": "string"
+                      },
+                      "auto_yes": {
+                        "type": "string"
+                      },
+                      "why": {
+                        "type": "string"
+                      },
+                      "why_from": {
+                        "type": "string"
+                      },
+                      "legacy": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "next": {
+                        "type": "string"
+                      },
+                      "on_limit": {
+                        "type": "string"
+                      },
+                      "until": {
+                        "type": "string"
+                      },
+                      "done_when": {
+                        "type": "string"
+                      },
+                      "args": {
+                        "type": "object",
+                        "description": "The arguments of the action, validated by the action."
+                      },
+                      "run": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "env": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "resets": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "passes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "per": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "tags": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "options": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "description": "The owner's answers of an ask: at most three, each of one to three words."
+                      },
+                      "timeout": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "max_visits": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "repeat": {
+                        "type": "string",
+                        "minLength": 1,
+                        "enum": [
+                          "safe"
+                        ]
+                      },
+                      "approves": {
+                        "type": "string",
+                        "minLength": 1,
+                        "enum": [
+                          "head",
+                          "target"
+                        ]
+                      },
+                      "interruptible": {
+                        "type": "boolean",
+                        "description": "A `wait` node an interrupt may leave."
+                      },
+                      "join": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "of": {
+                            "type": "string",
+                            "description": "The id of the `fork` this join collects."
+                          }
+                        }
+                      },
+                      "disabled": {
+                        "type": "boolean",
+                        "description": "true: the node of a lower layer is removed."
+                      }
+                    }
+                  }
+                },
+                "edges": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      },
+                      "when": {
+                        "type": "string"
+                      },
+                      "via": {
+                        "type": "string"
+                      },
+                      "limit_of": {
+                        "type": "string"
+                      },
+                      "order": {
+                        "type": "integer"
+                      },
+                      "return": {
+                        "type": "boolean"
+                      },
+                      "disabled": {
+                        "type": "boolean",
+                        "description": "true: the edge of a lower layer is removed."
+                      }
+                    }
+                  }
+                },
+                "interrupts": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "phase": {
+                        "type": "string",
+                        "minLength": 1,
+                        "enum": [
+                          "first",
+                          "before",
+                          "after"
+                        ]
+                      },
+                      "when": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      },
+                      "via": {
+                        "type": "string"
+                      },
+                      "after_abort": {
+                        "type": "string"
+                      },
+                      "order": {
+                        "type": "integer"
+                      },
+                      "return": {
+                        "type": "boolean"
+                      },
+                      "reset_on": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "node": {
+                            "type": "string"
+                          },
+                          "result": {
+                            "type": "string"
+                          },
+                          "clean": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "disabled": {
+                        "type": "boolean",
+                        "description": "true: the interrupt of a lower layer is removed."
+                      }
+                    }
                   }
                 }
               }
