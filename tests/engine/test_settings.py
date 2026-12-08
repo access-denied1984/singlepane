@@ -93,7 +93,7 @@ def test_on_entries_merge_one_by_one(home):
 def test_shipped_workflow_task_follows_the_epic(home):
     loaded = home.load()
     steps = loaded.value("workflows.task.steps")
-    assert steps[:3] == ["take task", "branch", "merge base"] and steps[-3:] == ["merge", "task status: done", "close task"]
+    assert steps[:4] == ["take task", "branch", "setup", "merge base"] and steps[-3:] == ["merge", "task status: done", "close task"]
     assert loaded.value("workflows.task.starts_from") == "tracker queue"
     ask = loaded.value("workflows.task.on.reviewer: round limit")
     assert ask == {"ask": {"one more round": "worker", "accept": "checks", "stop": "end"}, "recommended": "one more round"}
@@ -569,3 +569,13 @@ def test_inbox_question_defaults(home):
     loaded = home.load()
     assert [loaded.value(f"inbox.{k}") for k in ("options_max", "question_max", "label_max", "detail_max", "line_max")] == [6, 1000, 64, 300, 300]
     assert loaded.value("inbox.option_id") == "[a-z0-9][a-z0-9_-]{0,39}"
+
+
+def test_setup_settings_ship_a_value_and_are_machine_only(home):
+    loaded = settings.load(None, machine_file=home.machine)
+    assert loaded.value("daemon.setup_timeout") == 600 and loaded.value("daemon.output_tail_lines") == 20
+    assert loaded.repository_value("demo", "setup") == ""
+    assert {"repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check"} <= set(loaded.value("web.public_readonly"))
+    home.repository_layer('[repositories.demo]\nsetup = "ln -s ../.venv .venv"\n')
+    with pytest.raises(settings.SettingsError, match="allowed only in the machine"):
+        home.load()

@@ -552,3 +552,59 @@ def test_decide_ignores_waiting(name):
     given, journal, expected = CASES[name]
     noted = [x for entry in journal for x in (entry, {"waiting": "worker", "reason": "no model is open: x", "source": "engine"})]
     assert decide(WORKFLOW, given, noted) == expected
+
+
+# ---- the step `setup`: a command run in the new worktree, before every role
+
+SETUP_FLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task", run.STEPS)
+MARK = "a" * 64
+BRANCHED = [e("take task", "ok"), e("branch", "ok")]
+SET_UP = BRANCHED + [e("setup", "ok", "h1", "engine", per={"setup": MARK})]
+
+
+def with_setup(**kw):
+    return facts(**{"no_setup": False, "setup_mark": MARK, **kw})
+
+
+def test_setup_skipped_when_empty():
+    assert decide(SETUP_FLOW, facts(head=None), BRANCHED) == Step("merge base")
+    assert decide(SETUP_FLOW, facts(head=None, no_setup=False), BRANCHED) == Step("setup")
+
+
+def test_setup_marker():
+    assert ports.Facts.__dataclass_fields__["setup_mark"].default == ""
+    assert decide_module.PER["setup"](facts(setup_mark=MARK), []) == MARK
+    assert decide_module.PER["setup"].answers_stale is False
+    assert all(decide_module.PER[fact].answers_stale for fact in ("head", "commit", "threads"))
+
+
+def test_setup_replay_through_decide():
+    assert decide(SETUP_FLOW, with_setup(head=None), SET_UP) == Step("merge base")
+    assert decide(SETUP_FLOW, with_setup(head=None, setup_mark=""), SET_UP) == Step("setup")      # the marker is gone: a recreated worktree
+    assert decide(SETUP_FLOW, with_setup(head=None, setup_mark="b" * 64), SET_UP) == Step("setup")  # the command changed
+    later = SET_UP + [e("merge base", "ok"), e("worker", "done", "h1")]
+    assert decide(SETUP_FLOW, with_setup(head=None, setup_mark=""), later) == Step("setup")       # before the next role, whatever ran
+
+
+def test_setup_stale_while_question_open():
+    asked = {"asked": "worker: split", "options": {}, "head": "h1", "commit": None, "per": {"setup": MARK}, "source": "role"}
+    entries = SET_UP + [e("merge base", "ok"), e("worker", "split", "h1", data={"tasks": ["a"]})]
+    flow = replace(SETUP_FLOW, on={**SETUP_FLOW.on, "worker: split": {"ask": {"yes": "split task", "no": "worker"}}})
+    assert isinstance(decide(flow, with_setup(head=None, setup_mark=""), entries), Ask)           # the open question is not taken back
+    answered = entries + [e("worker", "split", "h1", "owner", answer="no")]
+    assert decide(flow, with_setup(head=None, setup_mark=""), answered) == Step("setup")          # the first step after the answer: setup, then the worker
+
+
+def test_setup_failed_is_tried_again_by_the_step_not_asked():
+    entries = BRANCHED + [e("setup", "failed", "h1", "engine", data={"tail": "x"})]
+    assert decide(SETUP_FLOW, facts(head=None, no_setup=False), entries) == Step("setup")
+
+
+def test_before_conflict_by_property():
+    prepare = lambda before: vocabulary.StepSpec("git", before_conflict=before)
+    def flow(before):
+        return Workflow("t", ("prepare", "worker"), {"base conflict": "worker"}, {}, passes={"prepare": frozenset({"ok"}), "worker": frozenset({"done"})},
+                        specs={"prepare": prepare(before)}, registry={"prepare": prepare(before)}, roles=frozenset({"worker"}))
+    assert decide(flow(True), facts(conflict=True), []) == Step("prepare")        # the order stays: prepare first, then the conflict route
+    assert decide(flow(False), facts(conflict=True), []) == Step("worker")        # today's conflict route first
+    assert decide(flow(True), facts(conflict=True), [e("prepare", "ok", "h1")]) == Step("worker")
