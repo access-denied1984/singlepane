@@ -381,5 +381,5 @@ def test_forgejo_epic_members_from_all():
     tasks = tracker.epic_members("1")
     assert sorted(t.number for t in tasks) == [4, 5, 6, 7]
     assert all((t.open_blockers, t.blockers_total, t.subtasks) == (None, None, None) for t in tasks)
-    assert {url for _, url in replay.seen} <= {url for _, url in replay.seen if "state=all" in url}
+    assert replay.seen == [("GET", repo_url("/issues?state=all&type=issues&limit=50"))]     # `_all()` once, nothing by number
     assert tracker.epic_members("2") == []
