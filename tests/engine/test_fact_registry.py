@@ -25,7 +25,7 @@ def test_every_facts_attribute_is_registered_or_unexposed():
     assert not set(FACTS) & (set(UNEXPOSED) - {"threads"})
     assert all(reason for reason in UNEXPOSED.values())
     assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_in", "members_pending",
-                              "wait_note", "blocked", "changed_paths"}
+                              "wait_note", "blocked", "changed_paths", "members_set"}
     assert FACTS["threads"].type == "string"
 
 
@@ -57,9 +57,9 @@ def test_live_facts_read_the_attribute():
 def test_the_per_kinds_equal_the_old_ones():
     sample = facts(commit="c1", needs_work=(("t", "c", "u"), ("t2", "c2", "u2")))
     journals = ([], [{"snapshot": {"t": {"c": "u"}}}])
-    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads", "setup"}
-    sample = replace(sample, no_setup=False, setup_mark="m")
-    for kind in ("head", "commit", "threads", "setup"):
+    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads", "setup", "members"}
+    sample = replace(sample, no_setup=False, setup_mark="m", members_set="1:open")
+    for kind in ("head", "commit", "threads", "setup", "members"):
         declared = FACTS[kind].per
         for journal in journals:
             assert declared.now(sample, journal) == per.PER[kind](sample, journal)
