@@ -61,6 +61,13 @@ function view(extra) {
 const LOOK = { theme: { name: "telegram", light: {}, dark: {} }, appearance: "system", font: "", language: "en", language_setting: "", mode: "auto",
   languages: ["en", "ru"], fonts: ["Inter", "Roboto"], strings: {} };
 
+// as the server answers: no section = the list of sections, else that section alone
+function read(full, p) {
+  const name = new URL(p, "http://x").searchParams.get("section");
+  if (!name) return { version: full.version, sections: [...new Set(full.sections.map((s) => s.segments[0]))].map((k) => ({ path: k, title: "Title " + k })) };
+  return Object.assign(full, { sections: full.sections.filter((s) => s.segments[0] === name) });
+}
+
 function world(options) {
   options = options || {};
   const calls = [];
@@ -68,7 +75,7 @@ function world(options) {
   const SP = {
     get: async (p) => {
       calls.push(["GET", p]);
-      if (p.startsWith("/api/settings")) return JSON.parse(JSON.stringify(state.view));
+      if (p.startsWith("/api/settings")) return read(JSON.parse(JSON.stringify(state.view)), p);
       if (p === "/api/providers") return options.providers || [];
       if (p.startsWith("/api/look")) return LOOK;
       if (p.startsWith("/api/roles/")) return { role: "worker", instruction: "/x.md", layer: "machine", text: "do it", version: "v1.abc" };
@@ -134,13 +141,14 @@ const shownPages = [];
   // search: `poll` finds both keys
   const search = all(root, (n) => n.attrs && n.attrs["data-search"] !== undefined)[0];
   search.listeners.ionInput({ detail: { value: "poll" } });
+  await settle();
   out.search_paths = all(root, (n) => n.attrs && n.attrs["data-path"]).map((n) => n.attrs["data-path"]).sort();
 
   // a saved change shows the toast with Undo, and Undo sends the previous value
   const w2 = world();
   settings.register(w2.PAGES, w2.ctx);
   const all2 = el("div", {});
-  await w2.PAGES["settings-all"].render(all2);
+  await w2.PAGES["settings-section"].render(all2, "queue");
   const parallel = byPath(all2, "queue.parallel");
   const input = all(parallel, (n) => n.attrs && n.attrs["data-input"] !== undefined)[0];
   input.attrs.value = "5";
@@ -151,7 +159,7 @@ const shownPages = [];
   const undo = buttons(all2, en["button.undo"])[0];
   out.has_undo = !!undo;
   // the `settings` event of our own PUT re-renders the same page: the toast stays
-  await w2.PAGES["settings-all"].render(all2);
+  await w2.PAGES["settings-section"].render(all2, "queue");
   out.toast_after_event = text(all2).includes(en["settings.saved"]) && buttons(all2, en["button.undo"]).length === 1;
   await undo.listeners.click();
   await settle();
@@ -170,7 +178,7 @@ const shownPages = [];
   const w3 = world();
   settings.register(w3.PAGES, w3.ctx);
   const page3 = el("div", {});
-  await w3.PAGES["settings-all"].render(page3);
+  await w3.PAGES["settings-section"].render(page3, "queue");
   const gets = () => w3.calls.filter((c) => c[1].startsWith("/api/settings")).length;
   const before = gets();
   w3.state.failure = { status: 409, error: "settings changed", version: "v9" };
@@ -188,7 +196,7 @@ const shownPages = [];
   const wp = world({ view: view({ listener: "public" }) });
   settings.register(wp.PAGES, wp.ctx);
   const pub = el("div", {});
-  await wp.PAGES["settings-all"].render(pub);
+  await wp.PAGES["settings-section"].render(pub, "web");
   const lock = byPath(pub, "web.public_readonly");
   out.locked_icon = all(lock, (n) => n.tag === "ion-icon" && n.attrs.name === "lock-closed-outline").length;
   out.locked_inputs = all(lock, (n) => n.attrs && n.attrs["data-input"] !== undefined).length;
@@ -283,6 +291,87 @@ const shownPages = [];
   const n0 = w4.calls.filter((c) => c[1].startsWith("/api/settings")).length;
   await w4.PAGES.settings.render(b);
   out.rerender_reads = w4.calls.filter((c) => c[1].startsWith("/api/settings")).length - n0;
+
+  // the page reads a section only when the owner opens it
+  const wo = world();
+  settings.register(wo.PAGES, wo.ctx);
+  const reads = () => wo.calls.splice(0).map((c) => c[1]).filter((p) => p.startsWith("/api/settings"));
+  await wo.PAGES.settings.render(el("div", {}));
+  out.reads_root = reads();
+  const listPage = el("div", {});
+  await wo.PAGES["settings-all"].render(listPage);
+  out.reads_list = reads();
+  out.listed = text(listPage).includes("Title daemon");
+  all(listPage, (n) => n.attrs && n.attrs["data-go"] === "settings-section" && text(n).includes("Title daemon"))[0].listeners.click();
+  out.opened = shownPages[shownPages.length - 1];
+  const sectionPage = el("div", {});
+  await wo.PAGES["settings-section"].render(sectionPage, "daemon");
+  out.reads_section = reads();
+  out.section_paths = all(sectionPage, (n) => n.attrs && n.attrs["data-path"]).map((n) => n.attrs["data-path"]);
+  // the list of the first page is drawn before any answer
+  const wh = world();
+  wh.SP.get = () => new Promise(() => {});
+  settings.register(wh.PAGES, wh.ctx);
+  const early = el("div", {});
+  wh.PAGES.settings.render(early);
+  await settle();
+  out.early = all(early, (n) => n.attrs && n.attrs["data-go"]).map((n) => n.attrs["data-go"]);
+
+  // a section read that answers after a later page's does not replace what that page holds
+  const wq = world();
+  const plain = wq.SP.get;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  wq.SP.get = async (p) => { if (p.endsWith("section=roles")) await gate; return plain(p); };
+  settings.register(wq.PAGES, wq.ctx);
+  const slow = wq.PAGES["settings-roles"].render(el("div", {}));
+  const queuePage = el("div", {});
+  await wq.PAGES["settings-queue"].render(queuePage);
+  release();
+  await slow;
+  await all(byPath(queuePage, "queue.parallel"), (n) => n.attrs && n.attrs["data-input"] !== undefined)[0].listeners.ionChange({ detail: { value: "7" } });
+  await settle();
+  await buttons(queuePage, en["button.undo"])[0].listeners.click();
+  await settle();
+  out.late_undo = wq.state.puts[wq.state.puts.length - 1].set;
+
+  // a toast whose timer fires after its page was left paints nothing and throws nothing
+  const wt = world();
+  settings.register(wt.PAGES, wt.ctx);
+  let left = false;
+  const rootLeft = Object.assign(el("div", {}), { live: () => !left });
+  await wt.PAGES.settings.render(rootLeft);
+  await all(byPath(rootLeft, "look.theme"), (n) => n.attrs && n.attrs["data-input"] !== undefined)[0].listeners.ionChange({ detail: { value: "linear" } });
+  await settle();
+  left = true;
+  await wt.PAGES["settings-queue"].render(el("div", {}));
+  try { wt.timers[wt.timers.length - 1].fn(); out.late_toast = "quiet"; } catch (error) { out.late_toast = error.message; }
+
+  // a conflict after a write: the search still reads what the page does not hold
+  const wc = world();
+  settings.register(wc.PAGES, wc.ctx);
+  const rootc = el("div", {});
+  await wc.PAGES.settings.render(rootc);
+  const choose = async (value) => {
+    await all(byPath(rootc, "look.theme"), (n) => n.attrs && n.attrs["data-input"] !== undefined)[0].listeners.ionChange({ detail: { value } });
+    await settle();
+  };
+  await choose("linear");
+  wc.state.failure = { status: 409, error: "settings changed", version: "v9" };
+  await choose("github");
+  all(rootc, (n) => n.attrs && n.attrs["data-search"] !== undefined)[0].listeners.ionInput({ detail: { value: "poll" } });
+  await settle();
+  out.search_after_conflict = all(rootc, (n) => n.attrs && n.attrs["data-path"]).map((n) => n.attrs["data-path"]).sort();
+
+  // back at the root (the frame holds only its Loading): the list is drawn before any answer
+  const wb = world();
+  settings.register(wb.PAGES, wb.ctx);
+  await wb.PAGES.settings.render(el("div", {}));
+  wb.SP.get = () => new Promise(() => {});
+  const back = Object.assign(el("div", {}), { fresh: true });
+  wb.PAGES.settings.render(back);
+  await settle();
+  out.early_on_return = all(back, (n) => n.attrs && n.attrs["data-go"]).map((n) => n.attrs["data-go"]);
 
   console.log(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });

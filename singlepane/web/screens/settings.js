@@ -13,13 +13,33 @@ const labels = (prefix, values) => Object.fromEntries(values.map((value) => [val
 const clock = (iso) => String(iso || "").slice(11, 16);
 
 export function register(PAGES, { el, button, notice, guard, refresh, show, look }) {
-  let view = null;                 // the last GET /api/settings
+  let view = null;                 // the sections the page shown has read, merged (or the whole view a PUT answers)
+  let reading = [];                // the names of those sections
+  let whole = false;               // whether `view` holds every section
+  let listed = null;               // the last list of sections
+  let asked = 0;                   // the reads of sections begun: only the latest one becomes `view`
   let errors = {};                 // path -> the refusal the server gave for that field
   let toast = null;                // {text, undo?: change}
   let timer = null;
   let shown = null;                // the page last painted: a re-render of it (the `settings` event) keeps the toast and errors
 
-  const load = async (query) => { view = await SP.get("/api/settings" + (query || "")); return view; };
+  const list_ = async () => { listed = await SP.get("/api/settings"); return listed; };
+  // The first answer's version is kept: were it older than another's, the next write is a conflict and all is read again.
+  // False: a later read began meanwhile (another page), and this one's answer is dropped.
+  async function load(names, all = false, mine = ++asked) {
+    const found = await Promise.all(names.map((name) => SP.get("/api/settings?section=" + encodeURIComponent(name))));
+    if (mine !== asked) return false;
+    view = Object.assign({}, ...found, { version: found[0].version, sections: found.flatMap((one) => one.sections),
+      tables: found.flatMap((one) => one.tables || []) });
+    reading = names;
+    whole = all;
+    return true;
+  }
+  const loadAll = async () => {
+    const mine = ++asked;
+    const names = (await list_()).sections.map((one) => one.path);
+    return mine === asked && load(names, true, mine);
+  };
   const fieldOf = (path) => { const section = view.sections.find((s) => s.path === path); return section ? describe(section, view) : null; };
   const sections = (test) => view.sections.filter((section) => test(section.segments)).map((section) => describe(section, view));
 
@@ -28,8 +48,9 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
     const body = Object.assign({ version: view.version }, change);
     try {
       view = await SP.put("/api/settings", body);
+      whole = true;
     } catch (error) {
-      if (error.status === 409) { await load(); errors = {}; notice(t("settings.conflict")); repaint(); return false; }
+      if (error.status === 409) { await load(reading); errors = {}; notice(t("settings.conflict")); repaint(); return false; }
       if (error.status === 400 && error.body && error.body.path) { errors[error.body.path] = error.message; repaint(); return false; }
       throw error;
     }
@@ -59,18 +80,27 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
       await save(change, repaint, { text: "settings.undone" });
     }))] : [])) : null);
 
-  // The page of a list of fields: reads the settings, paints `build()` and again after every change.
+  // The page of a list of fields: reads its sections (`reads(arg)`, or `fetch`), paints `build()` and again after every change.
+  // `early()` is what a page just opened shows before the reads answer.
   function page(name, build, extra) {
-    const { prepare, ...more } = extra || {};
+    const { prepare, reads, fetch, early, ...more } = extra || {};
     PAGES[name] = Object.assign({
       tab: "settings", title: (arg) => String(arg),
       async render(root, arg) {
         const key = name + "\u0000" + String(arg);
-        if (key !== shown) { errors = {}; toast = null; }
+        const opened = key !== shown;
+        if (opened) { errors = {}; toast = null; }
         shown = key;
-        await load();
+        if (early && (root.fresh || opened)) root.replaceChildren(...early());
+        if (await (fetch ? fetch() : load(reads(arg))) === false) return;
+        const mine = asked;
         const data = prepare ? await prepare(arg) : null;
-        const repaint = () => root.replaceChildren(...[toastNode(repaint), ...build(repaint, arg, data)].filter(Boolean));
+        if (mine !== asked) return;
+        // a toast or a write of a page already left: `view` no longer holds what it draws
+        const repaint = () => {
+          if (root.live && !root.live()) return;
+          root.replaceChildren(...[toastNode(repaint), ...build(repaint, arg, data)].filter(Boolean));
+        };
         repaint();
       },
     }, more);
@@ -105,21 +135,27 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
       row_("language", languages, found.language_setting, labels("language", languages))];
   }
 
+  const groups = (looks) => [
+    header("settings.group.look"), el("ion-list", { inset: "true" }, looks),
+    header("settings.group.work"), el("ion-list", { inset: "true" }, [
+      nav(t("settings.page.queue"), "settings-queue"), nav(t("settings.page.roles"), "settings-roles"),
+      nav(t("settings.page.subs"), "settings-subs"), nav(t("settings.page.providers"), "settings-providers"),
+      nav(t("settings.page.repos"), "settings-repos")]),
+    header("settings.group.notifications"), el("ion-list", { inset: "true" }, [nav(t("settings.page.notify"), "settings-notify")]),
+    header("settings.group.all"), el("ion-list", { inset: "true" }, [nav(t("settings.page.all"), "settings-all", undefined, t("settings.all_note"))]),
+  ];
+  const loading = () => el("p", { class: "muted" }, t("page.loading"));
+
   page("settings", (repaint, _arg, found) => {
     let query = "";
+    let searching = null;        // the read of every section, made at the first search
     const results = el("div", {});
-    const groups = (looks) => [
-      header("settings.group.look"), el("ion-list", { inset: "true" }, looks),
-      header("settings.group.work"), el("ion-list", { inset: "true" }, [
-        nav(t("settings.page.queue"), "settings-queue"), nav(t("settings.page.roles"), "settings-roles"),
-        nav(t("settings.page.subs"), "settings-subs"), nav(t("settings.page.providers"), "settings-providers"),
-        nav(t("settings.page.repos"), "settings-repos")]),
-      header("settings.group.notifications"), el("ion-list", { inset: "true" }, [nav(t("settings.page.notify"), "settings-notify")]),
-      header("settings.group.all"), el("ion-list", { inset: "true" }, [nav(t("settings.page.all"), "settings-all", undefined, t("settings.all_note"))]),
-    ];
     const looks = lookRows(found, repaint);
     const paintResults = () => {
-      if (query.trim()) {
+      if (query.trim() && !whole) {
+        results.replaceChildren(loading());
+        if (!searching) searching = guard(async () => { try { if (await loadAll()) paintResults(); } finally { searching = null; } });
+      } else if (query.trim()) {
         const found = view.sections.map((s) => describe(s, view)).filter((field) => matches(field, query.trim()));
         results.replaceChildren(found.length ? list(found, repaint) : el("p", { class: "muted" }, t("settings.search_none")));
       } else results.replaceChildren(...groups(looks));
@@ -128,22 +164,17 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
     bar.addEventListener("ionInput", (event) => { query = (event.detail && event.detail.value) || ""; paintResults(); });
     paintResults();
     return [bar, results];
-  }, { title: () => t("page.settings"), prepare: lookData });
+  }, { title: () => t("page.settings"), prepare: lookData, reads: () => ["look"], early: () => groups([loading()]) });
 
   // --- the pages of fields
   const under = (...prefix) => (segments) => prefix.every((one, index) => segments[index] === one);
-  page("settings-queue", (repaint) => [list(sections(under("queue")), repaint)], { title: () => t("settings.page.queue") });
+  page("settings-queue", (repaint) => [list(sections(under("queue")), repaint)], { title: () => t("settings.page.queue"), reads: () => ["queue"] });
 
-  page("settings-notify", (repaint) => [list(sections(under("telegram")), repaint)], { title: () => t("settings.page.notify") });
+  page("settings-notify", (repaint) => [list(sections(under("telegram")), repaint)], { title: () => t("settings.page.notify"), reads: () => ["telegram"] });
 
-  page("settings-all", (repaint) => {
-    const out = [];
-    const fields = view.sections.map((s) => describe(s, view));
-    for (const top of [...new Set(fields.map((f) => f.path.split(".")[0]))]) {
-      out.push(el("ion-list-header", {}, el("span", {}, top)), list(fields.filter((f) => f.path.split(".")[0] === top), repaint));
-    }
-    return out;
-  }, { title: () => t("settings.page.all") });
+  page("settings-all", () => [el("ion-list", { inset: "true" }, listed.sections.map((one) => nav(one.title, "settings-section", one.path)))],
+    { title: () => t("settings.page.all"), fetch: list_ });
+  page("settings-section", (repaint, name) => [list(sections(under(name)), repaint)], { reads: (name) => [name] });
 
   // --- Repositories: the names, then one repository's keys
   const repositories = () => {
@@ -153,12 +184,12 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
   page("settings-repos", () => {
     const names = repositories();
     return names.length ? [el("ion-list", { inset: "true" }, names.map((name) => nav(name, "settings-repo", name)))] : [el("p", { class: "muted" }, t("settings.repos_none"))];
-  }, { title: () => t("settings.page.repos") });
-  page("settings-repo", (repaint, name) => [list(sections(under("repositories", name)), repaint)]);
+  }, { title: () => t("settings.page.repos"), reads: () => ["repositories"] });
+  page("settings-repo", (repaint, name) => [list(sections(under("repositories", name)), repaint)], { reads: () => ["repositories"] });
 
   // --- Roles: the picked model, the model list in order, the instruction
   page("settings-roles", () => [el("ion-list", { inset: "true" }, view.roles.map((role) =>
-    nav(role.name, "settings-role", role.name, role.picks ? t("settings.picks", { model: role.picks }) : role.error || t("settings.waits"))))], { title: () => t("settings.page.roles") });
+    nav(role.name, "settings-role", role.name, role.picks ? t("settings.picks", { model: role.picks }) : role.error || t("settings.waits"))))], { title: () => t("settings.page.roles"), reads: () => ["roles"] });
 
   const instructionOf = async (name) => (view.sections.some((s) => s.path === `roles.${name}.instruction`)
     ? SP.get("/api/roles/" + encodeURIComponent(name) + "/instruction") : null);
@@ -200,7 +231,7 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
     out.push(list(sections((segments) => under("roles", name)(segments) && segments[2] !== "models" && segments[2] !== "instruction"), repaint));
     out.push(instruction(name, found, repaint));
     return out;
-  }, { title: (arg) => String(arg), prepare: instructionOf });
+  }, { title: (arg) => String(arg), prepare: instructionOf, reads: () => ["roles"] });
 
   // --- Providers: the verdicts, Remove when removable, Add provider
   page("settings-providers", (repaint) => {
@@ -218,7 +249,7 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
     return [el("ion-list", { inset: "true" }, rows), header("settings.add_provider"),
       el("ion-list", { inset: "true" }, el("ion-item", {}, nameInput), el("ion-item", {}, kindInput)),
       el("div", { class: "row" }, button(t("button.add_provider"), () => { if (name.trim()) write({ set: { [`providers.${name.trim()}.kind`]: kind } }, repaint); }))];
-  }, { title: () => t("settings.page.providers") });
+  }, { title: () => t("settings.page.providers"), reads: () => ["providers"] });
 
   // --- Subscriptions: the windows of each provider, from the readings the engine noted
   PAGES["settings-subs"] = {

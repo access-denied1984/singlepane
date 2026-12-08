@@ -522,6 +522,11 @@
             "minLength": 1
           },
           "description": "Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."
+        },
+        "first_screen_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The time budget in milliseconds of the reads the first screen of the Settings tab makes; a test holds the engine to it."
         }
       }
     },
@@ -1376,6 +1381,53 @@
         }
       }
     },
+    "qa": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The roles whose prompt has the `{qa}` part and that do not start without a scenario."
+        },
+        "subject_tags": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The tag of a task's scenarios in the feature files: {number} is the task's."
+            },
+            "epic": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The tag of an epic's scenarios in the feature files: {number} is the epic's."
+            }
+          }
+        },
+        "live_tag": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The tag a scenario of a feature file has besides the subject's to be walked."
+        },
+        "feature_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Globs of the feature files, relative to the worktree."
+        },
+        "preview_url": {
+          "type": "string",
+          "description": "The address of the preview: {pr}, {branch} and {head}; empty: no preview."
+        }
+      }
+    },
     "repository_defaults": {
       "type": "object",
       "additionalProperties": false,
@@ -1791,6 +1843,53 @@
                   "minLength": 1
                 },
                 "description": "The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."
+              }
+            }
+          },
+          "qa": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "roles": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The roles whose prompt has the `{qa}` part and that do not start without a scenario."
+              },
+              "subject_tags": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "task": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The tag of a task's scenarios in the feature files: {number} is the task's."
+                  },
+                  "epic": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The tag of an epic's scenarios in the feature files: {number} is the epic's."
+                  }
+                }
+              },
+              "live_tag": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The tag a scenario of a feature file has besides the subject's to be walked."
+              },
+              "feature_paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Globs of the feature files, relative to the worktree."
+              },
+              "preview_url": {
+                "type": "string",
+                "description": "The address of the preview: {pr}, {branch} and {head}; empty: no preview."
               }
             }
           },
