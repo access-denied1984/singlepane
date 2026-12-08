@@ -1208,6 +1208,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "custom_option_action": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the button of an option of an ask that is no question answers with; the option goes as the owner's text."
+        },
         "option_id": {
           "type": "string",
           "minLength": 1,

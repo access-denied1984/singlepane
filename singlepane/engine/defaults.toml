@@ -43,6 +43,9 @@ terra = "gpt-6.1-terra"                  # the codex CLI refuses `terra` (HTTP 4
 [inbox]
 actions = ["retry", "stop"]
 answer_wait = 30                 # seconds an answer waits for a running step of the task before it is refused as busy
+# An ask that is no question (a custom option id, a text over the bounds) still gets a button per option it names: the button
+# answers with this action or option of the entry, the option sent as the owner's own text. One the entry lacks: no such buttons.
+custom_option_action = "retry"
 # What a role's structured question (`ask_owner` data: question, done, not_done, options) may hold; anything else shows as a plain ask.
 option_id = "[a-z0-9][a-z0-9_-]{0,39}"   # an option's id, matched whole
 options_max = 6                  # options of one question, at least one
