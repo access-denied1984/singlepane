@@ -315,8 +315,8 @@ def index(machine_path):
 def view(machine_path, repository, listener, now_=None, section=None, state=None):
     """The settings of `repository` (None: the merge without one) as seen from `listener`: all of them, or with `section` (the
     first segment of the keys) that section's leaves and tables, with `providers` for the providers and roles sections and
-    `roles` for the roles one. Providers and roles are judged by the readings stored in `state`, no probe runs. Every string that quotes a secret is already `***`. `UnknownRepository` when the machine's settings list no
-    such repository, `UnknownSection` when there is no such section."""
+    `roles` for the roles one. Providers and roles are judged by the readings stored in `state`, no probe runs. Every string
+    that quotes a secret is already `***`. `UnknownRepository` when the machine's settings list no such repository, `UnknownSection` when there is no such section."""
     if section is not None and section not in settings.SPEC.keys:
         raise UnknownSection(f"unknown section {section!r}")
     now_ = now_ or providers.now()
