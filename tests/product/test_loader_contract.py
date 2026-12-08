@@ -123,6 +123,30 @@ def test_explicit_marker_expression_keeps_the_deselection(loader):
     loader.run_loader("-m", "mine or live").assert_outcomes(passed=1, deselected=2)
 
 
+@pytest.mark.parametrize("first", ["  Rule: first\n", ""], ids=["two rules", "feature and rule"])
+def test_repeated_scenario_name_fails(loader, first):
+    """pytest-bdd keeps one scenario per name in a file: the earlier example would vanish without a word."""
+    loader.feature("d.feature", f"Feature: d\n{first}  Scenario: refused\n    Given a step nobody defined\n"
+                                "  Rule: second\n    Scenario: refused\n      Given a bound step\n")
+    result = loader.run_loader()
+    result.assert_outcomes(errors=1)
+    result.stdout.fnmatch_lines(["*d.feature*repeated scenario name*refused*"])
+
+
+def test_task_tags_are_known_marks(loader):
+    loader.feature("deep/k.feature", "@task-3\n" + GOOD + "  @target @task-12\n  Scenario: later\n    Given a bound step\n")
+    result = loader.run_loader("-W", "error::pytest.PytestUnknownMarkWarning")
+    result.assert_outcomes(passed=1, deselected=1)
+
+
+@pytest.mark.parametrize("args", [(), ("-m", "live or doc or target")], ids=["normal", "explicit -m"])
+def test_only_feature_examples_are_deselected_by_tag(loader, args):
+    (loader.path / "tests" / "product" / "test_other.py").write_text(
+        "import pytest\n\n@pytest.mark.live\ndef test_marked_elsewhere():\n    pass\n")
+    loader.feature("l.feature", "Feature: l\n  @live\n  Scenario: outside\n    Given a bound step\n")
+    loader.run_loader(*args).assert_outcomes(passed=1, deselected=1)
+
+
 def test_loader_runs_in_normal_command():
     paths = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
     assert any(p == "tests" or p == "tests/product" for p in paths)

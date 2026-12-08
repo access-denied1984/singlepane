@@ -1,13 +1,22 @@
 """The spec's features run under pytest-bdd; the tags `@target`, `@live` and `@doc` keep an example out of the normal run."""
+import re
+from pathlib import Path
+
 import pytest
 
 SKIPPED_TAGS = ("target", "live", "doc")
+PRODUCT = Path(__file__).resolve().parents[2] / "product"
 
 
 def pytest_configure(config):
     for tag in SKIPPED_TAGS:
         config.addinivalue_line("markers", f"{tag}: a feature example the normal run deselects (product/README.md)")
-    skipped = " and ".join(f"not {tag}" for tag in SKIPPED_TAGS)
+    config.addinivalue_line("markers", "feature_example: a test made from a .feature file")
+    tasks = {tag for path in PRODUCT.rglob("*.feature") for tag in re.findall(r"@(task-\d+)", path.read_text("utf-8"))}
+    for tag in sorted(tasks):
+        config.addinivalue_line("markers", f"{tag}: the task that builds a @target example")
+    # `feature_example` keeps the tags' meaning to the features: other tests may use the same mark names
+    skipped = f"not (feature_example and ({' or '.join(SKIPPED_TAGS)}))"
     given = config.option.markexpr
     config.option.markexpr = f"({given}) and {skipped}" if given else skipped
 
