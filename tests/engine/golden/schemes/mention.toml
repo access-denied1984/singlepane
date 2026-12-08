@@ -1,0 +1,23 @@
+# `mention` converted by C8 from the old table (steps = ["inbox entry"]); `takes_slot` and `starts_from_now` stay workflow keys.
+[workflows.mention]
+start = "inbox entry"
+on_end = "cleanup"
+
+[workflows.mention.nodes."inbox entry"]
+kind = "ask"
+options = ["seen"]
+passes = ["seen"]
+next = "done"
+
+[workflows.mention.nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows.mention.nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows.mention.interrupts.closed]
+phase = "first"
+when = "closed"
+to = "task closed"

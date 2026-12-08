@@ -294,7 +294,7 @@ def decide(scheme, facts, journal, live):
     else:
         last = r.path[-1]
         ahead = chain.leave(last.node)
-        ended = isinstance(ahead, End) and r.passed(last.node)
+        ended = isinstance(ahead, End)
     if chain.question:
         return [ahead]      # a question stays whatever the facts do
     if before := _interrupt(scheme, facts, r, "before"):
