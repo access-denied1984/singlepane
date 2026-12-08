@@ -19,15 +19,23 @@ DEFAULT = {"worker": ("done", {}), "reviewer": ("go", {})}
 BASE = '[skills]\nadapter = "none"\n'
 
 
+def fake_world(fake):
+    """The world a recording fake belongs to: `w` of the fakes of `test_run.py`, `f` of the flow of `test_pr_comments.py`."""
+    try:
+        return object.__getattribute__(fake, "w")
+    except AttributeError:
+        return object.__getattribute__(fake, "f")
+
+
 class Recorded:
     """A fake whose public methods note that they were called: `world.called` holds `Class.method`."""
     kind = ""
 
     def __getattribute__(self, name):
         found = super().__getattribute__(name)
-        if name.startswith("_") or not callable(found) or name in ("w", "kind"):
+        if name.startswith("_") or not callable(found) or name in ("w", "f", "kind"):
             return found
-        called, kind = super().__getattribute__("w").called, super().__getattribute__("kind")
+        called, kind = fake_world(self).called, super().__getattribute__("kind")
 
         def note(*args, **kwargs):
             called.add(f"{kind}.{name}")
@@ -127,10 +135,13 @@ class Fakes:
 
     def __init__(self, tmp_path):
         self.world = World(tmp_path)
-        self.tmp = tmp_path
+        self.tmp, self.ref, self.repository, self.name, self.Crash = tmp_path, TASK, REPOSITORY, str(NUMBER), Crash
         self.agent = Agent(self.world, {})
         self.engine = run.Engine(load(tmp_path, ""), REPOSITORY, Tracker(self.world), Host(self.world), Git(self.world),
                                  self.agent, state=tmp_path / "state", choose=lambda role, loaded, now: providers.Pick("claude:sonnet"))
+
+    def settings(self, text):
+        self.engine.loaded = load(self.tmp, text)
 
 
 def load(tmp_path, text):
@@ -139,8 +150,12 @@ def load(tmp_path, text):
     return settings.load(None, machine_file=tmp_path / "machine.toml")
 
 
-def build(tmp_path):
-    return Fakes(tmp_path)
+def build(tmp_path, workflow="task"):
+    """The fakes of a scenario of `workflow`: the world of `task` here, the worlds of the other workflows in `world_pr.py`."""
+    if workflow == "task":
+        return Fakes(tmp_path)
+    from tests.engine.golden import world_pr
+    return world_pr.build(tmp_path, workflow)
 
 
 def calls_of(scenario):
