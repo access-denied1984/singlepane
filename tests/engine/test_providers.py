@@ -304,3 +304,98 @@ def test_readings_cut_to_keep(tmp_path):
     providers.record_reading(state, "claude", windows(2, 2), recent, interval=300, keep=120)
     providers.record_reading(state, "claude", windows(3, 3), NOW, interval=300, keep=120)
     assert [r["five_hour"] for r in readings_of(state)] == [2, 3]
+
+
+def counting(reading_of_call):
+    calls = []
+
+    def reader(*args, **kwargs):
+        calls.append(args)
+        return reading_of_call(len(calls))
+    return reader, calls
+
+
+def test_fresh_reading_reused_without_running_reader(tmp_path):
+    loaded, state = load(tmp_path), tmp_path / "state"
+    providers.record_reading(state, "claude", windows(10, 20), NOW)
+    reader, calls = counting(lambda n: windows(99, 99))
+    verdicts = providers.status("worker", loaded, NOW + timedelta(seconds=60), readers(claude=reader, codex=windows(0, 0)), state=state)
+    assert calls == [] and verdicts[0].open
+
+
+def test_old_reading_runs_reader_and_records(tmp_path):
+    loaded, state = load(tmp_path), tmp_path / "state"
+    providers.record_reading(state, "claude", windows(10, 20), NOW)
+    reader, calls = counting(lambda n: windows(30, 20))
+    later = NOW + timedelta(seconds=400)
+    providers.status("worker", loaded, later, readers(claude=reader, codex=windows(0, 0)), state=state)
+    assert len(calls) == 1
+    assert [r["five_hour"] for r in claude_readings(state)] == [10, 30]
+
+
+def test_passed_reset_time_runs_reader(tmp_path):
+    loaded, state = load(tmp_path), tmp_path / "state"
+    providers.record_reading(state, "claude", windows(90, 20, five_reset=0.01), NOW)
+    reader, calls = counting(lambda n: windows(0, 20))
+    verdicts = providers.status("worker", loaded, NOW + timedelta(seconds=60), readers(claude=reader, codex=windows(0, 0)), state=state)
+    assert len(calls) == 1 and verdicts[0].open
+
+
+def test_failed_read_not_reused(tmp_path):
+    loaded, state = load(tmp_path), tmp_path / "state"
+
+    def fail(n):
+        raise UsageError("boom")
+    reader, calls = counting(fail)
+    found = readers(claude=reader, codex=windows(0, 0))
+    providers.status("worker", loaded, NOW, found, state=state)
+    providers.status("worker", loaded, NOW + timedelta(seconds=10), found, state=state)
+    assert len(calls) == 2 and claude_readings(state) == []
+
+
+def test_no_state_reads_every_time(tmp_path):
+    loaded = load(tmp_path)
+    reader, calls = counting(lambda n: windows(10, 20))
+    found = readers(claude=reader, codex=windows(0, 0))
+    providers.status("worker", loaded, NOW, found)
+    providers.status("worker", loaded, NOW + timedelta(seconds=10), found)
+    assert len(calls) == 2
+
+
+def test_zero_setting_reads_every_time(tmp_path):
+    loaded, state = load(tmp_path, "[report]\nreading_reuse = 0\n"), tmp_path / "state"
+    providers.record_reading(state, "claude", windows(10, 20), NOW)
+    reader, calls = counting(lambda n: windows(10, 20))
+    providers.status("worker", loaded, NOW + timedelta(seconds=10), readers(claude=reader, codex=windows(0, 0)), state=state)
+    assert len(calls) == 1
+
+
+def test_three_choices_in_a_minute_read_each_provider_once(tmp_path):
+    loaded = load(tmp_path, '[providers.claude2]\nkind = "subscription"\nclient = "claude"\nconfig_dir = "~/.claude2"\n'
+                  '[providers.claude2.limits]\nfive_hour_max = 80\nweekly_max = 80\nweekly_buffer = 10\n'
+                  '[roles.worker]\nmodels = ["claude:sonnet", "claude2:sonnet"]\n')
+    state = tmp_path / "state"
+    reader, calls = counting(lambda n: windows(10, 10))
+    found = readers(claude=reader, codex=windows(0, 0))
+    for seconds in (0, 20, 40):
+        providers.choose("worker", loaded, NOW + timedelta(seconds=seconds), found, state=state)
+    assert len(calls) == 2
+
+
+def test_closed_by_cached_reading_reports_reopen_time(tmp_path):
+    loaded, state = load(tmp_path), tmp_path / "state"
+    found = readers(claude=windows(90, 10, five_reset=3), codex=windows(0, 0))
+    live = providers.status("worker", loaded, NOW, found, state=state)[0]
+    reader, calls = counting(lambda n: windows(0, 0))
+    cached = providers.status("worker", loaded, NOW + timedelta(seconds=30), readers(claude=reader, codex=windows(0, 0)), state=state)[0]
+    assert calls == [] and not cached.open
+    assert (cached.reason, cached.reopens) == (live.reason, live.reopens) and cached.reopens == NOW + timedelta(hours=3)
+
+
+def test_a_cached_codex_reading_keeps_its_credits_state(tmp_path):
+    credits = usage_credits(ordinary_allowed=False, reached_type="primary", has_credits=True)
+    loaded, state = load(tmp_path, CODEX_ONLY + '[providers.codex]\ncredits = "allow"\n'), tmp_path / "state"
+    providers.status("worker", loaded, NOW, readers(codex=codex_reading(credits, five=40, week=40)), state=state)
+    reader, calls = counting(lambda n: windows(0, 0))
+    verdict = providers.status("worker", loaded, NOW + timedelta(seconds=30), readers(codex=reader), state=state)[0]
+    assert calls == [] and verdict.open and verdict.reason == "on credits"
