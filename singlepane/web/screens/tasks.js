@@ -3,6 +3,8 @@ import { t } from "../strings.js";
 
 export function register(PAGES, { el, button, guard, notice, refresh, show, footer, state }) {
   const asking = (task) => task.state.startsWith("asks");
+  // Under `queue.take = "order"` the order says what is taken: the server is told which rows moved and keeps the names (an epic, a closed card).
+  const byOrder = (found) => Object.values(found.take || {}).includes("order");
   let view = "now", taskView = "log", taskRef = null;
 
   const segment = (value, labels, change) => el("ion-segment", { value, onionChange: (event) => change(event.detail.value) },
@@ -66,12 +68,15 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
       refs.splice(to, 0, refs.splice(from, 1)[0]);
       complete();
       const queuedSet = new Set(refs);
-      return edit({ order: [...found.order.filter((ref) => !queuedSet.has(ref)), ...refs] });
+      return edit(byOrder(found) ? { rows: refs } : { order: [...found.order.filter((ref) => !queuedSet.has(ref)), ...refs] });
     };
     const remove = (task) => (event) => {
       event.stopPropagation();
       return guard(async () => { await SP.del("/api/queue/tasks" + SP.ref(task.ref)); await refresh(); });
     };
+    const reasons = { closed: t("queue.unresolved.closed"), unknown: t("queue.unresolved.unknown"), no_open_task: t("queue.unresolved.no_open_task") };
+    const aside = (heading, rows) => ((rows || []).length ? el("ion-list", {}, el("ion-list-header", {}, el("ion-label", {}, el("span", {}, t(heading)))),
+      rows.map(([ref, note]) => el("ion-item", {}, el("ion-label", {}, el("span", {}, ref), el("div", { class: "desc" }, note))))) : null);
     return [
       el("ion-list", {},
         el("ion-item", { "data-mode": "", button: "", onclick: pick },
@@ -85,7 +90,9 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
           item(task, el("ion-reorder", { slot: "end" })),
           el("ion-item-options", { side: "end" }, el("ion-item-option", { color: "danger", "data-ref": task.ref, onclick: remove(task) }, el("span", {}, t("button.remove"))))))))
         : el("p", { class: "muted" }, t("queue.empty")),
-    ];
+      aside("queue.not_in_order", (found.not_in_order || []).map((one) => [one.ref, one.title])),
+      aside("queue.unresolved", (found.unresolved || []).map((one) => [one.ref, reasons[one.reason.replaceAll(" ", "_")] || one.reason])),
+    ].filter(Boolean);
   }
 
   PAGES.tasks = {
@@ -136,7 +143,8 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
     if (row.kind === "queued" || row.state === "queued") {
       return action(t("button.top"), () => guard(async () => {
         const found_ = await SP.get("/api/queue");
-        await SP.put("/api/queue", { order: [ref, ...found_.order.filter((one) => one !== ref)] });
+        const moved = [ref, ...found_.order.filter((one) => one !== ref)];
+        await SP.put("/api/queue", byOrder(found_) ? { rows: moved } : { order: moved });
         await refresh();
       }));
     }
