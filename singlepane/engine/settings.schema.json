@@ -522,6 +522,11 @@
             "minLength": 1
           },
           "description": "Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."
+        },
+        "first_screen_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The time budget in milliseconds of the reads the first screen of the Settings tab makes; a test holds the engine to it."
         }
       }
     },
