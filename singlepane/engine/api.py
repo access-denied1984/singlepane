@@ -116,9 +116,18 @@ def locate(server, text):
 
 def get_tasks(server, query, headers, body):
     from . import daemon        # the daemon imports this module
+    return 200, [api_json.task(row) for row in listed_rows(server)]
+
+
+def listed_rows(server):
+    """The rows of the Tasks screen: the tasks in work and queued, then those delivered this week, each with its epic and place in it."""
+    from . import daemon
     daemon_ = server.daemon
-    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state, daemon_.facts())
-    return 200, [api_json.task(row) for row in rows]
+    facts = daemon_.facts()
+    rows = daemon.task_rows(server.loaded, daemon_.engines(), daemon_.state, facts)
+    shown = {row.reference for row in rows}
+    rows += [row for row in daemon.done_rows(server.loaded, daemon_.state, facts, daemon.week_start()) if row.reference not in shown]
+    return daemon.placed(rows, getattr(daemon_, "epics", {}), daemon_.epics_stored() if hasattr(daemon_, "epics_stored") else {})
 
 
 def get_task(server, query, headers, body):
@@ -137,7 +146,8 @@ def get_task(server, query, headers, body):
         branch = run.works_on_of(engine, ref).branch(engine, facts)
         pull = run.pr_of(engine, ref, branch)
         pr = pull.url if pull else None
-    return 200, api_json.detail(engine, ref, entries, step, pr, facts)
+    row = next((one for one in listed_rows(server) if one.reference == ref.text()), None)
+    return 200, {**api_json.detail(engine, ref, entries, step, pr, facts), "row": api_json.task(row) if row is not None else None}
 
 
 def get_inbox(server, query, headers, body):

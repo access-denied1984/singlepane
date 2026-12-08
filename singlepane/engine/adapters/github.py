@@ -214,6 +214,9 @@ class GitHubTracker:
     def epic_tasks(self, id):
         return [row["number"] for row in self._members(int(id))]
 
+    def epic_members(self, id):
+        return [task_of(row, row.get("number"), self.prefix) for row in self._members(int(id)) if "pull_request" not in row]
+
     def epic_of(self, number):
         owner, name = self.repo.split("/", 1)
         data = self.http.graphql(PARENT, {"owner": owner, "name": name, "number": number})

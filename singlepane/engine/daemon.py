@@ -53,8 +53,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -1225,6 +1225,9 @@ class Row:
     workflow: str = ""          # the reference's workflow, id and number (C2)
     id: str = ""
     number: int | None = None
+    kind: str = "queued"        # now (begun) | queued | done (delivered this week)
+    epic: dict | None = None    # the epic of the task (`placed`): {ref, title, done, all, read: True} | {ref, read: False} | None
+    position: int | None = None # its place in the epic snapshot's order, from 1
 
 
 def at_text(entries):
@@ -1292,9 +1295,67 @@ def task_rows(loaded, engines, state, facts):
                 title, step, pr = known.title, step_of(engine, ref, entries, known), pull.url if pull else "none"
             found[ref.text()] = (bool(entries), Row(
                 ref.text(), title, step, state_name, at_text(entries),
-                inbox.last_output(engine, entries), pr, ref.workflow, ref.id, api_json.number_of(loaded, ref)))
+                inbox.last_output(engine, entries), pr, ref.workflow, ref.id, api_json.number_of(loaded, ref),
+                "now" if entries else "queued"))
     place = rank(loaded.value("queue.order"), list(found))
     return [found[r][1] for r in sorted(found, key=lambda r: (not found[r][0], place[r]))]
+
+
+def done_rows(loaded, state, facts, since):
+    """A row for each reference whose journal delivered it (a step with `delivers`, journalled ok) at or after `since` (an aware
+    datetime), newest first. Nothing is read from the tracker or the code host: the title and the PR are the daemon's stored ones."""
+    found = []
+    for repository, name in Journal.all(state):
+        try:
+            ref = refs.of_name(loaded, repository, name)
+        except ValueError:
+            continue
+        entries = Journal(repository, name, state).read()
+        mark = None
+        for entry in entries:
+            spec = run.STEPS.get(entry.get("step"))
+            if spec is not None and spec.delivers and entry.get("result") == "ok":
+                try:
+                    at = datetime.fromisoformat(entry["at"])
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if at >= since:
+                    mark = (at, entry)
+        if mark is None:
+            continue
+        known = facts.get(ref.text())
+        pull = known.pr if known is not None else None
+        url = (mark[1].get("data") or {}).get("pr_url") or (pull.url if pull else "none")
+        title = known.facts.title if known is not None and known.facts is not None else ref.name()
+        found.append((mark[0], Row(ref.text(), title, "done", "done", at_text([mark[1]]), "", url,
+                                   ref.workflow, ref.id, api_json.number_of(loaded, ref), "done")))
+    return [row for _, row in sorted(found, key=lambda one: one[0], reverse=True)]
+
+
+def placed(rows, groups, snapshots):
+    """`rows` with their epic and place in it: `groups` is `{epic reference: [member references]}` (the daemon's, from the queue
+    lists) and `snapshots` `{epic reference: store.EpicEntry}`; a member of an epic with no snapshot yet has `epic: {ref, read: False}`."""
+    out = []
+    for row in rows:
+        epic = next((e for e, members in groups.items() if row.reference in members), None)
+        if epic is None:
+            epic = next((e for e, snap in snapshots.items() if row.number in snap.members and e.rpartition("#")[0] == row.reference.rpartition("#")[0]), None)
+        snap = snapshots.get(epic)
+        if epic is None:
+            out.append(row)
+        elif snap is None:
+            out.append(replace(row, epic={"ref": epic, "read": False}))
+        else:
+            position = snap.order.index(row.number) + 1 if row.number in snap.order else None
+            done = sum(m.state == "closed" for m in snap.members.values())
+            out.append(replace(row, position=position, epic={"ref": epic, "title": snap.title, "done": done, "all": len(snap.members), "read": True}))
+    return out
+
+
+def week_start():
+    """The start (Monday, local time) of the current ISO week, as an aware datetime."""
+    now = datetime.now().astimezone()
+    return (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def render_tasks(rows):
