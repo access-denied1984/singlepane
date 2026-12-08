@@ -260,7 +260,7 @@ def test_cross_origin_flow(public):
 
 def test_settings_are_served_on_the_public_listener_with_a_session(public):
     _, found = open_session(public)
-    status, body, _ = get(public, "/api/settings", found["session"])
+    status, body, _ = get(public, "/api/settings?section=queue", found["session"])
     answer = json.loads(body)
     assert status == 200 and answer["listener"] == "public" and answer["editable"] is True
     assert ask(public.public_port, "/api/settings")[0] == 401

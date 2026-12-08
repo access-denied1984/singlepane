@@ -77,6 +77,13 @@ class CoverageMapSelection(CoverageCase):
         self.assertIn("files py: run 1 of 3; why: 1 — executed changed src/mod.py: used_by_b", out)
         self.assertEqual(self.ran(), [])
 
+    def test_dry_run_of_a_function_nobody_executed_names_no_file_to_run(self):
+        repo, _ = self.started()
+        head = self.edit(repo, "src/mod.py", "return 4", "return 4 + 0")
+        out = self.go(repo, "--dry-run", "--range", f"{head}~1..{head}")
+        self.assertIn("files py: run 0 of 3", out)
+        self.assertEqual(self.ran(), [])
+
 class CoverageRedFiles(CoverageCase):
     """A red run with a map writes the green files; --retry-red reruns the red on the same tree once."""
 

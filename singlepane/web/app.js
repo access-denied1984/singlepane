@@ -74,7 +74,8 @@ const keyOf = (name, arg) => JSON.stringify([name, arg ?? null]);
 async function render() {
   const { name, arg } = top();
   const token = ++current, key = keyOf(name, arg), page = $("#page");
-  if (key !== visited) {             // another page: the old content goes at once; a re-read of the same one keeps it
+  const fresh = key !== visited;     // the page holds only the frame's Loading
+  if (fresh) {                       // another page: the old content goes at once; a re-read of the same one keeps it
     visited = key;
     visit++;
     page.replaceChildren(el("p", { class: "muted" }, t("page.loading")));
@@ -83,6 +84,7 @@ async function render() {
   const where = visit;
   let wrote = false;
   const root = {
+    fresh,
     live: () => where === visit && (wrote || token === current),
     replaceChildren(...children) {
       if (!root.live()) return;

@@ -133,6 +133,19 @@ def test_setting_must_be_known_and_not_secret():
     assert at(run(t, FakeLive(settings=("api_token",))), EDGE, "when")
 
 
+def test_a_boolean_setting_is_a_condition_of_its_own():
+    class Flag(FakeLive):
+        def setting(self, key):
+            return True
+
+    t = table()
+    t["edges"]["review: go"]["when"] = "result == 'go' && setting('known')"
+    assert run(t, Flag()) == []
+    assert at(run(t), EDGE, "when")       # a setting that is no boolean is no condition
+    t["edges"]["review: go"]["when"] = "setting('known') == 'true'"
+    assert at(run(t, Flag()), EDGE, "when")       # a boolean never equals a string
+
+
 def test_the_domain_of_an_action_command_and_ask_node():
     t = table()
     t["nodes"]["push"] = {"kind": "action", "do": "push"}

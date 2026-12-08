@@ -17,6 +17,10 @@ def _data(r, node, key):
     return ((entry or {}).get("data") or {}).get(key)
 
 
+def _after_abort(r, node):
+    return any(v.node == node and v.after_abort for v in r.path)
+
+
 def _repeats(r, node, key):
     last = r.history(node)[-2:]
     values = [(e.get("data") or {}).get(key) for e in last]
@@ -55,6 +59,7 @@ def _journal(name, type, read, args=(), **fields):
 _journal("result", "string", _result, ("node",))
 _journal("stale", "bool", _stale, ("node",), with_facts=True)      # the node's latest visit counted for a `per` value that changed since
 _journal("passed", "bool", lambda r, node: r.passed(node), ("node",))      # `passed()` without an argument: the interpreter binds the edge's `from` node
+_journal("after_abort", "bool", _after_abort, ("node",))      # the node's visit on the path followed an `aborted` of it
 _journal("visits", "int", lambda r, node: r.visits(node), ("node",))
 _journal("fired", "int", lambda r, id: r.fired(id), ("interrupt",))
 _journal("data", "string", _data, ("node", "string"), nullable=True)

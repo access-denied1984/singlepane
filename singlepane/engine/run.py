@@ -39,6 +39,7 @@ When the task ends (any `End`), the engine's own work on it is cleaned up once (
 import fcntl
 import hashlib
 import json
+import string
 import types
 import uuid
 from contextlib import contextmanager
@@ -47,7 +48,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, epics, guard, probe, processes, providers, refs, settings, settings_view, skills, targets
+from . import agents, epics, guard, probe, processes, providers, qa_scenarios, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import flow as flow_module
@@ -173,6 +174,7 @@ class Ctx:
         self.works = works_on_of(engine, ref)
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
+        self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
 
     def source(self):
         """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
@@ -351,7 +353,7 @@ def workspace(ctx, base=None):
 def git_branch(ctx, step):
     """The worktree of the branch; for a task, first its target: the journalled one, else the repository's `base` resolved now, and
     recorded in the result as `data.target` so that a newer release branch never moves a task under way."""
-    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else step == "branch"
+    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else ctx.do == "branch"
     if not journal or ctx.task is None:
         workspace(ctx)
         return Done("ok")
@@ -596,7 +598,7 @@ def already_merged(ctx, step, target, head, now, checkout):
 def git_recover(ctx, step, started):
     """A `merge locally` found started: the last `{old, new}` it recorded is looked at under the lock (`recover_merge`); `not applied` runs the step again."""
     begun = [e for e in started if "new" in e]
-    if step != "merge locally" or not begun:
+    if ctx.do != "merge locally" or not begun:
         return None
     info = begun[-1]
     try:
@@ -904,7 +906,7 @@ def marker_of(ctx, step, index=None, number=0):
 def host_reply(ctx, step):
     """One reply per thread of the generation (the last role result with `replies`), each recorded right after it is posted: a retry of the
     same generation skips the threads already `replied`, and the marker in the text finds one posted but not recorded."""
-    found = generation(ctx, STEPS[step].consumes)
+    found = generation(ctx, ctx.flow.consumes(step))
     if found is None:
         return Aborted("no role result of this round carries replies")
     index, result, snapshot = found
@@ -924,7 +926,7 @@ def host_reply(ctx, step):
 
 def host_resolve(ctx, step):
     """Resolve the threads of the generation that were replied to; a thread already resolved is left (the port says so)."""
-    found = generation(ctx, STEPS[step].consumes)
+    found = generation(ctx, ctx.flow.consumes(step))
     if found is None:
         return Aborted("no role result of this round carries replies")
     index, result, snapshot = found
@@ -950,7 +952,7 @@ def host_post_review(ctx, step):
     if pull.head != target_head(ctx, step):
         return Done("stale", {"head": pull.head}, head=ctx.facts.head)
     try:
-        review = ctx.host.post_review(ctx.facts.pr, pull.head, consumed(ctx, STEPS[step].consumes), marker_of(ctx, step))
+        review = ctx.host.post_review(ctx.facts.pr, pull.head, consumed(ctx, ctx.flow.consumes(step)), marker_of(ctx, step))
     except ValueError as error:         # the draft is not a valid review: nothing was called
         return Aborted(str(error))
     return Done("ok", {"review": review}, head=pull.head)
@@ -965,15 +967,15 @@ def host_run(ctx, step):
 
 
 def host_recover(ctx, step, started):
-    if step == "checks":
+    if ctx.do == "checks":
         return command_recover(ctx, step, started)
-    if step == "open PR" and ctx.facts.pr is not None:
+    if ctx.do == "open PR" and ctx.facts.pr is not None:
         return Done("ok", head=ctx.facts.head, note=f"found PR #{ctx.facts.pr}")
-    if step == "post review":
+    if ctx.do == "post review":
         marker = marker_of(ctx, step)
         mine = next((r for r in ctx.host.reviews_by(ctx.facts.pr, ctx.host.me()) if marker in r["body"]), None)
         return Done("ok", {"review": str(mine["id"])}, head=mine["commit"], note="found the review") if mine else None
-    if step == "merge":
+    if ctx.do == "merge":
         return merge_recover(ctx, step, started)
     return None
 
@@ -1048,7 +1050,7 @@ metadata, the task and the answer below are what count.
 {about}
 
 Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
-{history}{skills}{live_check}
+{history}{skills}{live_check}{qa}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
@@ -1134,7 +1136,93 @@ def live_check_env(ctx, role):
     return found
 
 
-def role_prompt(ctx, role, folder, answers=False):
+NO_SCENARIO = "no scenario"       # a role of `qa.roles` was not started: there is nothing to walk, or the scenarios cannot be read
+QA_TAIL_LINES = 40
+QA_VERDICT = """The "data" of your result file reports the walk:
+{"scenarios": [{"scenario": str, "steps": [{"step": str, "result": "pass"|"fail"|"not run", "evidence": str}]}], "findings": [{"title": str, "body": str, "scenario": str, "step": str}]}
+It is valid when:
+- every scenario above appears once, under its name;
+- every `Then` step of it has a result and non-empty evidence;
+- the verdict `pass` allows no step with `fail` or `not run`;
+- every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`.
+"""
+
+
+def qa_value(ctx, key):
+    """`repositories.<r>.qa.<key>`, else `qa.<key>`."""
+    return ctx.loaded.value(f"repositories.{ctx.engine.repository}.qa.{key}", ctx.loaded.value(f"qa.{key}"))
+
+
+def feature_files(folder, patterns):
+    """`({path: text}, errors)` of the files in `folder` that match `patterns`; nothing outside the folder is read."""
+    root, found, errors = Path(folder).resolve(), {}, []
+    for pattern in patterns:
+        if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
+            errors.append(f"{pattern}: a feature path stays inside the worktree")
+            continue
+        try:
+            matches = sorted(Path(folder).glob(pattern))
+        except ValueError as error:
+            errors.append(f"{pattern}: not a usable pattern: {error}")
+            continue
+        for file in matches:
+            name = file.relative_to(folder).as_posix()
+            if not file.is_file():
+                continue
+            if not file.resolve().is_relative_to(root):
+                errors.append(f"{name}: links outside the worktree")
+                continue
+            try:
+                found[name] = file.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError) as error:
+                errors.append(f"{name}: cannot be read: {error.__class__.__name__}")
+    return found, errors
+
+
+def qa_selection(ctx, role, folder):
+    """The scenarios `role` walks, read from the subject's body and the worktree `folder`; None for a role not in `qa.roles`."""
+    if role not in qa_value(ctx, "roles"):
+        return None
+    works_on = ctx.loaded.workflow_value(ctx.engine.repository, ctx.flow.name, "works_on")
+    template = qa_value(ctx, f"subject_tags.{works_on}")       # none for what has no scenarios of its own in the feature files
+    features, errors = feature_files(folder, qa_value(ctx, "feature_paths")) if template else ({}, [])
+    tag = template.format(number=subject_id(ctx.subject)) if template else ""
+    found = qa_scenarios.select(ctx.subject.body if ctx.subject else "", features, tag, qa_value(ctx, "live_tag"))
+    found.errors[:0] = errors
+    return found
+
+
+def gherkin_text(scenario):
+    steps = ("\n".join(f"{'  ' if i == 0 else '    '}{line}" for i, line in enumerate(f"{step.keyword} {step.text}".split("\n")))
+             for step in scenario.steps)
+    return "\n".join([f"# from {scenario.source}", f"Scenario: {scenario.name}", *steps])
+
+
+def preview_address(ctx):
+    """`qa.preview_url` filled in, or "no preview": it is empty, or a field it names has no value yet."""
+    template = qa_value(ctx, "preview_url")
+    values = {"pr": ctx.facts.pr, "branch": ctx.branch, "head": ctx.facts.head}
+    named = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+    if not template or any(values[name] is None for name in named):
+        return "no preview"
+    return template.format(**values)
+
+
+def qa_text(ctx, role, selection):
+    """The `{qa}` part of the prompt of `role` (empty without a `selection`)."""
+    if selection is None:
+        return ""
+    entry = pr_body_text.last(ctx.flow, ctx.entries, "pr_checks", ctx.facts.head) if ctx.facts.head else {}
+    data = entry.get("data") or {}
+    checks = f"Checks of this head: {entry.get('result') or 'none recorded'}\n"
+    if data.get("command"):
+        tail = "\n".join(str(data.get("tail") or "").splitlines()[-QA_TAIL_LINES:])
+        checks += f"Command: {data['command']}\nLast lines of its output:\n{tail}\n"
+    scenarios = "\n\n".join(map(gherkin_text, selection.scenarios))
+    return f"\nScenarios to walk:\n\n{scenarios}\n\n{checks}Preview: {preview_address(ctx)}\n\n{QA_VERDICT}"
+
+
+def role_prompt(ctx, role, folder, answers=False, selection=None):
     loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
     words = {"remote": remote, "base": ctx.facts.base, "base_ref": targets.ref_of(remote, ctx.facts.base, ctx.source()[0])}
@@ -1144,6 +1232,7 @@ def role_prompt(ctx, role, folder, answers=False):
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
+                         qa=qa_text(ctx, role, selection),
                          split=(SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "") + (REPLIES_NOTE if answers else ""),
                          **words)
 
@@ -1202,7 +1291,11 @@ def role_run(ctx, step):
     snapshot = snapshot_of(ctx, step)
     try:
         env = live_check_env(ctx, step)
-        prompt = role_prompt(ctx, step, folder, bool(snapshot))
+        selection = qa_selection(ctx, step, folder)
+        if selection is not None and (selection.errors or not selection.scenarios):       # nothing is started
+            errors = selection.errors or [f"no scenario found: none under `## QA` and none in the feature files for {ctx.ref.text()}"]
+            return Done(NO_SCENARIO, {"errors": errors}, ctx.facts.head)
+        prompt = role_prompt(ctx, step, folder, bool(snapshot), selection)
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
@@ -1563,8 +1656,32 @@ def refuse(ctx, step, error):
     return Outcome(Step(step), None, str(error))
 
 
+def action_of(flow, node):
+    """`(do, args)` when `node` is run by the registry `ACTIONS`: an action node of a scheme, or its `on_end` (no node: no args); else None."""
+    if not isinstance(flow, SchemeFlow):
+        return None
+    found = flow.scheme.nodes.get(node)
+    if found is None:
+        return (node, {}) if node == flow.on_end() and node in ACTIONS else None
+    return (found.do or found.id, found.args) if found.kind == "action" else None
+
+
+def executor(ctx, node):
+    """The `Kind` that runs and recovers `node`, None when there is no such node; `ctx.do` and `ctx.args` are set for it.
+    An action of the registry is readied as the kind its entry names."""
+    ctx.do, ctx.args = node, {}
+    if found := action_of(ctx.flow, node):
+        ctx.do, ctx.args = found
+        entry = ACTIONS[ctx.do]
+        return Kind(entry.run, entry.recover, KINDS[entry.kind].ready)
+    kind = ctx.flow.node_kind(node)
+    return KINDS[kind] if kind else None
+
+
 def run_step(ctx, step):
-    kind = KINDS[kind_of(ctx, step)]
+    kind = executor(ctx, step)
+    if kind is None:
+        raise ValueError(f"engine: no step kind for {step!r}")
     if kind.ready and (stop := kind.ready(ctx, step)):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
@@ -1581,7 +1698,7 @@ def recover(ctx):
     if stopping_of(ctx.entries):
         return Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped")
     for step, started in unfinished(ctx.entries).items():
-        kind = KINDS[kind_of(ctx, step)] if ctx.flow.node_kind(step) else None
+        kind = executor(ctx, step)
         try:
             found = kind.recover(ctx, step, started) if kind and kind.recover else None
         except guard.Forbidden as error:
@@ -1764,21 +1881,22 @@ def ended(ctx, decision):
     if not ctx.entries:
         return Outcome(decision)
     last = last_ended(ctx.entries)
+    on_end = ctx.flow.on_end()
     if ctx.flow.again_when():
-        worked = begun(ctx.entries[last + 1:])
+        worked = begun(ctx.entries[last + 1:], on_end or None)
     else:
         worked = last < 0                                   # the report reads it: once per task
     if worked:
         ctx.journal.append({"ended": decision.reason, "again": again_value(ctx), "source": "engine"})
     release_branch(ctx)
     entries = ctx.journal.read()
-    if any(e.get("step") == ctx.flow.on_end() and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
+    if not on_end or any(e.get("step") == on_end and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
         return Outcome(decision)
     keepers = [ref for ref in worktree_keepers(ctx.engine, ctx.branch) if ref != ctx.ref] if ctx.branch else []
     if keepers:                 # another reference's round still works in this worktree: its cleanup, the last, removes it
-        kept = record(ctx, ctx.flow.on_end(), Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
+        kept = record(ctx, on_end, Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
         return Outcome(decision, kept.result, kept.note)
-    done = run_step(ctx, ctx.flow.on_end())
+    done = run_step(ctx, on_end)
     return Outcome(decision, done.result, done.note)
 
 

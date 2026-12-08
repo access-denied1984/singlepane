@@ -21,8 +21,8 @@ names the key (and the repository) and nothing is written.
 In the API a key is written in TOML dotted-key syntax: segments joined by `.`, a segment quoted unless it is
 `[A-Za-z0-9_-]+`, e.g. `queue.parallel`, `repositories."o/app.example".public`, `workflows.task.on."merge: behind"`.
 
-- `GET /api/settings[?repository=<name>]` gives the sections, the tables that accept new entries, the providers with
-  their state and the roles with the model each would pick now.
+- `GET /api/settings` gives the list of sections; `?section=<path>` one of them, `?repository=<name>` everything of one
+  repository (see "Reading by section").
 - `PUT /api/settings` takes `{"version", "repository"?, "set": {key: value}, "reset": [key]}`. A new provider is one
   `set` of several leaves of one name.
 - Keys the engine calls secret (a name with `token`, `key`, `secret` or `password`, and `agents.*.env` values that are
@@ -123,6 +123,24 @@ answer is `409 {"error": "edit <key> in engine.toml by hand"}`.
 Instructions of a role have their own routes, `GET|PUT|DELETE /api/roles/<name>/instruction`; their `version` is
 `<sha256 of engine.toml>.<sha256 of the instruction file>`, so a hand edit of either makes the next write `409`.
 
+## Reading by section
+
+`GET /api/settings` answers the version and the list of sections (`path`, `title`) and nothing else.
+`GET /api/settings?section=<path>` answers that section's keys and tables; `providers` and `roles` also carry the state
+of the providers (and, for `roles`, the pick of each role). With `repository=<name>` and no `section` the answer is the
+whole merge of that repository, as a `PUT` answers for every section. Add `repository=` to a section read for that
+repository's values.
+
+The provider and role state of every answer comes from the readings the engine stored (`providers.jsonl`); reading the
+settings runs no probe. A `local` provider is shown by the engine's latest check of its current `url`
+(`<state>/local_checks.json`, written each time the engine chooses a model of a role that names it). A provider with
+nothing stored is closed as `not read yet`.
+
+## `web.first_screen_ms`
+
+The time budget in milliseconds of the reads the first screen of the Settings tab makes (`?section=look` and
+`GET /api/look`). Shipped `500`; a test holds the engine to it.
+
 ## `web.settings_edit`
 
 Machine layer only; a list of the listeners that accept settings writes: `local`, `public`. Default
@@ -156,6 +174,23 @@ or `daemon.setup_timeout` seconds (shipped 600; the process group is killed) rec
 `daemon.output_tail_lines` lines (shipped 20); the daemon tries it again until it has failed `daemon.failures` times,
 then the inbox says `setup: gave up`. A Stop during `setup` stops its process group before anything is cleaned up. The
 public listener shows `setup` and does not write it.
+
+## `qa`: what the QA roles walk
+
+`[qa]` (shipped values below; every layer may set any key, and `repositories.<r>.qa.<key>` wins for one repository):
+
+- `roles` (`["qa"]`): the roles whose prompt gets the `{qa}` part. A role not listed gets nothing.
+- `subject_tags.task` (`"@task-{number}"`), `subject_tags.epic` (`"@epic-{number}"`): the tag of the subject's scenarios; the
+  key is the workflow's `works_on`. A workflow that works on neither reads no feature file.
+- `live_tag` (`"@live"`): a scenario of a feature file is walked when its tags hold both this and the subject's tag.
+- `feature_paths` (`["product/**/*.feature"]`): globs relative to the role's worktree; a path that leaves it is an error.
+- `preview_url` (`""`): a template with `{pr}`, `{branch}`, `{head}`. Empty, or a field with no value yet: "no preview".
+
+The `{qa}` part holds the scenarios (every one under `## QA` in the task's or epic's text, and the tagged ones of the
+feature files) as Gherkin, the last checks result of the head (for a command check also its command and the last 40 lines
+of its output), the preview address and the shape of the verdict's `data`: the result of every `Then` step with its
+evidence, and a finding for each one that is `fail` or `not run`. When there is no scenario, or any source cannot be read or parsed, the role is not
+started and its step ends `no scenario`, with the reasons in `data.errors`.
 
 ## `live_check`: instructions and environment for the roles that make the live check
 
@@ -200,8 +235,9 @@ systemd) such a run stays `unknown` until the owner restarts the machine or stop
 ## Check by hand
 
 A second daemon on a temporary machine folder, free ports and `telegram.via = "none"` (no repositories) answers the
-whole screen: `GET /api/settings`, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
+whole screen: `GET /api/settings` and its `?section=` reads, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
 `GET <url>/models`, `models.banned` and `roles.worker.models`; `singlepane --config <folder>/machine.toml engine
-providers --role worker` then prints the same pick as `roles[worker].picks`. On the public listener a session from
+providers --role worker` probes that provider and prints its pick without storing the check, while `?section=roles`
+runs no probe and shows the `local` one as `not read yet`. On the public listener a session from
 `initData` signed with the test bot token in that folder writes `roles.worker.rounds` (200) and is refused
 `api.port` (403).

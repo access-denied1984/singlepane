@@ -538,6 +538,10 @@ def test_tab_press_shows_its_page_after_slow_earlier_read(frame):
         assert "the task row" in frame["tab"][moment] and "Notifications" not in frame["tab"][moment]
 
 
+def test_the_settings_list_is_drawn_on_return_from_another_tab(frame):
+    assert "Notifications" in frame["returned"]
+
+
 def test_failed_render_shows_error_state(frame):
     failed = frame["failed"]
     assert "the task page" in failed["shown"]["page"] and "Stop" in failed["shown"]["footer"]
@@ -557,3 +561,28 @@ def test_loading_state_shown_while_reading(frame):
     assert "Loading" in frame["loading"]["page"] and "the task row" not in frame["loading"]["page"] and frame["loading"]["busy"]
     assert "Notifications" in frame["loaded"]["page"] and not frame["loaded"]["busy"]
     assert "Notifications" in frame["reread"]["page"] and "Loading" not in frame["reread"]["page"] and frame["reread"]["busy"]
+
+
+def test_page_reads_section_on_open(settings_screen):
+    assert settings_screen["reads_root"] == ["/api/settings?section=look"]
+    assert settings_screen["reads_list"] == ["/api/settings"] and settings_screen["listed"]
+    assert settings_screen["opened"] == ["settings-section", "daemon"]
+    assert settings_screen["reads_section"] == ["/api/settings?section=daemon"]
+    assert settings_screen["section_paths"] == ["daemon.poll_interval", "daemon.quiet_poll_interval"]
+    assert "settings-queue" in settings_screen["early"] and "settings-all" in settings_screen["early"]
+
+
+def test_a_toast_of_a_page_left_paints_nothing(settings_screen):
+    assert settings_screen["late_toast"] == "quiet"
+
+
+def test_a_search_after_a_conflict_reads_every_section(settings_screen):
+    assert settings_screen["search_after_conflict"] == ["daemon.poll_interval", "daemon.quiet_poll_interval"]
+
+
+def test_the_list_is_drawn_again_on_return_to_the_root(settings_screen):
+    assert "settings-queue" in settings_screen["early_on_return"]
+
+
+def test_a_late_section_read_does_not_replace_the_page_shown(settings_screen):
+    assert settings_screen["late_undo"] == {"queue.parallel": 2}
