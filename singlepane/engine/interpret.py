@@ -63,7 +63,7 @@ class Env:
         if name == "passed" and not args:
             args = (self.node,)
         try:
-            return found.read(self.replay, *args)
+            return found.read(self.replay, *args, facts=self.facts) if found.with_facts else found.read(self.replay, *args)
         except (KeyError, TypeError):
             return None
 
@@ -304,8 +304,10 @@ def decide(scheme, facts, journal, live):
     if ended:
         return [ahead]      # the end of a round ignores `per`
     edge = chain.choose(last.node)
-    returned = edge is not None and chain.is_return(edge)
-    cut = _stale(scheme, facts, r, entries, len(r.path) - 1 if returned else len(r.path))
+    settled = len(r.path)
+    if edge is not None and chain.is_return(edge):      # the return re-runs the visits after its target: only those before it can be stale
+        settled = max((i for i, visit in enumerate(r.path) if visit.node == edge.to), default=settled - 1)
+    cut = _stale(scheme, facts, r, entries, settled)
     if cut is None:
         return _finish(scheme, facts, r, journal, chain, ahead)
     node = r.path[cut].node

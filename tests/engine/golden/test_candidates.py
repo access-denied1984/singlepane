@@ -1,11 +1,11 @@
-"""The staged schemes `mention` and `pr review` as candidates against the old engine (task 18)."""
+"""The staged schemes `mention`, `pr review` and `pr comments` as candidates against the old engine (task 18)."""
 import tomllib
 
 from singlepane.engine import scheme, scheme_check
 from tests.engine.golden import candidate, compare, corpus
 from tests.engine.golden.candidate import SCHEMES, SchemeCandidate, live
 
-WORKFLOWS = ("mention", "pr review")
+WORKFLOWS = ("mention", "pr review", "pr comments")
 
 
 def test_the_staged_schemes_pass_scheme_check():
@@ -15,7 +15,7 @@ def test_the_staged_schemes_pass_scheme_check():
         assert [p for p in problems if p.level == "error"] == []
 
 
-def test_golden_mention_and_pr_review_have_no_differences():
+def test_golden_mention_pr_review_and_pr_comments_have_no_differences():
     assert set(WORKFLOWS) <= set(compare.CANDIDATES)
     journals = [j for j in corpus.synthetic_journals() if j.workflow in WORKFLOWS]
     assert {j.workflow for j in journals} == set(WORKFLOWS)
@@ -39,3 +39,10 @@ def test_the_candidate_reports_a_planted_difference(tmp_path):
 def test_register_adds_the_candidate(tmp_path):
     candidate.register("pr review", SCHEMES["pr review"])
     assert isinstance(compare.CANDIDATES["pr review"], SchemeCandidate)
+
+
+def test_the_first_node_listed_under_threads_is_a_role():
+    table = tomllib.loads(SCHEMES["pr comments"].read_text(encoding="utf-8"))["workflows"]["pr comments"]
+    listed = [id for id, node in table["nodes"].items() if "threads" in node.get("per", ())]
+    assert listed[0] == "fixer"
+    assert table["nodes"]["fixer"]["kind"] == "role"

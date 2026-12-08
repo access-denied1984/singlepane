@@ -7,7 +7,7 @@ from singlepane.engine import interpret, scheme, scheme_check
 from singlepane.engine.ports import Facts
 from tests.engine.golden import compare, oracle
 
-SCHEMES = {name: Path(__file__).parent / "schemes" / f"{name}.toml" for name in ("mention", "pr review")}
+SCHEMES = {name: Path(__file__).parent / "schemes" / f"{name}.toml" for name in ("mention", "pr review", "pr comments")}
 
 
 class OracleLive:
