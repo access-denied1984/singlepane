@@ -61,9 +61,10 @@ def detail(engine, ref, entries, step=None, pr=None, facts=None):
             "step": None if closed else step, "history": [{**entry, "index": index} for index, entry in enumerate(entries)]}
 
 
-def queue(loaded, rows):
+def queue(loaded, rows, picked=None):
+    """`picked`: `take.report`; none given: nothing is said of the take."""
     return {"mode": loaded.value("queue.mode"), "parallel": loaded.value("queue.parallel"),
-            "order": [row.reference for row in rows], "tasks": [task(row) for row in rows]}
+            "order": [row.reference for row in rows], "tasks": [task(row) for row in rows], **(picked or {"take": {}, "not_in_order": [], "unresolved": []})}
 
 
 def items(state, engine_of, read=None):
