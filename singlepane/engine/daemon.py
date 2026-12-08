@@ -851,7 +851,9 @@ class Daemon:
                 self.log(f"engine: {repository}#{number}: the members were not read: {error}")
                 continue
             fresh.update(row.number for row in rows)       # their rows came with the members
-            tree = self.with_reads(repository, engine, queue_tree.build(entries, {entry.epic.id: rows}, tree, tree.read_at))
+            built = queue_tree.build([entry], {entry.epic.id: rows}, tree, tree.read_at)      # only this epic: the other nodes are as the hooks left them
+            mine = {number, *(row.number for row in rows)}
+            tree = self.with_reads(repository, engine, replace(tree, nodes={**tree.nodes, **{n: v for n, v in built.nodes.items() if n in mine}}))
         for number in found.dependencies:
             if number not in tree.nodes:
                 complete = False

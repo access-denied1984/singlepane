@@ -1706,6 +1706,21 @@ def test_sub_issues_hook_reads_members(machine):
     assert found.trees[REPOSITORY].nodes[10].members == (11, 12, 13) and 13 in found.trees[REPOSITORY].nodes
 
 
+def test_sub_issues_hook_keeps_the_nodes_an_earlier_hook_updated(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.rows[3] = replace(tracker.rows[3], state="closed")
+    hook(found, "issues", issue={"number": 3})
+    tracker.add(13)
+    tracker.members[10] = [11, 12, 13]
+    before = found.trees[REPOSITORY]
+    hook(found, "sub_issues", parent_issue={"number": 10}, sub_issue={"number": 13})
+    after = found.trees[REPOSITORY]
+    assert after.nodes[3].state == "closed" and queue_tree.free(after, 2)
+    assert all(after.nodes[n] == before.nodes[n] for n in before.nodes if n not in (10, 11, 12, 13))
+    assert after.entries == before.entries
+
+
 def test_issue_dependencies_hook_rereads_blockers(machine):
     tracker, found, engine = tree_world(machine)
     found.read_queue(engine, REPOSITORY)
@@ -1714,6 +1729,15 @@ def test_issue_dependencies_hook_rereads_blockers(machine):
     hook(found, "issue_dependencies", blocked_issue={"number": 2}, blocking_issue={"number": 1})
     assert tracker.calls == [("blockers", 2)]
     assert found.trees[REPOSITORY].nodes[2].blockers == (3, 1)
+
+
+def test_dependencies_and_sub_issues_hooks_for_an_unknown_node_read_the_sources(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    for event, payload in (("issue_dependencies", {"blocked_issue": {"number": 99}}), ("sub_issues", {"parent_issue": {"number": 98}})):
+        tracker.calls.clear()
+        hook(found, event, **payload)
+        assert tracker.count("queue") == 1 and tracker.count("blockers") == 0
 
 
 def test_a_failed_node_read_keeps_the_tree(machine):
