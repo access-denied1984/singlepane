@@ -49,6 +49,7 @@ UNEXPOSED = {
     "members_in": "a tuple of numbers of the tasks delivered into an epic's branch; no list<int> type",
     "members_pending": "a tuple of numbers; the fact `members_not_ready` is its scalar projection",
     "wait_note": "free text that explains a wait on the row, not a value a condition decides on",
+    "changed_paths": "a tuple of paths; the fact `touched(glob)` is its predicate",
     "blocked": "a tuple of numbers and texts; the fact `blocked_reason` is its text",
 }
 
