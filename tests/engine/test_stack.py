@@ -128,6 +128,7 @@ class Git:
     def outgoing(self, folder, expected_remote_head): return []
     def base_ahead(self, branch, base=None, *_): return self.w.ahead.get((branch, base), 0)
     def commit(self, branch): return f"local-{branch}"
+    def status_outside(self, folder, keep): return []
 
     def prepare(self, task, base=None, *_):
         self.w.prepared.append((task.number, base))

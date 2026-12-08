@@ -28,6 +28,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Git.merge_base` — existing fake of tests/engine/test_run.py (`merged` or `conflict`)
 - `Git.prepare` — existing fake of tests/engine/test_run.py
 - `Git.prepare_merge` — the real answer is asserted in tests/engine/test_local_merge.py (`ready` with the merge commit, `behind` over a target that moved, `busy` over a busy checkout)
+- `Git.status_outside` — the real answer is asserted in tests/engine/test_run.py (`test_untracked_file_is_changed`: the paths git lists outside `.singlepane/`); the scenario fakes list none
 - `Git.push` — existing fake of tests/engine/test_run.py (`RemoteMoved` over a remote that moved)
 - `Git.recover_merge` — the real answer is asserted in tests/engine/test_local_merge.py (a merge that began is settled: `applied` | `not applied`); no scenario kills the engine inside a merge, the fake says `applied`
 - `Git.remove` — existing fake of tests/engine/test_pr_comments.py and tests/engine/test_mentions.py (the worktree of a branch or a review is removed; none for a mention)
