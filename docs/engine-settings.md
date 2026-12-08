@@ -53,8 +53,10 @@ The interpreter the engine's systemd unit (`singlepane engine install`) runs, an
 environment is built from (the launcher runs that environment's `python`, which stays with the version). Machine-only. The shipped default is the name `python3`: the first executable of that name on `PATH`
 whose directory is not a virtual environment's `bin` (a `pyvenv.cfg` beside it, or the active `VIRTUAL_ENV`), so removing the
 environment that ran the install does not break the unit or the hooks. A value with a `/` is a path and is used as given. The
-unit also sets `Environment=PYTHONPATH=<clone>`: the engine needs no third-party package, so any Python of the supported
-version imports it. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
+unit also sets `Environment=PYTHONPATH=<clone>`, which brings the engine's own code but not its dependencies. The QA scenario
+reader (`singlepane/engine/qa_scenarios.py`) needs the third-party package `gherkin-official` (version 43.1 or newer): install
+it where the unit's interpreter, this one, can import it. An installed version does not install it either: its environment
+sees only the site directories of the Python that ran the install. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
 
 ## `queue.take`: which cards make the queue
 
