@@ -124,6 +124,7 @@ origin = "https://access-denied1984.github.io"      # the page's origin: the pub
 page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
 settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
 public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
+first_screen_ms = 500                               # the time budget of the reads of the Settings tab's first screen
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
 [funnel]
@@ -511,6 +512,14 @@ steps = ["inbox entry"]
 
 [workflows.mention.passes]
 "inbox entry" = ["seen"]
+
+# What QA walks (`repositories.<name>.qa` overrides any of them for one repository).
+[qa]
+roles = ["qa"]                                  # the roles whose prompt has the `{qa}` part and that do not start without a scenario
+subject_tags = { task = "@task-{number}", epic = "@epic-{number}" }   # the tag of the subject's scenarios in the feature files
+live_tag = "@live"                              # the tag a scenario of a feature file also needs
+feature_paths = ["product/**/*.feature"]        # globs of the feature files, relative to the worktree
+preview_url = ""                                # the preview's address: {pr}, {branch}, {head}; "" = no preview
 
 # The knobs of an adapter run as a process (`[adapters.<name>]` in the machine's engine.toml sets any of them for one adapter).
 [adapter_defaults]

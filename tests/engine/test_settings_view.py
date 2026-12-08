@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from singlepane.accounts.usage import Window, Windows
-from singlepane.engine import settings, settings_view
+from singlepane.accounts import endpoint
+from singlepane.accounts.usage import Credits, Window, Windows
+from singlepane.engine import providers, settings, settings_view
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 
@@ -14,7 +15,14 @@ def windows(five, week, five_reset=2, week_reset=48):
     return Windows(Window(five, NOW + timedelta(hours=five_reset)), Window(week, NOW + timedelta(hours=week_reset)))
 
 
-READERS = {"claude": lambda *a: windows(10, 10), "codex": lambda *a: windows(0, 0), "local": lambda *a: None}
+CREDITS = Credits(ordinary_allowed=True, reached_type=None, has_credits=False, spend_control_reached=False)
+
+
+def store(state, claude=None, codex=None):
+    """The readings the engine would have noted in `state`."""
+    providers.record_reading(state, "claude", claude or windows(10, 10), NOW)
+    found = codex or windows(0, 0)
+    providers.record_reading(state, "codex", Windows(*found, credits=CREDITS), NOW)
 
 
 @pytest.fixture(autouse=True)
@@ -22,9 +30,10 @@ def no_repo(monkeypatch):
     monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
 
 
-def make(tmp_path, machine="", listener="local", repository=None, readers=None):
+def make(tmp_path, machine="", listener="local", repository=None, **readings):
     (tmp_path / "engine.toml").write_text(machine)
-    return settings_view.view(tmp_path / "machine.toml", repository, listener, NOW, READERS if readers is None else readers)
+    store(tmp_path / "state", **readings)
+    return settings_view.view(tmp_path / "machine.toml", repository, listener, NOW, state=tmp_path / "state")
 
 
 def section(found, path):
@@ -82,10 +91,10 @@ def test_a_below_holding_a_secret_is_masked(tmp_path, monkeypatch):
 
 def test_a_secret_never_appears_in_a_view_a_reason_or_an_error(tmp_path):
     machine = '[agents.claude.env]\nTOKEN = "abc123"\n[providers.local1]\nkind = "local"\nurl = "http://abc123.example"\ntimeout = 1\n[roles.worker]\nmodels = ["local1:m"]\n'
-
-    def quoting(*args):
-        raise OSError("the endpoint said abc123")
-    found = make(tmp_path, machine, readers={"claude": quoting, "codex": quoting, "local": quoting})
+    providers.record_check(tmp_path / "state", "local1", "http://abc123.example",
+                           endpoint.Reading(False, "the endpoint said abc123"), NOW)
+    found = make(tmp_path, machine)
+    assert provider(found, "local1")["reason"] == "***"
     assert "abc123" not in json.dumps(found)
     assert settings_view.redact({"error": "bad value abc123 here", "n": ["x", "abc123"]}, {"abc123"}) == {"error": "***", "n": ["x", "***"]}
     loaded = settings.load(None, tmp_path / "machine.toml")
@@ -141,7 +150,7 @@ def provider(found, name):
 
 
 def test_a_subscription_closed_at_ninety_percent_reopens_later(tmp_path):
-    found = make(tmp_path, readers={**READERS, "claude": lambda *a: windows(90, 10)})
+    found = make(tmp_path, claude=windows(90, 10))
     claude = provider(found, "claude")
     assert claude["state"] == "closed" and claude["reason"] and claude["reopens"] == (NOW + timedelta(hours=2)).isoformat()
     assert provider(found, "codex")["state"] == "open" and provider(found, "codex")["reopens"] is None
@@ -181,7 +190,7 @@ def test_a_role_picks_by_choose(tmp_path):
 
 
 def test_a_role_with_every_model_closed_waits(tmp_path):
-    found = make(tmp_path, readers={**READERS, "claude": lambda *a: windows(95, 10), "codex": lambda *a: windows(95, 10, five_reset=5)})
+    found = make(tmp_path, claude=windows(95, 10), codex=windows(95, 10, five_reset=5))
     worker = role(found, "worker")
     assert worker["picks"] is None and worker["waits_until"] == (NOW + timedelta(hours=2)).isoformat()
 
