@@ -132,13 +132,14 @@ whole merge of that repository, as a `PUT` answers for every section. Add `repos
 repository's values.
 
 The provider and role state of every answer comes from the readings the engine stored (`providers.jsonl`); reading the
-settings runs no probe. A provider with no stored reading is closed as `not read yet`; so is every `local` one, whose
-checks are not stored.
+settings runs no probe. A `local` provider is shown by the engine's latest check of its current `url`
+(`<state>/local_checks.json`, written each time the engine chooses a model of a role that names it). A provider with
+nothing stored is closed as `not read yet`.
 
 ## `web.first_screen_ms`
 
-The time budget in milliseconds of the reads the first screen of the Settings tab makes (the `look` section and the
-list of sections). Shipped `500`; a test holds the engine to it.
+The time budget in milliseconds of the reads the first screen of the Settings tab makes (`?section=look` and
+`GET /api/look`). Shipped `500`; a test holds the engine to it.
 
 ## `web.settings_edit`
 
@@ -219,7 +220,7 @@ systemd) such a run stays `unknown` until the owner restarts the machine or stop
 A second daemon on a temporary machine folder, free ports and `telegram.via = "none"` (no repositories) answers the
 whole screen: `GET /api/settings` and its `?section=` reads, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
 `GET <url>/models`, `models.banned` and `roles.worker.models`; `singlepane --config <folder>/machine.toml engine
-providers --role worker` probes that provider and prints its pick, while `?section=roles` runs no probe and shows the
-`local` one as `not read yet`. On the public listener a session from
+providers --role worker` probes that provider and prints its pick without storing the check, while `?section=roles`
+runs no probe and shows the `local` one as `not read yet`. On the public listener a session from
 `initData` signed with the test bot token in that folder writes `roles.worker.rounds` (200) and is refused
 `api.port` (403).

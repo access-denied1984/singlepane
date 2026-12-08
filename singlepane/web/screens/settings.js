@@ -50,7 +50,7 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
       view = await SP.put("/api/settings", body);
       whole = true;
     } catch (error) {
-      if (error.status === 409) { await load(reading, whole); errors = {}; notice(t("settings.conflict")); repaint(); return false; }
+      if (error.status === 409) { await load(reading); errors = {}; notice(t("settings.conflict")); repaint(); return false; }
       if (error.status === 400 && error.body && error.body.path) { errors[error.body.path] = error.message; repaint(); return false; }
       throw error;
     }
@@ -91,12 +91,16 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
         const opened = key !== shown;
         if (opened) { errors = {}; toast = null; }
         shown = key;
-        if (opened && early) root.replaceChildren(...early());
+        if (early && (root.fresh || opened)) root.replaceChildren(...early());
         if (await (fetch ? fetch() : load(reads(arg))) === false) return;
         const mine = asked;
         const data = prepare ? await prepare(arg) : null;
         if (mine !== asked) return;
-        const repaint = () => root.replaceChildren(...[toastNode(repaint), ...build(repaint, arg, data)].filter(Boolean));
+        // a toast or a write of a page already left: `view` no longer holds what it draws
+        const repaint = () => {
+          if (root.live && !root.live()) return;
+          root.replaceChildren(...[toastNode(repaint), ...build(repaint, arg, data)].filter(Boolean));
+        };
         repaint();
       },
     }, more);

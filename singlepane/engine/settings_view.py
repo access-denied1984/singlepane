@@ -208,27 +208,6 @@ def _iso(moment):
     return moment.isoformat() if moment is not None else None
 
 
-class Reads:
-    """The given provider readers of one view, each reading made once whatever number of roles name the provider."""
-
-    def __init__(self, readers):
-        self.readers, self.cache = readers, {}
-
-    def __getitem__(self, client):
-        def read(*args):
-            key = (client, tuple(repr(arg) for arg in args))
-            if key not in self.cache:
-                try:
-                    self.cache[key] = (True, self.readers[client](*args))
-                except Exception as error:                # a failing reader is judged by the caller, once
-                    self.cache[key] = (False, error)
-            ok, found = self.cache[key]
-            if not ok:
-                raise found
-            return found
-        return read
-
-
 def _node(schema, segments):
     for segment in segments:
         properties = schema.get("properties", {})
@@ -278,7 +257,7 @@ def _sections(loaded, leaves, schema, listener):
     return found
 
 
-def _providers(loaded, merges, now_, reads, stored):
+def _providers(loaded, merges, now_, stored):
     used = {}
     for merge in merges:
         for role in merge.names("roles"):
@@ -291,7 +270,7 @@ def _providers(loaded, merges, now_, reads, stored):
         layers = {layer for path, held in loaded.history.items() if loaded.segments[path][:2] == ("providers", name)
                   for layer, _ in held}
         layers = [layer for layer in LAYERS if layer in layers]
-        verdict = providers.provider_status(loaded, name, now_, reads, stored)
+        verdict = providers.provider_status(loaded, name, now_, stored=stored)
         found.append({"name": name, "kind": loaded.value(f"providers.{name}.kind"),
                       "models": loaded.value(f"providers.{name}.models", []), "layers": layers,
                       "state": "open" if verdict.open else "closed", "reason": verdict.reason, "reopens": _iso(verdict.reopens),
@@ -299,14 +278,14 @@ def _providers(loaded, merges, now_, reads, stored):
     return found
 
 
-def _roles(loaded, now_, reads, stored):
+def _roles(loaded, now_, stored):
     found = []
     for name in loaded.names("roles"):
         entry = {"name": name, "models": [], "picks": None, "waits_until": None, "error": None}
         try:
             entry["models"] = [{"model": v.model, "open": v.open, "reason": v.reason}
-                               for v in providers.status(name, loaded, now_, reads, stored=stored)]
-            result = providers.choose(name, loaded, now_, reads, stored=stored)
+                               for v in providers.status(name, loaded, now_, stored=stored)]
+            result = providers.choose(name, loaded, now_, stored=stored)
             if isinstance(result, providers.Pick):
                 entry["picks"] = result.model
             else:
@@ -333,11 +312,10 @@ def index(machine_path):
             "sections": [{"path": name, "title": name.replace("_", " ").capitalize()} for name in settings.SPEC.keys]}
 
 
-def view(machine_path, repository, listener, now_=None, readers=None, section=None, state=None):
+def view(machine_path, repository, listener, now_=None, section=None, state=None):
     """The settings of `repository` (None: the merge without one) as seen from `listener`: all of them, or with `section` (the
     first segment of the keys) that section's leaves and tables, with `providers` for the providers and roles sections and
-    `roles` for the roles one. Providers and roles are judged by the readings stored in `state`, no probe runs (`readers`
-    replaces them). Every string that quotes a secret is already `***`. `UnknownRepository` when the machine's settings list no
+    `roles` for the roles one. Providers and roles are judged by the readings stored in `state`, no probe runs. Every string that quotes a secret is already `***`. `UnknownRepository` when the machine's settings list no
     such repository, `UnknownSection` when there is no such section."""
     if section is not None and section not in settings.SPEC.keys:
         raise UnknownSection(f"unknown section {section!r}")
@@ -362,10 +340,9 @@ def view(machine_path, repository, listener, now_=None, readers=None, section=No
                         "names": names_} for prefix, _, names_ in tables]}
     if section is not None:
         body["section"] = section
-    reads = None if readers is None else Reads(readers)
-    stored = providers.stored_readings(state, now_) if readers is None else None
+    stored = providers.stored_readings(state, now_)
     if section in (None, "providers", "roles"):
-        body["providers"] = _providers(loaded, [base, *merges.values()], now_, reads, stored)
+        body["providers"] = _providers(loaded, [base, *merges.values()], now_, stored)
     if section in (None, "roles"):
-        body["roles"] = _roles(loaded, now_, reads, stored)
+        body["roles"] = _roles(loaded, now_, stored)
     return redact(body, secrets([base, *merges.values()]))

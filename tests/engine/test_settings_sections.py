@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from singlepane.accounts import endpoint
 from singlepane.accounts.usage import Window, Windows
 from singlepane.engine import api, providers, settings, settings_view
 
@@ -135,6 +136,56 @@ def test_providers_use_stored_readings_no_probe(tmp_path, no_probe):
     assert no_probe == []
 
 
+LOCAL_ROLE = '[roles.near]\nmodels = ["local0:m", "paid0:m"]\n'
+
+
+def engine_choose(server, up, reason):
+    """The engine's own choice for the role `near`: it probes the local provider and notes the check in its state."""
+    found = {"local": lambda pool: endpoint.Reading(up, reason)}
+    loaded = settings.load(None, server.daemon.machine_file)
+    return providers.choose("near", loaded, providers.now(), found, state=server.daemon.state)
+
+
+def near(server):
+    found = get(server, {"section": "roles"})[1]
+    local = next(p for p in found["providers"] if p["name"] == "local0")
+    return next(r for r in found["roles"] if r["name"] == "near")["picks"], local["state"], local["reason"]
+
+
+def test_a_local_check_of_the_engine_is_what_a_settings_read_shows(tmp_path, no_probe):
+    server = server_of(tmp_path, machine_text() + LOCAL_ROLE)
+    assert engine_choose(server, True, "ok") == providers.Pick("local0:m")
+    assert near(server) == ("local0:m", "open", "ok")
+    engine_choose(server, False, "endpoint not answering (refused)")
+    assert near(server) == ("paid0:m", "closed", "endpoint not answering (refused)")
+    assert no_probe == []
+
+
+def test_local_checks_stay_out_of_the_subscription_readings(tmp_path):
+    server = server_of(tmp_path, machine_text() + LOCAL_ROLE)
+    engine_choose(server, True, "ok")
+    assert providers.readings(server.daemon.state) == []
+    found = {p["name"]: p for p in get(server, path="/api/providers")[1]}
+    assert found["local0"]["state"] == "open" and found["local0"]["reading"] is None
+
+
+def test_a_check_of_another_url_does_not_answer(tmp_path):
+    server = server_of(tmp_path, machine_text() + LOCAL_ROLE)
+    engine_choose(server, True, "ok")
+    path = tmp_path / "engine.toml"
+    path.write_text(path.read_text().replace(":9000/", ":9100/"))
+    assert near(server) == ("paid0:m", "closed", "not read yet")
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"local0": 1}', '{"local0": {}}'])
+def test_an_unreadable_file_of_local_checks_is_not_read_yet(tmp_path, text):
+    server = server_of(tmp_path, machine_text() + LOCAL_ROLE)
+    (server.daemon.state / "local_checks.json").write_text(text)
+    assert near(server) == ("paid0:m", "closed", "not read yet")
+    engine_choose(server, True, "ok")
+    assert near(server) == ("local0:m", "open", "ok")
+
+
 def test_a_stored_window_that_has_reset_counts_as_empty(tmp_path):
     past = datetime.now(timezone.utc) - timedelta(hours=1)
     server = server_of(tmp_path, readings=[reading("claude", 99, 10, at=past - timedelta(hours=1), resets=past)])
@@ -155,5 +206,5 @@ def test_settings_first_screen_under_budget(tmp_path):
     budget = server.loaded.value("web.first_screen_ms")
     assert budget == 500
     started = time.perf_counter()
-    assert get(server)[0] == 200 and get(server, {"section": "look"})[0] == 200
+    assert get(server, {"section": "look"})[0] == 200 and get(server, path="/api/look")[0] == 200
     assert (time.perf_counter() - started) * 1000 < budget

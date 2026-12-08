@@ -335,5 +335,43 @@ const shownPages = [];
   await settle();
   out.late_undo = wq.state.puts[wq.state.puts.length - 1].set;
 
+  // a toast whose timer fires after its page was left paints nothing and throws nothing
+  const wt = world();
+  settings.register(wt.PAGES, wt.ctx);
+  let left = false;
+  const rootLeft = Object.assign(el("div", {}), { live: () => !left });
+  await wt.PAGES.settings.render(rootLeft);
+  await all(byPath(rootLeft, "look.theme"), (n) => n.attrs && n.attrs["data-input"] !== undefined)[0].listeners.ionChange({ detail: { value: "linear" } });
+  await settle();
+  left = true;
+  await wt.PAGES["settings-queue"].render(el("div", {}));
+  try { wt.timers[wt.timers.length - 1].fn(); out.late_toast = "quiet"; } catch (error) { out.late_toast = error.message; }
+
+  // a conflict after a write: the search still reads what the page does not hold
+  const wc = world();
+  settings.register(wc.PAGES, wc.ctx);
+  const rootc = el("div", {});
+  await wc.PAGES.settings.render(rootc);
+  const choose = async (value) => {
+    await all(byPath(rootc, "look.theme"), (n) => n.attrs && n.attrs["data-input"] !== undefined)[0].listeners.ionChange({ detail: { value } });
+    await settle();
+  };
+  await choose("linear");
+  wc.state.failure = { status: 409, error: "settings changed", version: "v9" };
+  await choose("github");
+  all(rootc, (n) => n.attrs && n.attrs["data-search"] !== undefined)[0].listeners.ionInput({ detail: { value: "poll" } });
+  await settle();
+  out.search_after_conflict = all(rootc, (n) => n.attrs && n.attrs["data-path"]).map((n) => n.attrs["data-path"]).sort();
+
+  // back at the root (the frame holds only its Loading): the list is drawn before any answer
+  const wb = world();
+  settings.register(wb.PAGES, wb.ctx);
+  await wb.PAGES.settings.render(el("div", {}));
+  wb.SP.get = () => new Promise(() => {});
+  const back = Object.assign(el("div", {}), { fresh: true });
+  wb.PAGES.settings.render(back);
+  await settle();
+  out.early_on_return = all(back, (n) => n.attrs && n.attrs["data-go"]).map((n) => n.attrs["data-go"]);
+
   console.log(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
