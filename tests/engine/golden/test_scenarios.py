@@ -5,7 +5,7 @@ import re
 import pytest
 
 from singlepane.engine import run
-from tests.engine.golden import corpus, oracle, scenarios, scenarios_local, scenarios_pr, scenarios_task, world
+from tests.engine.golden import corpus, oracle, scenarios, scenarios_epic, scenarios_local, scenarios_pr, scenarios_task, world
 from tests.engine.golden.project import project
 from tests.engine.golden.scenarios import Move, Scenario, normalise, play
 
@@ -18,6 +18,9 @@ NAMES = [
     "crash-after-role-start", "crash-merge-started", "epic-member-skips-statuses", "threads-hold-merge"]
 
 LOCAL_NAMES = ["usual", "checks-changed", "merge-behind", "merge-changed", "checkout-busy-then-free", "owner-no", "reviewer-limit-more", "base-conflict"]
+
+EPIC_NAMES = ["usual", "members-not-ready-then-ready", "merge-behind", "merge-changed", "checks-changed", "base-conflict-retry", "base-conflict-stop",
+              "tasks-status-partial-then-ok", "close-tasks-limit-more", "owner-no", "owner-stop"]
 
 
 PR_NAMES = {
@@ -126,6 +129,46 @@ def test_every_fake_method_a_task_local_scenario_calls_has_a_line_in_recordings(
     for scenario in scenarios_local.SCENARIOS:
         called |= world.calls_of(scenario)
     assert {"Git.prepare_merge", "Git.apply_merge", "Git.main_checkout", "Git.checkout_busy", "Command.start"} <= called
+    assert [name for name in sorted(called) if f"`{name}`" not in text] == []
+
+
+def test_the_scenarios_of_epic_local_are_the_ones_the_card_names():
+    assert [s.name for s in scenarios_epic.SCENARIOS] == EPIC_NAMES
+    assert all(s.workflow == "epic local" and 5 <= len(s.moves) <= 24 for s in scenarios_epic.SCENARIOS)
+
+
+@pytest.mark.parametrize("name", EPIC_NAMES)
+def test_every_epic_local_scenario_replays_to_its_committed_journal(name):
+    scenario = next(s for s in scenarios_epic.SCENARIOS if s.name == name)
+    assert committed(name, "epic local"), f"{name}: no committed journal"
+    assert project(play(scenario)) == project(committed(name, "epic local"))
+
+
+def test_every_route_of_the_frozen_epic_local_workflow_occurs():
+    """The routes, but one limit: the card names `close tasks`; the limits of `merge base` and `tasks status: done` are those of `task`."""
+    entries = [e for name in EPIC_NAMES for e in committed(name, "epic local")]
+    for key, target in oracle.workflow("epic local").on.items():
+        if key.endswith("round limit") and not key.startswith("close tasks"):
+            continue
+        step, _, result = key.rpartition(": ") if ": " in key else (key, "", "")
+        assert any(e.get("asked") == key or (e.get("step") == step and e.get("result") == result) for e in entries), key
+        for option in (target["ask"] if isinstance(target, dict) and "limit" not in key else ()):
+            assert any(e.get("step") == step and e.get("answer") == option for e in entries), (key, option)
+
+
+def test_every_started_of_epic_local_has_a_result():
+    for name in EPIC_NAMES:
+        entries = committed(name, "epic local")
+        started = [e["started"] for e in entries if "started" in e]
+        done = {e["step"] for e in entries if "step" in e} | {e["aborted"] for e in entries if "aborted" in e}
+        assert all(step in done for step in started), name
+
+
+def test_every_fake_method_an_epic_local_scenario_calls_has_a_line_in_recordings():
+    text = (HERE / "RECORDINGS.md").read_text()
+    called = set()
+    for scenario in scenarios_epic.SCENARIOS:
+        called |= world.calls_of(scenario)
     assert [name for name in sorted(called) if f"`{name}`" not in text] == []
 
 
