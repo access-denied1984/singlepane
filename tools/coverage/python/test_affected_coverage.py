@@ -48,7 +48,8 @@ def emit(record):
 
 def importing(frame):
     while frame is not None:
-        if frame.f_code.co_name == "<module>" and frame.f_globals.get("__name__") != "__main__":
+        # __channelexec__: the module a pytest-xdist worker runs all its tests from
+        if frame.f_code.co_name == "<module>" and frame.f_globals.get("__name__") not in ("__main__", "__channelexec__"):
             return True
         frame = frame.f_back
     return False
@@ -132,6 +133,29 @@ def watch_unittest():
         method = getattr(suite, name, None)
         if method is not None:
             setattr(suite, name, owned(owner_of, method))
+
+
+def pytest_runtest_protocol(item):
+    """A wrapper hook (marked below): the item's setup, call and teardown belong to its file; TestCase.run under it is
+    a nested run."""
+    if not STATE["fixed"] and STATE["depth"] == 0:
+        switch(str(item.path))
+    STATE["depth"] += 1
+    try:
+        yield
+    finally:
+        STATE["depth"] -= 1
+
+
+def pytest_runtest_makereport():
+    report = (yield).get_result()
+    if report.failed and not STATE["fixed"]:
+        emit({"t": STATE["current"], "failed": True})
+
+
+# what pytest.hookimpl(hookwrapper=True) sets, without importing pytest in processes that have none
+for hook in (pytest_runtest_protocol, pytest_runtest_makereport):
+    setattr(hook, "pytest_impl", {"hookwrapper": True})
 
 
 def injected(env):
@@ -224,5 +248,7 @@ def start():
     watch_children()
     if not STATE["fixed"]:
         watch_unittest()
+        plugins = [name for name in os.environ.get("PYTEST_PLUGINS", "").split(",") if name]
+        os.environ["PYTEST_PLUGINS"] = ",".join(dict.fromkeys(plugins + [__name__]))
     os.register_at_fork(after_in_child=after_fork)
     atexit.register(at_exit)
