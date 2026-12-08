@@ -2330,9 +2330,17 @@ def run_engine_command(args):
         if args.action == "settings":
             print("\n".join(settings.load(args.repository, args.config).lines()))
             return 0
+        if args.action == "scheme":
+            from .engine import scheme_cli
+            loaded_for = lambda repository: settings.load(repository, args.config)
+            if args.scheme_action == "check":
+                return scheme_cli.check(loaded_for, args.repository, sys.stdout)
+            return scheme_cli.show(loaded_for, args.repository, args.workflow, sys.stdout)
         loaded = settings.load(None, args.config)
     except settings.SettingsError as error:
         print(f"engine: {error}", file=sys.stderr)
+        if args.action == "scheme":
+            print(f"path={error.path} key={error.key} repository={error.repository or args.repository}", file=sys.stderr)
         return 2
     provider, _, name = args.model.partition(":")
     if not name:
@@ -2550,6 +2558,10 @@ def run(argv=None):
     eng_settings = eng_actions.add_parser("settings", help="the engine's settings")
     eng_settings.add_argument("settings_action", choices=["show"], help="show: every value with its layer")
     eng_settings.add_argument("repository")
+    eng_scheme = eng_actions.add_parser("scheme", help="the schemes of a repository's workflows: check (counts, facts, host needs, warnings) or show (edges with their layer)")
+    eng_scheme.add_argument("scheme_action", choices=["check", "show"])
+    eng_scheme.add_argument("repository")
+    eng_scheme.add_argument("workflow", nargs="?", default=None, help="show: the workflow")
     kb = commands.add_parser("kanban", help="one tracker card on the Hermes Kanban board: worker, reviewer, then PR")
     kb_actions = kb.add_subparsers(dest="action", required=True)
     kb_start = kb_actions.add_parser("start", help="worktree on the PR branch, prepare, the board task")
