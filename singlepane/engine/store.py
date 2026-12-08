@@ -75,6 +75,7 @@ class Node:
     blockers: tuple | None      # numbers of open blockers as last read; None = not read yet
     members: tuple = ()         # an epic's member numbers in the tracker's order; () for a task
     outside: bool = False       # a blocker that is neither an entry nor a member: kept only for its state
+    epic: bool = False          # an epic, whatever its members: an epic whose members are all gone has none
 
 
 @dataclass(frozen=True)
