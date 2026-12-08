@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import singlepane
-from .core import versions, card_poll, alarms, approvals, board_requeue, old_paths, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
+from .core import versions, card_poll, alarms, approvals, board_requeue, pathinstall, weekly_report, blocked_hook, delivery, doctor, controls, controls_migration, handoff, kanban_run, stack_sync, owner_stop, task_history, history_view, discussion, workers, modes, next_cards, planning, queue_adopt, queue_dispatch, queue_intents, queue_place, queue_rule, queue_sources, queue_store, report
 from .core import item_collection, language, reconcile, run_events, run_steps, status_journal, test_gate
 from .core import events as event_inbox, handover
 from .core.language import say
@@ -1757,36 +1757,6 @@ def run_path(name):
     return 0
 
 
-def run_old_paths(args):
-    """`singlepane doctor --old-paths`: the live files that still name a place the harness files left."""
-    try:
-        playbook = config.resolve_repo(machine_path=args.config)
-    except config.ConfigError:
-        playbook = None
-    roots = [Path(r).expanduser() for r in args.root] or [Path.home(), Path("/repo"), *([playbook] if playbook else [])]
-    problems = []
-    skipped = old_paths.Skipped()
-    skip_dirs = old_paths.repo_worktrees(playbook, problems) if playbook and not args.worktrees else []
-    extra = old_paths.system_texts(problems) if not args.root else {}
-    found = old_paths.find([r for r in roots if r.exists()], old_paths.shipped(), playbook=playbook,
-                           exclude=args.exclude, extra=extra, problems=problems, skipped=skipped,
-                           worktrees=args.worktrees, skip_dirs=skip_dirs)
-    for item in found:
-        where = item.file if item.file == "crontab" else f"{item.file}:{item.line}"
-        print(f"{where}: {item.old}\n    {item.text}")
-    for problem in problems:
-        print(f"incomplete: {problem}", file=sys.stderr)
-    if skipped.summary():
-        print(skipped.summary())
-    if found:
-        print(f"{len(found)} old path(s)")
-    elif problems:
-        print(f"no old path found, but {len(problems)} place(s) could not be searched")
-    else:
-        print("ok")
-    return 1 if found or problems else 0
-
-
 PLUGINS_DIR = Path(__file__).resolve().parent.parent / "plugins"   # ../plugins in the harness clone
 HERMES_PLUGINS = Path.home() / ".hermes" / "plugins"
 HERMES_PROFILES = Path.home() / ".hermes" / "profiles"
@@ -2439,15 +2409,6 @@ def run(argv=None):
     setting.add_argument("project")
     setting.add_argument("key", choices=("remote", "commit_author", "card_max_lines", "card_forbidden"))
     check = commands.add_parser("doctor", help="check every integration against the live system (doctor.py)")
-    check.add_argument("--old-paths", action="store_true",
-                       help="instead: list the live files that still name a place the harness files left")
-    check.add_argument("--root", action="append", default=[], metavar="DIR",
-                       help="with --old-paths: search here instead of the home folder, /repo and the config repository")
-    check.add_argument("--exclude", action="append", default=[], metavar="GLOB",
-                       help="with --old-paths: skip paths (relative to their root) that match")
-    check.add_argument("--worktrees", action="store_true",
-                       help="with --old-paths: also search task worktrees (.worktrees, .claude/worktrees, the config "
-                            "repository's worktrees), skipped by default")
     path = commands.add_parser("path", help="print the folder of the harness clone that holds the named files")
     path.add_argument("name", help=f"one of: {', '.join(CLONE_PATHS)}")
     retro = commands.add_parser("retro", help="the retro's review data: collect it, report what waits, read and keep it "
@@ -2661,8 +2622,6 @@ def run(argv=None):
         return run_path(args.name)
     if args.command == "install":
         return run_install(args)
-    if args.command == "doctor" and args.old_paths:
-        return run_old_paths(args)
 
     try:
         machine = config.load(args.config)
