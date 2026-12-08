@@ -290,7 +290,7 @@ import subprocess
 
 from singlepane.engine import decide, inbox, providers
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decide import Ask, End, Step, Wait
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.ports import RemoteMoved
 
 PR = 12

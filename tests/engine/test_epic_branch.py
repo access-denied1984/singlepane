@@ -11,7 +11,8 @@ import pytest
 
 from tests.engine.numbered import Numbered
 from singlepane.engine import decide, epics, guard, run, settings, works_on
-from singlepane.engine.decide import Step, Wait, Workflow
+from singlepane.engine.decide import Workflow
+from singlepane.engine.decisions import Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, Pr, Task, Thread
 from singlepane.engine.refs import Ref
