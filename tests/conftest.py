@@ -1,4 +1,5 @@
 """Tests read the config repository from `tests/fixtures/config_repo`, never from a checkout of the machine."""
+import importlib.util
 import os
 import shutil
 import sys
@@ -12,6 +13,9 @@ from singlepane.settings import config  # noqa: E402
 CONFIG_REPO = Path(__file__).resolve().parent / "fixtures" / "config_repo"
 FAKES = Path(__file__).resolve().parent / "fakes"
 SHARED_REPO = CONFIG_REPO.parent / "config_repo_shared"   # the same, with a harness.toml of pools
+
+if importlib.util.find_spec("pytest_timeout"):     # an environment installed before the `test` extra had it still runs
+    import timeout_stacks  # noqa: E402, F401
 
 
 @pytest.fixture(autouse=True)
