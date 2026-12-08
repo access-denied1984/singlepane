@@ -2,7 +2,7 @@
 // are modules in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
 import { t, language, loadStrings } from "./strings.js";
 import * as look from "./look.js";
-import { el, button, guard, notice, footer, makePages, show_ } from "./frame.js";
+import { el, button, guard, background, messageOf, notice, footer, makePages, show_ } from "./frame.js";
 import * as tasks from "./screens/tasks.js";
 import * as inbox from "./screens/inbox.js";
 import * as report from "./screens/report.js";
@@ -24,6 +24,11 @@ function top() {
 // show(name) switches to a tab (its own pushed pages stay; the tab pressed again returns to its page); show(name, arg) of any
 // other page pushes it on the tab it belongs to (the current one when the page names none), with Back and the tab bar hidden.
 function show(name, arg) {
+  notice("");
+  return go(name, arg);
+}
+
+function go(name, arg) {
   const page = PAGES[name];
   if (TABS.includes(name) && arg === undefined) {
     if (tab === name) stacks[name].length = 0;
@@ -38,6 +43,7 @@ function show(name, arg) {
 
 function back() {
   if (!stacks[tab].length) return;
+  notice("");
   stacks[tab].pop();
   draw();
   refresh();
@@ -59,22 +65,58 @@ function draw() {
 let listAt = 0, listTimer = null, listSeconds = 10;   // when the lists were last read, the pending re-read, `api.list_refresh` (from /health)
 let flight = null, again = false;                     // the page's read in flight, and an event that came while it ran
 
+// One read writes to the page: every render takes a token, and the screen gets a `root` of its own that stops writing once a newer
+// render began. A root that has written stays good (its page's own repaints) until another page is shown or a render fails.
+const views = {};                    // name -> the screen's own render; PAGES[name].render goes through the frame
+let current = 0, visit = 0, visited = null;
+const keyOf = (name, arg) => JSON.stringify([name, arg ?? null]);
+
 async function render() {
   const { name, arg } = top();
-  await guard(() => PAGES[name].render($("#page"), arg));
+  const token = ++current, key = keyOf(name, arg), page = $("#page");
+  if (key !== visited) {             // another page: the old content goes at once; a re-read of the same one keeps it
+    visited = key;
+    visit++;
+    page.replaceChildren(el("p", { class: "muted" }, t("page.loading")));
+  }
+  page.setAttribute("aria-busy", "true");
+  const where = visit;
+  let wrote = false;
+  const root = {
+    live: () => where === visit && (wrote || token === current),
+    replaceChildren(...children) {
+      if (!root.live()) return;
+      wrote = true;
+      page.replaceChildren(...children);
+    },
+  };
+  try {
+    await views[name](root, arg);
+  } catch (error) {
+    if (token === current) failed(error);
+  }
+  if (token === current) page.removeAttribute("aria-busy");
+}
+
+function failed(error) {
+  visit++;
+  const status = error.status ? t("api.http_error", { status: error.status }) : null;
+  $("#page").replaceChildren(el("div", {}, el("p", { class: "err" }, messageOf(error)),
+    status && status !== error.message ? el("p", { class: "muted" }, status) : null));
+  footer(null);
 }
 
 async function refresh() {
   listAt = Date.now();
   await render();
-  if (top().name !== "inbox") guard(counts);
+  if (top().name !== "inbox") background(counts);
 }
 
 // The lists (tasks, inbox, queue, report, the inbox count) are re-read on an event at most once per `api.list_refresh` seconds.
 async function refreshLists() {
   listAt = Date.now();
   if (PAGES[top().name].lists) await render();
-  if (top().name !== "inbox") guard(counts);
+  if (top().name !== "inbox") background(counts);
 }
 function lists() {
   const wait = listAt + listSeconds * 1000 - Date.now();
@@ -102,7 +144,7 @@ function label() {
 }
 // The look (theme, appearance, font, language, strings) is read from /api/look and applied; a changed one redraws the page.
 async function reread() {
-  await guard(() => look.load(SP, telegram));
+  await background(() => look.load(SP, telegram));
   label();
   draw();
   refresh();
@@ -110,6 +152,11 @@ async function reread() {
 
 const ctx = { el, button, guard, notice, show, back, refresh, state, count, footer, look: { apply: reread, lang: () => lang } };
 for (const screen of [tasks, inbox, report, settings]) screen.register(PAGES, ctx);
+// A screen that renders itself again (a segment, a sent message) asks the frame, which does nothing when that page is not shown.
+for (const [name, page] of Object.entries(PAGES)) {
+  views[name] = page.render;
+  page.render = (_root, arg) => (keyOf(name, arg) === keyOf(top().name, top().arg) ? render() : Promise.resolve());
+}
 
 function offlineCheck() {
   SP.health().then((found) => {
@@ -150,8 +197,8 @@ const ready = loadStrings(lang).then(() => {
 offlineCheck();
 setInterval(offlineCheck, 5000);
 SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds = found.list_refresh; });
-ready.then(() => SP.start()).then(() => guard(() => look.load(SP, telegram))).then(() => {
+ready.then(() => SP.start()).then(() => background(() => look.load(SP, telegram))).then(() => {
   label();
   const first = state.pending ? "inbox" : "tasks";
-  return show(first).then(() => state.pending ? show("question", state.pending.qid) : params.get("ref") ? show("task", params.get("ref")) : null);
-}, (error) => { notice(error.message); show("tasks"); });
+  return go(first).then(() => state.pending ? go("question", state.pending.qid) : params.get("ref") ? go("task", params.get("ref")) : null);
+}, (error) => { notice(error.message); go("tasks"); });

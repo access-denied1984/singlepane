@@ -22,14 +22,19 @@ export function notice(text) {
   node.textContent = text || "";
   show_(node, !!text);
 }
-export async function guard(work) {
-  try { notice(""); return await work(); } catch (error) {
-    notice(error.body && error.body.options ? t("error.options", { message: error.message, options: error.body.options.join(", ") }) : error.message);
-  }
+export const messageOf = (error) => error.body && error.body.options ? t("error.options", { message: error.message, options: error.body.options.join(", ") }) : error.message;
+// `background` shows what fails and leaves the notice otherwise; `guard`, for the user's own action, clears it first.
+export async function background(work) {
+  try { return await work(); } catch (error) { notice(messageOf(error)); }
+}
+export function guard(work) {
+  notice("");
+  return background(work);
 }
 
-// A page's footer: its action buttons above the tab bar (none hides it); a pushed page sets it on each render.
-export function footer(content) {
+// A page's footer: its action buttons above the tab bar (none hides it); a pushed page sets it on each render, giving its `root`.
+export function footer(content, root) {
+  if (root && !root.live()) return;
   const node = $("#footer");
   node.replaceChildren(...(content ? [content] : []));
   show_(node, !!content);
