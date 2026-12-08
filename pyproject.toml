@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist", "jsonschema>=4"]
+test = ["pytest", "pytest-xdist", "jsonschema>=4", "pytest-bdd==9.0.1"]
 
 [project.scripts]
 singlepane = "singlepane.cli:main"
