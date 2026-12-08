@@ -101,7 +101,7 @@ def test_package_data_includes_web():
     data = tomllib.loads(Path(api.__file__).resolve().parents[2].joinpath("pyproject.toml").read_text())
     assert {"web/*", "web/*/*", "web/vendor/*/*"} <= set(data["tool"]["setuptools"]["package-data"]["singlepane"])
     assert "web/*" in data["tool"]["setuptools"]["package-data"]["singlepane"]
-    assert data["project"]["dependencies"] == []
+    assert data["project"]["dependencies"] == ["gherkin-official>=43.1"]  # the page adds none; the QA scenario reader parses Gherkin
 
 
 def test_local_listener_serves_the_page_files(server):  # noqa: F811
@@ -385,6 +385,11 @@ def test_report_reads_this_week_and_keeps_the_old_sections(report_screen):
     assert report_screen["segments"] == ["day", "week", "month", "custom"] and report_screen["more_after_blocks"]
     assert report_screen["more"] == {"ended": True, "rounds": True, "answers": True}
     assert "task one" in report_screen["done_row"] and "The epic" in report_screen["epic_row"]
+
+
+def test_report_page_shows_error_on_500(report_screen):
+    assert report_screen["failed"] == {"error": True, "title": True, "stale": False, "segments": 4}
+    assert report_screen["recovered"]
 
 
 def test_report_rows_open_the_task_page(report_screen):
