@@ -41,6 +41,7 @@ def _journal(name, type, read, args=(), **fields):
 _journal("result", "string", _result, ("node",))
 _journal("passed", "bool", lambda r, node: r.passed(node), ("node",))      # `passed()` without an argument: the interpreter binds the edge's `from` node
 _journal("visits", "int", lambda r, node: r.visits(node), ("node",))
+_journal("fired", "int", lambda r, id: r.fired(id), ("interrupt",))
 _journal("data", "string", _data, ("node", "string"), nullable=True)
 _journal("repeats", "bool", _repeats, ("node", "string"))
 _journal("visited", "bool", lambda r, tag: bool(_tagged(r, tag)), ("tag",))

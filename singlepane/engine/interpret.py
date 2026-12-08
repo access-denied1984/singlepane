@@ -7,6 +7,12 @@ a wait that holds, a question for the owner or the end. Nothing is stored: the s
 A *question* is a result the scheme routes nowhere (`@owner` after a result that is not `failed`), an `ask` node without `passes`
 and an `asked` entry of the daemon or the guard: it stays whatever the facts do. A *gate* is an `ask` with `passes` or an `@owner`
 after a `failed` result: it is stale with the `per` facts of its node like any visit.
+
+An *interrupt* is a scheme-level rule by phase: `first` before any stop or question, `before` after a question and before the chain,
+`after` the chain unless it ended at a holding wait (a `wait` that is not `interruptible` and whose `until` is false), a question
+or the end. The first true one by `(order, id)` wins; with `return` it is a `Step(to, via=<id>)`, an excursion, else `to` is entered as a node.
+A *return edge* leads to a node on the path; when the node it counts (`limit_of`, else its `from`) has used its `max_visits`
+(a role node's `rounds` by default), the chain takes that node's `on_limit` instead.
 """
 from . import cel, journal_facts  # noqa: F401  (registers the journal facts)
 from .agent import FAILED
@@ -102,6 +108,7 @@ class _Chain:
     def __init__(self, scheme, facts, r):
         self.scheme, self.facts, self.r = scheme, facts, r
         self.question = False
+        self.holding = False
         self.source = ""
 
     def enter(self, node):
@@ -118,12 +125,14 @@ class _Chain:
             if spec.kind == "end":
                 return End(spec.reason or self._reason(node))
             if spec.kind == "wait" and not _true(spec.until or "false", Env(self.facts, self.r, self.source)):
+                self.holding = not spec.interruptible
                 return Wait(node)
             if spec.kind in ("wait", "xor"):
                 edge = self.choose(node)
-                if edge is None or edge.to == OWNER:
+                target = self.route(edge) if edge else OWNER
+                if target == OWNER:
                     return self._owner(node)
-                self.source, node = node, edge.to
+                self.source, node = node, target
                 continue
             return Wait(node)       # fork and join arrive with the tokens (task 15)
         return Ask(node, {})
@@ -137,6 +146,27 @@ class _Chain:
         env = Env(self.facts, self.r, node)
         return next((e for e in self.scheme.edges_from(node) if not e.when or _true(e.when, env)), None)
 
+    def is_return(self, edge):
+        return edge.return_ or edge.to in self.r.path_nodes()
+
+    def limit(self, node):
+        """The visits `node` may have: its `max_visits`, for a role node else its role's `rounds`; None is no limit."""
+        spec = self.scheme.nodes.get(node)
+        if spec is None:
+            return None
+        if spec.max_visits is not None:
+            return spec.max_visits
+        return self.r.live.rounds(spec.role) if spec.kind == "role" else None
+
+    def route(self, edge):
+        """Where `edge` leads: the `on_limit` of the node it counts when it is a return edge and that node has used its visits (no `on_limit`: the owner)."""
+        if self.is_return(edge):
+            counted = edge.limit_of or edge.from_
+            limit = self.limit(counted)
+            if limit is not None and self.r.visits(counted) >= limit:
+                return self.scheme.nodes[counted].on_limit or OWNER
+        return edge.to
+
     def _owner(self, node):
         entry = self.r.latest(node) or {}
         self.question = entry.get("result") != FAILED
@@ -145,12 +175,11 @@ class _Chain:
     def leave(self, node):
         """The token leaves `node` by its first true edge."""
         edge = self.choose(node)
-        if edge is None:
-            return self._owner(node)
-        if edge.to == OWNER:
+        target = self.route(edge) if edge else OWNER
+        if target == OWNER:
             return self._owner(node)
         self.source = node
-        return self.enter(edge.to)
+        return self.enter(target)
 
 
 def _stale(scheme, facts, r, entries, settled):
@@ -165,12 +194,32 @@ def _stale(scheme, facts, r, entries, settled):
     return None
 
 
+def _interrupt(scheme, facts, r, phase, waiting=False):
+    """The decision of the first true interrupt of `phase` by `(order, id)`, else None."""
+    env = Env(facts, r, "", waiting)
+    for one in sorted(scheme.interrupts, key=lambda i: (i.order, i.id)):
+        if one.phase == phase and _true(one.when, env):
+            if one.return_ and scheme.nodes[one.to].kind in RUNS:
+                return Step(one.to, via=one.id)
+            return _Chain(scheme, facts, r).enter(one.to)
+    return None
+
+
+def _after(scheme, facts, r, chain, decision):
+    """The `after` interrupts act on a step or a wait the chain ended at, not on a question, the end or a holding wait."""
+    if chain.question or chain.holding or isinstance(decision, End):
+        return decision
+    return _interrupt(scheme, facts, r, "after", chain.holding) or decision
+
+
 def decide(scheme, facts, journal, live):
     journal = [x for x in journal if isinstance(x, dict)]
     if stopping_of(journal):
         return [Wait("stopping")]       # the owner's Stop is open: no step starts
     entries, stopped = current_round(scheme, facts, journal)
     r = replay(scheme, entries, live)
+    if first := _interrupt(scheme, facts, r, "first"):
+        return [first]
     if stopped:
         return [stopped]
     if r.ended:
@@ -179,17 +228,26 @@ def decide(scheme, facts, journal, live):
         return [asked]
     chain = _Chain(scheme, facts, r)
     if not r.path:
-        return [chain.enter(scheme.start)]
-    last = r.path[-1]
-    ahead = chain.leave(last.node)
-    if chain.question or (isinstance(ahead, End) and r.passed(last.node)):
-        return [ahead]      # a question stays whatever the facts do; the end of a round ignores `per`
+        ahead = chain.enter(scheme.start)
+        ended = False
+    else:
+        last = r.path[-1]
+        ahead = chain.leave(last.node)
+        ended = isinstance(ahead, End) and r.passed(last.node)
+    if chain.question:
+        return [ahead]      # a question stays whatever the facts do
+    if before := _interrupt(scheme, facts, r, "before"):
+        return [before]
+    if not r.path:
+        return [_after(scheme, facts, r, chain, ahead)]
+    if ended:
+        return [ahead]      # the end of a round ignores `per`
     edge = chain.choose(last.node)
-    returned = edge is not None and (edge.return_ or edge.to in r.path_nodes())
+    returned = edge is not None and chain.is_return(edge)
     cut = _stale(scheme, facts, r, entries, len(r.path) - 1 if returned else len(r.path))
     if cut is None:
-        return [ahead]
+        return [_after(scheme, facts, r, chain, ahead)]
     node = r.path[cut].node
     del r.path[cut:]
     chain = _Chain(scheme, facts, r)
-    return [chain.enter(node)]
+    return [_after(scheme, facts, r, chain, chain.enter(node))]
