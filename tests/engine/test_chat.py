@@ -257,3 +257,16 @@ def test_finished_but_unrecovered_role_keeps_the_message_queued(tmp_path, hermes
     assert chat.get(engine, TASK, found["id"])["state"] == "queued"
     engine_step(engine)                                     # recovery records the session
     assert chat.flush(engine, TASK)[0]["session"] == sessions(tmp_path)[0]
+
+
+def test_chat_send_gets_tmpdir(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(chat.agents, "chat_argv", lambda *args: ["true"])
+    monkeypatch.setattr(chat.agents, "agent_env", lambda *args: {})
+    monkeypatch.setattr(chat.subprocess, "run", lambda argv, **kw: seen.append(kw["env"]) or type("Done", (), {"returncode": 0, "stdout": "hi", "stderr": ""})())
+    monkeypatch.delenv("TMPDIR", raising=False)
+    engine = type("E", (), {"loaded": None})()
+    chat.run_command(engine, "p:m", "s", str(tmp_path), "hello")
+    chat.run_command(engine, "p:m", "s", None, "hello")
+    assert seen[0]["TMPDIR"] == str(tmp_path / ".singlepane" / "tmp") and (tmp_path / ".singlepane" / "tmp").is_dir()
+    assert "TMPDIR" not in seen[1]
