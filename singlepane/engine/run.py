@@ -47,7 +47,7 @@ from pathlib import Path
 from ..adapters.github.git_tools import git as run_git
 from . import agents, epics, guard, probe, providers, refs, settings, skills, targets
 from . import pr_body as pr_body_text
-from .agent import FINISHED, RESULT_FILE, UNKNOWN
+from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import flow as flow_module
 from . import pin
 from .pin import PinnedJournal
@@ -1011,7 +1011,7 @@ metadata, the task and the answer below are what count.
 {about}
 
 Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
-{history}{skills}
+{history}{skills}{live_check}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
@@ -1044,6 +1044,58 @@ def role_skills(loaded, role):
     return loaded.value(f"roles.{role}.skills", [])
 
 
+class LiveCheckError(Exception):
+    """A `live_check` setting cannot be handed to a role: the message names its key (never a value)."""
+
+
+def live_check_roles(ctx):
+    return ctx.loaded.repository_value(ctx.engine.repository, "live_check.roles") or []
+
+
+def live_check_text(ctx, role):
+    """The instructions file of the live check as `{live_check}` of the prompt of `role` (empty for a role not in `live_check.roles`).
+    The file is in the settings repository or the machine folder; one anywhere else is refused."""
+    loaded = ctx.loaded
+    name = loaded.repository_value(ctx.engine.repository, "live_check.instructions")
+    if role not in live_check_roles(ctx) or not name:
+        return ""
+    key = "live_check.instructions"
+    roots = [Path(root).resolve() for root in (loaded.repo, loaded.files[settings.MACHINE].parent) if root is not None]
+    own = Path(name).expanduser()
+    candidates = [own] if own.is_absolute() else [root / name for root in roots]
+    for file in candidates:
+        file = file.resolve()
+        if file.is_file() and any(file.is_relative_to(root) for root in roots):
+            try:
+                return "\nHow to make the live check:\n" + file.read_text().rstrip("\n") + "\n"
+            except (OSError, UnicodeDecodeError):
+                break
+        if file.is_file():
+            raise LiveCheckError(f"{key}: {name} is outside the settings repository and the machine folder")
+    raise LiveCheckError(f"{key}: cannot read {name}")
+
+
+def live_check_env(ctx, role):
+    """The variables of `live_check.env` for `role`, read from their files now: one trailing newline stripped, another newline or an
+    unreadable file is a `LiveCheckError` naming the key."""
+    if role not in live_check_roles(ctx):
+        return {}
+    found = {}
+    table = {**ctx.loaded.table("repository_defaults.live_check.env"), **ctx.loaded.table(f"repositories.{ctx.engine.repository}.live_check.env")}
+    for name, reference in table.items():
+        path = reference[len("{file:"):-1]
+        key = f"live_check.env.{name}"
+        try:
+            text = Path(path).expanduser().read_text()
+        except (OSError, UnicodeDecodeError) as error:
+            raise LiveCheckError(f"{key}: cannot read {path}: {error.__class__.__name__}") from None
+        text = text.removesuffix("\n")
+        if "\n" in text:
+            raise LiveCheckError(f"{key}: the value in {path} has more than one line")
+        found[name] = text
+    return found
+
+
 def role_prompt(ctx, role, folder, answers=False):
     loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
@@ -1053,7 +1105,7 @@ def role_prompt(ctx, role, folder, answers=False):
     return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts),
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
-                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)),
+                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
                          split=(SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "") + (REPLIES_NOTE if answers else ""),
                          **words)
 
@@ -1110,11 +1162,19 @@ def role_run(ctx, step):
     remote = remote_head(ctx) if ctx.branch else None
     handle = uuid.uuid4().hex
     snapshot = snapshot_of(ctx, step)
+    try:
+        env = live_check_env(ctx, step)
+        prompt = role_prompt(ctx, step, folder, bool(snapshot))
+    except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
+        return Done("failed", {"reason": str(error)})
     ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **({"snapshot": snapshot} if snapshot else {})})        # known before the agent exists
-    ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder, bool(snapshot)),
-                    ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle)
+    try:
+        ctx.agent.start(step, ctx.model, folder, prompt,
+                        ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
+    except AgentError as error:
+        return Done("failed", {"reason": str(error)})
     return Pending(f"agent {handle} on {ctx.model}", started=True)
 
 
