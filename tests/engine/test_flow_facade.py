@@ -84,8 +84,9 @@ def test_approves_consumes_and_auto_yes_read_the_registry():
     assert TASK.auto_yes("worker") == ""
 
 
-def test_tags_are_empty_for_now():
-    assert TASK.tags("worker") == frozenset()
+def test_tags_come_from_the_old_table():
+    assert TASK.tags("worker") == frozenset({"pr_summary"})
+    assert TASK.tags("owner yes on merge") == frozenset()
 
 
 def test_own_options_are_the_recorded_options_else_passes_and_routes():
