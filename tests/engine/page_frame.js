@@ -25,7 +25,7 @@ const ROW = { ref: "o/r#1", title: "the task row", step: "worker", state: "runni
 const failure = (message, status) => Object.assign(new Error(message), { status });
 
 async function world(failing) {
-  const nodes = {}, held = {}, broken = Object.assign({}, failing), hooks = {};
+  const nodes = {}, held = {}, broken = Object.assign({}, failing), hooks = {}, inbox = [], posts = [];
   const $ = (selector) => (nodes[selector] = nodes[selector] || node(selector));
   const tabs = ["inbox", "tasks", "report", "settings"].map((name) => Object.assign(node("ion-tab-button"), { dataset: { tab: name } }));
   const document = { createElement: node, querySelector: $, documentElement: node("html"), body: node("body"),
@@ -36,16 +36,17 @@ async function world(failing) {
     if (p === "/api/queue") return { order: [], mode: "always", parallel: 1 };
     if (p === "/api/settings") return { version: "v", sections: ["theme", "appearance", "font", "language"].map((k) => ({ path: "look." + k, segments: ["look", k], value: "", schema: { type: "string" } })), providers: [], roles: [] };
     if (p === "/api/look") return { theme: { name: "telegram", light: {}, dark: {} }, appearance: "system", font: "", language: "en", language_setting: "", mode: "auto", languages: ["en"], fonts: [], strings: require(path.join(web, "strings/en.json")) };
-    return [];
+    return p === "/api/inbox" ? inbox.slice() : [];
   };
   const SP = { hooks, params: new Map(), ref: (ref) => "?ref=" + encodeURIComponent(ref),
     get: async (full) => {
       const p = full.split("?")[0];
+      const found = answer(p);                 // as the server saw it when asked, however late it arrives
       if (held[p]) await held[p].gate;
       if (broken[p]) throw broken[p];
-      return answer(p);
+      return found;
     },
-    post: async () => ({}), put: async () => ({}), del: async () => ({}),
+    post: async (url, body) => { posts.push(body); return {}; }, put: async () => ({}), del: async () => ({}),
     health: async () => ({ list_refresh: 10 }), offlineText: () => "", start: async () => {} };
   const window = { SP, document, navigator: { language: "en" } };
   Object.assign(globalThis, { document, SP, window, setInterval: () => 0,
@@ -53,10 +54,13 @@ async function world(failing) {
   await import(pathToFileURL(path.join(web, "app.js")).href + "?instance=" + instances++);
   await settle();
   const w = {
-    SP, hooks, broken,
+    SP, hooks, broken, inbox, posts,
+    badge: () => $("#inbox-count").textContent,
+    question: async (qid) => { all($("#page"), (n) => n.attrs["data-qid"] === qid)[0].listeners.click(); await settle(); },
+    send: async () => { all($("#footer"), (n) => n.tag === "ion-button")[0].listeners.click(); await settle(); },
     page: () => text($("#page")), footer: () => text($("#footer")), notice: () => text($("#notice")),
     busy: () => $("#page").attrs["aria-busy"] === "true",
-    hold: (p) => { let release; const gate = new Promise((r) => { release = r; }); held[p] = { gate }; return async () => { delete held[p]; release(); await settle(); }; },
+    hold: (p) => { let release; const gate = new Promise((r) => { release = r; }); const mine = held[p] = { gate }; const open = async () => { if (held[p] === mine) delete held[p]; release(); await settle(); }; open.free = () => { if (held[p] === mine) delete held[p]; }; return open; },
     press: async (name) => { tabs.find((t) => t.dataset.tab === name).listeners.click(); await settle(); },
     back: async () => { $("#back").listeners.click(); await settle(); },
     open: async () => { all($("#page"), (n) => n.attrs["data-ref"] === ROW.ref)[0].listeners.click(); await settle(); },
@@ -141,6 +145,48 @@ async function world(failing) {
   w.broken["/api/queue"] = failure("queue is broken", 503);
   await w.segment("queue");
   out.segment_failed = w.page();
+
+  // a question read that ends after another question is shown changes neither what that one has selected nor what Send posts
+  const asked = (qid, option) => ({ qid, ref: "o/r#1", step: "worker", title: "question " + qid, kind: "question", options: [option] ,
+    choices: [{ key: "e:" + option, label: option, recommended: true }] });
+  for (const [name, path_, kind] of [["stale_question", "/api/task", "question"], ["stale_notice", "/api/inbox", "notice"]]) {
+    w = await world();
+    w.inbox.push(Object.assign(asked("A", "merge"), { kind }), asked("B", "retry"));
+    await w.press("inbox");
+    release = w.hold(path_);
+    await w.question("A");
+    release.free();
+    await w.back();
+    await w.question("B");
+    await release();
+    const page = w.page();
+    await w.send();
+    out[name] = { page, posts: w.posts };
+  }
+
+  // a stale inbox read leaves the tab badge at what the newer read counted
+  for (const [name, open] of [["badge_inbox", false], ["badge_question", true]]) {
+    w = await world();
+    w.inbox.push(asked("A", "merge"), asked("B", "retry"));
+    await w.press("inbox");
+    release = w.hold("/api/inbox");
+    if (open) await w.question("A"); else await w.press("inbox");
+    release.free();
+    w.inbox.pop();
+    if (open) await w.back();
+    await w.press("tasks");
+    const recount = w.hold("/api/inbox");     // the count that follows the stale render is held, so its own write is seen
+    await release();
+    out[name] = w.badge();
+    await recount();
+  }
+
+  // the report's failed read names the status once, also when the server sent no text and the status is the message
+  for (const [name, message] of [["report_bare", "HTTP 502"], ["report_text", "report is broken"]]) {
+    w = await world({ "/api/report": failure(message, 502) });
+    await w.press("report");
+    out[name] = w.page();
+  }
 
   out.unhandled = unhandled;
   console.log(JSON.stringify(out));

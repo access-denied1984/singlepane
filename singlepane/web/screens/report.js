@@ -139,6 +139,7 @@ export function register(PAGES, { el, button, guard, show }) {
         const [from, to] = range();
         let found = null, failed = null;
         try { found = await SP.get("/api/report?from=" + ymd(from) + "&to=" + ymd(to)); } catch (error) { failed = error; }
+        const status = failed && failed.status ? t("api.http_error", { status: failed.status }) : null;
         const step = (change) => () => guard(() => { offset += change; return again(); });
         const arrows = period === "custom";
         root.replaceChildren(
@@ -154,7 +155,7 @@ export function register(PAGES, { el, button, guard, show }) {
             el("ion-button", Object.assign({ "data-nav": "next", fill: "clear", onclick: step(1) }, arrows || offset >= 0 ? { disabled: "" } : {}), el("ion-icon", { slot: "icon-only", name: "chevron-forward" }))),
           // A read that failed takes the figures' place: the page root still holds what was drawn before, maybe by another tab.
           ...(failed ? [block(t("report.failed"), "", [el("p", { class: "muted" }, failed.message),
-              failed.status ? el("p", { class: "muted" }, t("api.http_error", { status: failed.status })) : null].filter(Boolean))]
+              status && status !== failed.message ? el("p", { class: "muted" }, status) : null].filter(Boolean))]
             : [...done(found), ...limits(found), ...stuck(found), more(found)].filter(Boolean)));
       };
       await load();

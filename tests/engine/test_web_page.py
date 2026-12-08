@@ -512,6 +512,21 @@ def test_stale_render_does_not_write(frame):
     assert "Parallel" not in frame["segment_stale"]
 
 
+@pytest.mark.parametrize("case", ["stale_question", "stale_notice"])
+def test_stale_question_render_does_not_change_what_send_posts(frame, case):
+    assert "question B" in frame[case]["page"]
+    assert frame[case]["posts"] == [{"qid": "B", "option": "retry"}]
+
+
+def test_stale_render_does_not_write_the_inbox_badge(frame):
+    assert frame["badge_inbox"] == "1" and frame["badge_question"] == "1"
+
+
+def test_report_failed_read_names_the_status_once(frame):
+    assert frame["report_bare"].count("HTTP 502") == 1
+    assert "report is broken" in frame["report_text"] and frame["report_text"].count("HTTP 502") == 1
+
+
 def test_tab_press_shows_its_page_after_slow_earlier_read(frame):
     for moment in ("before", "after"):
         assert "the task row" in frame["tab"][moment] and "Notifications" not in frame["tab"][moment]

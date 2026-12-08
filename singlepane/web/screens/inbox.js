@@ -19,6 +19,10 @@ const kindText = (kind) => kind === "merge" ? t("inbox.kind.merge") : kind === "
 export function register(PAGES, { el, guard, notice, refresh, show, back, footer, state, count }) {
   let picked = { qid: null, key: null, text: "" };   // the question page's selection and own text; it outlives a re-read of the page
 
+  // The frame drops a stale render's writes to `root` and the footer; what else a render changes (the badge, the selection) it must
+  // not touch either, so it stops after a read once a newer render took over.
+  const stale = (root) => !!root.live && !root.live();
+
   // The epic line of an item: its task's row names the epic and the position (the row is none for a notice).
   async function rowOf(item) {
     if (item.kind === "notice") return null;
@@ -34,6 +38,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
     tab: "inbox", lists: true, title: () => t("page.inbox"),
     async render(root) {
       const items = await SP.get("/api/inbox");
+      if (stale(root)) return;
       count(items);
       const rows = await Promise.all(items.map(rowOf));
       const kind = (item) => item.kind || "question";
@@ -60,6 +65,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
     tab: "inbox", lists: true, title: () => t("page.question"),
     async render(root, qid) {
       const items = await SP.get("/api/inbox");
+      if (stale(root)) return;
       count(items);
       const item = items.find((one) => one.qid === qid);
       if (!item) {
@@ -68,6 +74,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
         return;
       }
       const row = await rowOf(item), choices = choicesOf(item), asked = item.question, seen = item.kind === "notice";
+      if (stale(root)) return;
       if (picked.qid !== qid) firstPick(qid, choices);
       if (seen) picked.key = choices[0].key;
 
