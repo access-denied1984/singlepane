@@ -392,6 +392,35 @@
         "readings_keep": {
           "type": "integer",
           "minimum": 1
+        },
+        "review_steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The role steps whose first result in a round counts as the first review (accepted when it is one of the role's `passes`)."
+        },
+        "fix_labels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The tracker labels that mark a task as a fix; the report counts the ones opened in its period."
+        },
+        "calibration_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Days of provider readings (ending at the report's end) a tokens-per-1% rate is measured from."
+        },
+        "causes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "description": "`{step, result}`, `{aborted}` or `{waiting_prefix}`: the journal entries the report counts under this name."
+          }
         }
       }
     },

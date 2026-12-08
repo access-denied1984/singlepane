@@ -280,27 +280,57 @@ def get_chat(server, query, headers, body):
         return 404, {"error": "no such message"}
 
 
-def weekly(loaded, state, facts, week=None):
-    """`(status, ReportJson)` of ISO week `week` (default: this one) from the journals under `state`; the PR of a merge that did not
-    journal its URL is the one in `facts` (`{reference: store.Entry}`), never asked of the code host."""
+def day_of(text, tz):
+    """`YYYY-MM-DD` as local midnight in `tz`; ValueError when it is none."""
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=tz)
+    except (ValueError, TypeError):
+        raise ValueError(f"{text!r} is not a date (YYYY-MM-DD)") from None
+
+
+def weekly(loaded, state, facts, week=None, since=None, until=None, epics=None, tasks=None):
+    """`(status, ReportJson)` of `[since, until)` (`YYYY-MM-DD`, local days; `until` exclusive) or of ISO week `week` (default: this one)
+    from the journals under `state`; the PR of a merge that did not journal its URL, and a title, are the ones in `facts`
+    (`{reference: store.Entry}`), never asked of the code host. `epics` and `tasks`: the store's snapshots and listed tasks."""
     tz = datetime.now().astimezone().tzinfo
-    name = week or report.week_of(datetime.now(tz))
     by_ref = {f"{repository}#{name}": Journal(repository, name, state).read() for repository, name in Journal.all(state)}
+
+    def entry_of(reference):
+        return facts.get(reference)
 
     def pr_of(reference):
         """The URL of the task's PR as the daemon last read it; None when it has none or was not read."""
-        entry = facts.get(reference)
+        entry = entry_of(reference)
         return entry.pr.url if entry is not None and entry.pr is not None and entry.pr.url else None
 
+    def title_of(reference):
+        entry = entry_of(reference)
+        title = getattr(entry.facts, "title", "") if entry is not None and entry.facts is not None else ""
+        return title or reference.rpartition("#")[2]
+
     try:
-        return 200, report.week(by_ref, name, tz, pr_of, roles=list(loaded.names("roles")))
+        if since or until:
+            if not (since and until):
+                raise ValueError("`from` and `to` come together")
+            start, end = day_of(since, tz), day_of(until, tz)
+        else:
+            year, number = report.parse_week(week or report.week_of(datetime.now(tz)))
+            start = datetime.fromisocalendar(year, number, 1).replace(tzinfo=tz)
+            end = (datetime.fromisocalendar(year, number, 1) + timedelta(days=7)).replace(tzinfo=tz)
+        if end <= start:
+            raise ValueError("`to` must be after `from`")
+        return 200, report.period(by_ref, start, end, tz, pr_of, roles=list(loaded.names("roles")), loaded=loaded, steps=run.STEPS, titles=title_of,
+                                  epics=epics, tasks=tasks, readings=providers.readings(state))
     except ValueError as error:
         return 400, {"error": str(error)}
 
 
 def get_report(server, query, headers, body):
-    """`GET /api/report?week=YYYY-Www`: the week's merges, ends, rounds and owner answers from the journals (default: this week)."""
-    return weekly(server.loaded, server.daemon.state, server.daemon.facts(), query.get("week"))
+    """`GET /api/report?from=YYYY-MM-DD&to=YYYY-MM-DD` (`to` exclusive) or `?week=YYYY-Www`: the period's merges, ends, rounds and
+    owner answers, what was done, what the limits took and where work got stuck, from the journals (default: this week)."""
+    daemon = server.daemon
+    return weekly(server.loaded, daemon.state, daemon.facts(), query.get("week"), query.get("from"), query.get("to"),
+                  daemon.epics_stored() if hasattr(daemon, "epics_stored") else {}, daemon.listed() if hasattr(daemon, "listed") else {})
 
 
 def ask_local(loaded, path):
