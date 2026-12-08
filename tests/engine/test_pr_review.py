@@ -182,6 +182,7 @@ class ReviewHost:
 class ReviewGit:
     def __init__(self, world): self.w = world
     def commit(self, branch): return None
+    def status_outside(self, folder, keep): return []
     def base_ahead(self, branch, base, *_): return 0
     def conflict(self, branch): return False
 
