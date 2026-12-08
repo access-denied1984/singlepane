@@ -3,6 +3,7 @@
 A new need adds an entry here, never syntax. Live facts are one per `ports.Facts` attribute (name = attribute); an attribute whose type cannot be
 stated (a tuple of objects) is listed in `UNEXPOSED` with the reason, never registered as `any`.
 """
+import re
 from dataclasses import dataclass
 from typing import Callable
 from fnmatch import fnmatchcase
@@ -47,7 +48,6 @@ UNEXPOSED = {
     "subject": "an object (the task or the epic the reference works on)",
     "mention": "an object (the comment a mention reference is about)",
     "threads": "a tuple of thread objects; the fact `threads` is its digest",
-    "members_open": "a tuple of numbers of an epic's open tasks; no list<int> type",
     "members_in": "a tuple of numbers of the tasks delivered into an epic's branch; no list<int> type",
     "members_pending": "a tuple of numbers; the fact `members_not_ready` is its scalar projection",
     "wait_note": "free text that explains a wait on the row, not a value a condition decides on",
@@ -66,6 +66,24 @@ def fact(name: str) -> Fact | None:
 
 def _live(name, type, reads=None, **fields):
     register(Fact(name=name, type=type, read=reads or (lambda facts: getattr(facts, name)), **fields))
+
+
+_FENCE_LINE = re.compile(r"(\s*)(`{3,}|~{3,}|)(.*)")
+
+
+def _sections(body):
+    """The `## ` headings of a body in order, the text after `## ` stripped; a fenced code block holds none."""
+    found, opened = [], None          # the open fence: (its indent, its run of ``` or ~~~)
+    for line in (body or "").splitlines():
+        indent, run, rest = _FENCE_LINE.match(line).groups()
+        if opened:
+            if run.startswith(opened[1]) and not rest.strip() and len(indent) <= opened[0] + 3:
+                opened = None
+        elif run and not (run[0] == "`" and "`" in rest):       # ```a``` is inline code, not a fence
+            opened = len(indent), run
+        elif line.startswith("## "):
+            found.append(line[3:].strip())
+    return found
 
 
 _POLL, _DECISION = "per_poll", "per_decision"
@@ -93,6 +111,9 @@ _live("epic", "string", nullable=True, ports=("tracker.epic_of",), cost=Cost(1, 
 _live("in_epic_branch", "bool")                                                                                 # works_on.py:92: wanted == the epic branch
 _live("epic_branch_ready", "bool", ports=("git.branch_head",), cost=Cost(1, _POLL))                             # works_on.py:92
 _live("earlier_members_pending", "bool", ports=("tracker.epic_tasks", "tracker.blockers"), cost=Cost(2, _POLL)) # works_on.py:92
+_live("labels", "list<string>", lambda facts: list(facts.subject.labels) if facts.subject is not None else [])      # the subject's labels: no request
+_live("sections", "list<string>", lambda facts: _sections(facts.subject.body if facts.subject is not None else ""))
+_live("members_open", "int", lambda facts: len(facts.members_open))
 _live("members_not_ready", "bool", lambda facts: facts.members_not_ready)
 _live("checks_pending", "bool", lambda facts: facts.checks_pending)
 _live("touched", "bool", lambda facts, glob: any(fnmatchcase(path, glob) for path in facts.changed_paths),     # fnmatch: `*` and `**` cross `/`

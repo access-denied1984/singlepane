@@ -5,7 +5,7 @@
 // No dependencies. Run by the engine as `command = ["node", "<this file>"]`; it speaks JSON lines on stdin and stdout.
 //
 // The file: {"tasks": [{"number", "title", "state", "status", "url", "body", "updated", "labels": [names], "created", "open_blockers", "blockers_total", "subtasks" (counts, optional), "blockers": [numbers], "epic": id | null,
-// "parent": number | null}], "epics": [{"id", "title", "state", "status", "url", "body", "updated"}], "mentions": [Mention]}.
+// "parent": number | null}], "epics": [{"id", "title", "state", "status", "url", "body", "updated", "labels": [names]}], "mentions": [Mention]}.
 "use strict";
 const fs = require("fs");
 const {execFileSync} = require("child_process");
@@ -39,7 +39,7 @@ function epic(data, id) {
 
 const view = (one, keys) => Object.fromEntries(keys.filter((key) => key in one).map((key) => [key, one[key]]));
 const TASK = ["number", "title", "state", "status", "url", "body", "updated", "labels", "created", "open_blockers", "blockers_total", "subtasks"];
-const EPIC = ["id", "title", "state", "status", "url", "body", "updated"];
+const EPIC = ["id", "title", "state", "status", "url", "body", "updated", "labels"];
 const statusOf = (event) => (config.repository_settings.statuses || {})[event];
 
 function setStatus(one, status) {
