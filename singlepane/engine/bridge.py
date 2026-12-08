@@ -548,6 +548,12 @@ class TrackerProxy:
     def split(self, number, tasks):
         return self._call("split", number=number, tasks=[{"title": one["title"], "body": one.get("body", "")} for one in tasks])
 
+    def create_task(self, title, body):
+        return self._call("create_task", title=title, body=body)
+
+    def attach(self, parent, child):
+        return self._call("attach", parent=parent, child=child)
+
     def mentions(self, me, since):
         return self._call("mentions", lambda found: [Mention(**{key: one[key] for key in Mention.__dataclass_fields__}) for one in found], me=me, since=since)
 

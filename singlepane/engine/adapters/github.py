@@ -258,6 +258,18 @@ class GitHubTracker:
             made.append(have[task["title"]])
         return made
 
+    def create_task(self, title, body):
+        row, _ = self.http.send("POST", f"/repos/{self.repo}/issues", {"title": title, "body": body})
+        return row["number"]
+
+    def attach(self, parent, child):
+        """`child` as a sub-issue of `parent`; False when it is one. Matched by id: a sub-issue of another repository may have its number."""
+        wanted = self._issue(child)["id"]
+        if wanted in {row["id"] for row in self._members(parent)}:
+            return False
+        self.http.send("POST", f"/repos/{self.repo}/issues/{parent}/sub_issues", {"sub_issue_id": wanted})
+        return True
+
     def _me(self):
         login = (self.http.get("/user") or {}).get("login")
         if not login:

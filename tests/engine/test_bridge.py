@@ -486,3 +486,37 @@ def test_bridge_forwards_find_marked():
     proxy = bridge.TrackerProxy(Process(), {})
     assert proxy.find_marked("sp-marker") == [4, 9]
     assert asked == [("tracker", "find_marked", {"marker": "sp-marker"})]
+
+
+def test_bridge_forwards_both(setup):
+    tracker = tracker_of(setup)
+    first, second = tracker.create_task("part", "text"), tracker.create_task("part", "text")
+    assert first != second and (tracker.task(first).title, tracker.task(first).body) == ("part", "text")
+    assert tracker.attach(7, first) is True and tracker.attach(7, first) is False
+    assert setup.tasks()[first]["parent"] == 7
+    with pytest.raises(TrackerError):
+        tracker.attach(7, 999)
+
+
+def test_guard_refuses_create_task_with_forbidden_word():
+    written = []
+
+    class Inner:
+        def create_task(self, title, body):
+            written.append((title, body))
+            return 1
+
+    wrapped = guard.Tracker(Inner(), guard.Guard(lambda: ["forbidden"]))
+    for title, body in (("a forbidden title", "b"), ("a", "a forbidden body")):
+        with pytest.raises(guard.Forbidden):
+            wrapped.create_task(title, body)
+    assert written == []
+    assert wrapped.create_task("clean", "clean") == 1
+
+
+def test_the_read_only_probe_writes_neither():
+    probe = trackers.ReadOnly(object())
+    with pytest.raises(trackers.TrackerPluginError, match="read-only"):
+        probe.create_task("a", "b")
+    with pytest.raises(trackers.TrackerPluginError, match="read-only"):
+        probe.attach(1, 2)

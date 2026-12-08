@@ -13,6 +13,7 @@ from singlepane import cli
 from singlepane.adapters.github.issues_transport import Transport
 from singlepane.engine import ports, settings
 from singlepane.engine.adapters import github
+from singlepane.ports.tracker import TrackerError
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "github" / "recorded.json").read_text())
 REPO = RECORDED["repository"]
@@ -1102,3 +1103,60 @@ def test_failed_page_raises():
     tracker, _ = marked_tracker(routes)
     with pytest.raises(TrackerError):
         tracker.find_marked(LISTED["marker"])
+
+
+# ---- create_task and attach: recorded in access-denied1984/harness-sandbox (fixtures/github/create_attach.json)
+
+ATTACH = json.loads((FIXTURES / "create_attach.json").read_text())
+PARENT, CHILD, TWIN = (ATTACH["numbers"][key] for key in ("parent", "child", "twin"))
+
+
+def recorded(method, tail, nth=0):
+    """The `nth` recorded answer of `method` on `tail`, as `(status, body)`."""
+    found = [c for c in ATTACH["calls"] if c["method"] == method and c["url"] == f"{API}/repos/{SANDBOX}{tail}"]
+    return found[nth]["status"], found[nth]["body"]
+
+
+def attaching(listed=0, post=(PARENT, 0)):
+    """A tracker over the recording: the parent's sub-issues are its `listed`-th read, `POST sub_issues` its `post`."""
+    parent, nth = post
+    replay = Replay({("GET", f"{API}/repos/{SANDBOX}/issues/{CHILD}"): recorded("GET", f"/issues/{CHILD}"),
+                     ("GET", f"{API}/repos/{SANDBOX}/issues/{parent}/sub_issues?per_page=100"): recorded("GET", f"/issues/{PARENT}/sub_issues?per_page=100", listed),
+                     ("POST", f"{API}/repos/{SANDBOX}/issues/{parent}/sub_issues"): recorded("POST", f"/issues/{parent}/sub_issues", nth)})
+    return github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", replay), {}, "status/"), replay
+
+
+def test_create_task_same_title_makes_new():
+    """The parent already has an attached sub-task of this title: `create_task` still posts, and its number is the new one."""
+    status, twin = recorded("POST", "/issues", 2)
+    replay = Replay({("POST", f"{API}/repos/{SANDBOX}/issues"): (status, twin),
+                     ("GET", f"{API}/repos/{SANDBOX}/issues/{PARENT}/sub_issues?per_page=100"): recorded("GET", f"/issues/{PARENT}/sub_issues?per_page=100", 1)})
+    tracker = github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", replay), {}, "status/")
+    assert tracker.create_task(twin["title"], twin["body"]) == TWIN != CHILD
+    assert replay.writes == [("POST", f"{API}/repos/{SANDBOX}/issues", {"title": twin["title"], "body": twin["body"]})]
+
+
+def test_create_task_failure_raises():
+    tracker = github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", Replay()), {}, "status/")
+    with pytest.raises(TrackerError):
+        tracker.create_task("a", "b")
+
+
+def test_attach_existing():
+    tracker, replay = attaching()
+    assert tracker.attach(PARENT, CHILD) is True
+    child_id = recorded("GET", f"/issues/{CHILD}")[1]["id"]
+    assert replay.writes == [("POST", f"{API}/repos/{SANDBOX}/issues/{PARENT}/sub_issues", {"sub_issue_id": child_id})]
+
+
+def test_attach_twice_false():
+    tracker, replay = attaching(listed=1)
+    assert tracker.attach(PARENT, CHILD) is False
+    assert replay.writes == []
+
+
+def test_attach_failure_raises():
+    """GitHub's recorded refusal: the child has another parent."""
+    tracker, _ = attaching(post=(TWIN, 0))
+    with pytest.raises(TrackerError, match="only have one parent"):
+        tracker.attach(TWIN, CHILD)

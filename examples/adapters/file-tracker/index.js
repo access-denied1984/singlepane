@@ -244,6 +244,22 @@ const methods = {
       save(data);
       return made;
     },
+    create_task: ({title, body}) => {
+      const data = load();
+      const number = Math.max(0, ...data.tasks.map((one) => one.number)) + 1;
+      data.tasks.push({number, title, state: "open", status: null, url: "", body, updated: "", blockers: [], epic: null});
+      save(data);
+      return number;
+    },
+    attach: ({parent, child}) => {
+      const data = load();
+      task(data, parent);
+      const wanted = task(data, child);
+      if (wanted.parent === parent) return false;
+      wanted.parent = parent;
+      save(data);
+      return true;
+    },
     mentions: ({me, since}) => load().mentions.filter((one) => one.updated > since && one.body.includes(`@${me}`)),
     mention: ({id}) => load().mentions.find((one) => one.id === id) || null,
   },
