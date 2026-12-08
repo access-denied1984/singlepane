@@ -3,6 +3,7 @@
 A new need adds an entry here, never syntax. Live facts are one per `ports.Facts` attribute (name = attribute); an attribute whose type cannot be
 stated (a tuple of objects) is listed in `UNEXPOSED` with the reason, never registered as `any`.
 """
+import re
 from dataclasses import dataclass
 from typing import Callable
 from fnmatch import fnmatchcase
@@ -67,13 +68,20 @@ def _live(name, type, reads=None, **fields):
     register(Fact(name=name, type=type, read=reads or (lambda facts: getattr(facts, name)), **fields))
 
 
+_FENCE_LINE = re.compile(r"(\s*)(`{3,}|~{3,}|)(.*)")
+
+
 def _sections(body):
     """The `## ` headings of a body in order, the text after `## ` stripped; a fenced code block holds none."""
-    found, fenced = [], False
+    found, opened = [], None          # the open fence: (its indent, its run of ``` or ~~~)
     for line in (body or "").splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        elif not fenced and line.startswith("## "):
+        indent, run, rest = _FENCE_LINE.match(line).groups()
+        if opened:
+            if run.startswith(opened[1]) and not rest.strip() and len(indent) <= opened[0] + 3:
+                opened = None
+        elif run and not (run[0] == "`" and "`" in rest):       # ```a``` is inline code, not a fence
+            opened = len(indent), run
+        elif line.startswith("## "):
             found.append(line[3:].strip())
     return found
 

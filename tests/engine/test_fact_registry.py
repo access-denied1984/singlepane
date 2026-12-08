@@ -1,6 +1,8 @@
 import dataclasses
 from dataclasses import replace
 
+import pytest
+
 from singlepane.engine import cel, interpret, per, ports, settings_view
 from singlepane.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
 from singlepane.engine.ports import Epic, Facts, Task
@@ -104,6 +106,21 @@ def test_sections_in_order_ignoring_code_fences():
     assert FACTS["sections"].type == "list<string>" and FACTS["sections"].read(facts(task=task, subject=task)) == ["Why", "QA"]
     epic = Epic("E1", "e", "open", None, body="## Plan\n")
     assert FACTS["sections"].read(facts(task=None, subject=epic)) == ["Plan"]
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("````\n```\n## not\n```\n````\n## QA\n", ["QA"]),         # a shorter run does not close
+    ("```\n~~~\n```\n## QA\n", ["QA"]),                         # the other character does not close
+    ("```\n```python\n## not\n```\n## QA\n", ["QA"]),           # a closing fence has nothing after it
+    ("```\n    ```\n## not\n```\n## QA\n", ["QA"]),             # indented four past the opener is code
+    ("```a``` is inline\n## QA\n", ["QA"]),                     # a backtick in the info string: no fence
+    ("~~~ a`b\n## not\n~~~~  \n## QA\n", ["QA"]),                # tildes may have it; a longer run closes
+    ("- item\n\n    ```\n    ## not\n    ```\n## QA\n", ["QA"]),  # a fence inside a list item
+    ("## Why\n```\n## not\n", ["Why"]),                          # never closed: code to the end
+])
+def test_sections_fence_closes_only_on_its_own_marker(body, expected):
+    task = Task(number=1, title="t", state="open", status=None, body=body)
+    assert FACTS["sections"].read(facts(task=task, subject=task)) == expected
 
 
 def test_members_open_counts():

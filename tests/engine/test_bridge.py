@@ -484,6 +484,13 @@ def test_bridge_epic_keeps_labels(setup):
     assert [entry.epic.labels for entry in tracker.queue() if entry.kind == "epic"] == [("qa", "status/queue")]
 
 
+def test_bridge_epic_labels_of_a_wrong_type_are_invalid(setup):
+    setup.wrapper(before='if (request.method === "tracker.epic") { out({jsonrpc: "2.0", id: request.id, result: {id: "E1", title: "e", state: "open", status: null, labels: "qa"}}); return true; }')
+    with pytest.raises(TrackerError, match="labels") as caught:
+        tracker_of(setup).epic("E1")
+    assert caught.value.kind == "other"
+
+
 def test_bridge_forwards_find_marked():
     asked = []
 
