@@ -312,6 +312,7 @@ SPEC = Table({
     })),
     "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
     "inbox": Table({"actions": Leaf("list", empty=True), "answer_wait": Leaf("int", minimum=1),         # what the owner may do with every inbox entry
+                    "custom_option_action": Leaf("str", description="What the button of an option of an ask that is no question answers with; the option goes as the owner's text."),
                     "option_id": Leaf("str", description="The pattern (a regular expression, matched whole) an option id of a role's structured question must match."),
                     "options_max": Leaf("int", minimum=1), "question_max": Leaf("int", minimum=1), "label_max": Leaf("int", minimum=1),
                     "detail_max": Leaf("int", minimum=1), "line_max": Leaf("int", minimum=1)}),     # structured questions: most options, and longest texts (characters)

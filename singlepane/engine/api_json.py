@@ -39,8 +39,11 @@ def question(asked):
 
 
 def choices(found):
-    """The owner's choices of an item (C4): a role's options first (`a:<id>`), then the engine's options and actions (`e:<option>`)."""
+    """The owner's choices of an item (C4): a role's options first (`a:<id>`), or the options of an ask that is no question
+    (`c:<n>`, answered with `action` and `text`), then the engine's options and actions (`e:<option>`)."""
     agent = [{"key": f"a:{o.id}", "label": o.label, "recommended": o.recommended} for o in (found.question.options if found.question else ())]
+    agent += [{"key": c.key, "label": c.label, "detail": c.detail, "recommended": c.recommended, "action": c.action, "text": c.text}
+              for c in found.custom]
     return agent + [{"key": f"e:{option}", "label": option, "recommended": found.question is None and option == found.recommended}
                     for option in found.options]
 
@@ -49,7 +52,8 @@ def item(found, qid):
     return {"qid": qid, "kind": found.kind, "choices": choices(found), "ref": found.reference, "title": found.title, "step": found.step, "options": list(found.options),
             "pr": null(found.pr), "output": null(found.output), "head": null(found.head),
             "workflow": found.workflow, "id": found.id, "number": found.number,
-            "question": question(found.question), "recommended": found.recommended}
+            "question": question(found.question), "recommended": found.recommended,
+            "reason": found.reason}
 
 
 def detail(engine, ref, entries, step=None, pr=None, facts=None):
