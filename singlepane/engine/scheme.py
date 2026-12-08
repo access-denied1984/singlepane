@@ -283,7 +283,7 @@ def parse(name, table):
             raise SchemeError("next needs passes, a role or a wait or xor node", path, "next")
     for id in nodes:
         defaults = [e.id for e in edges.values() if e.from_ == id and not e.when]
-        if len(defaults) > 1:
+        if len(defaults) > 1 and nodes[id].kind != "fork":       # a fork takes every edge: one token each
             raise SchemeError(f"more than one edge without when from {id}: {', '.join(sorted(defaults))}",
                               f"{top}.edges.{sorted(defaults)[1]}", "when")
     return Scheme(name, nodes=nodes, edges=tuple(edges[id] for id in sorted(edges)), interrupts=interrupts, **kw)
