@@ -95,6 +95,7 @@ session_ttl = 3600                                  # seconds: a public-listener
 # What the report reads of the providers: each subscription's windows are noted in providers.jsonl.
 [report]
 reading_interval = 300                              # seconds: a provider's windows are written at most this often
+reading_reuse = 300                                 # seconds: a recorded reading this young is used for a model choice instead of running the reader (0: always read)
 readings_keep = 120                                 # days of readings kept
 review_steps = ["reviewer", "pr reviewer"]          # the role steps whose first result in a round is the "first review"
 fix_labels = ["bug"]                                # tracker labels that mark a task as a fix

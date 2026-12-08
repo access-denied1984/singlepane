@@ -74,6 +74,15 @@ notice). The next start of a task of the repository closes it; a stall after tha
 Independent of this setting, a poll that takes longer than `daemon.poll_interval` is logged with its seconds and the
 transport's request counts of the last hour.
 
+## `report.reading_reuse`: a recent limit reading is not read again
+
+Before a role starts the engine reads each subscription's limits (`claude -p /usage`, the Codex app-server). The readings are
+written to `<state>/providers.jsonl` (at most once per `report.reading_interval` per provider). A provider's latest line younger
+than `report.reading_reuse` seconds (shipped 300) is used for a model choice, and for the provider rows of the Settings screen,
+instead of running its reader; a line older, absent or unparsable runs the reader as before and records its reading. A line
+whose `five_hour_resets` or `week_resets` has passed is not used. A failed read is not recorded, so the next choice reads again.
+`0` reads at every choice. Callers without a state (`engine providers` on the command line) always read.
+
 ## Hand edits and `409`
 
 `version` is the sha256 of `engine.toml` as the page read it. The file is still the owner's: editing it by hand is

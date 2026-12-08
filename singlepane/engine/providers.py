@@ -11,7 +11,7 @@ moment a closed provider reopens.
 """
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,8 +57,11 @@ def record_reading(state, provider, reading, at, interval=300, keep=120):
     if last is not None and timedelta(0) <= at - last < timedelta(seconds=interval):
         return
     five, week = reading
-    lines.append({"at": at.isoformat(), "provider": provider, "five_hour": five.used_pct, "week": week.used_pct,
-                  "five_hour_resets": _iso(five.resets_at), "week_resets": _iso(week.resets_at)})
+    line = {"at": at.isoformat(), "provider": provider, "five_hour": five.used_pct, "week": week.used_pct,
+            "five_hour_resets": _iso(five.resets_at), "week_resets": _iso(week.resets_at)}
+    if getattr(reading, "credits", None) is not None:
+        line["credits"] = asdict(reading.credits)
+    lines.append(line)
     cut = at - timedelta(days=keep)
     text = "".join(json.dumps(r) + "\n" for r in lines if datetime.fromisoformat(r["at"]) >= cut)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,6 +80,35 @@ def latest_readings(state):
     found = {}
     for line in _lines(Path(state) / READINGS):
         found[line.get("provider")] = line
+    return found
+
+
+def _moment(text):
+    return datetime.fromisoformat(text) if text is not None else None
+
+
+def cached_reading(state, provider, client, now_, reuse):
+    """The reading of `provider` from its latest line of `<state>/providers.jsonl` when it is younger than `reuse` seconds and none of
+    its windows has reset since; None otherwise (absent, older, unparsable, `reuse` 0: the reader runs)."""
+    line = latest_readings(state).get(provider)
+    if not reuse or not line:
+        return None
+    try:
+        age = now_ - datetime.fromisoformat(line["at"])
+        five = usage.Window(int(line["five_hour"]), _moment(line.get("five_hour_resets")))
+        week = usage.Window(int(line["week"]), _moment(line.get("week_resets")))
+        if client == "codex":
+            if "credits" not in line:
+                return None
+            found = usage.Windows(five, week, credits=usage.Credits(**line["credits"]))
+        else:
+            found = usage.Windows(five, week)
+        if not timedelta(0) <= age < timedelta(seconds=reuse):
+            return None
+        if any(w.resets_at is not None and w.resets_at <= now_ for w in found):
+            return None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
     return found
 
 
@@ -128,15 +160,18 @@ def _reopening(windows, limits):
     return max(w.resets_at for w in over)
 
 
-def _subscription(loaded, provider, now_, read, record=None):
+def _subscription(loaded, provider, now_, read, record=None, reuse=None):
     client = _need(loaded, provider, "client", "a subscription says whether it is claude or codex")
     limits = _limits(loaded, provider)
-    if client == "claude":
-        reading = read(provider, client, _need(loaded, provider, "config_dir", "where the Claude account's files are"))
-    else:
-        reading = read(provider, client).under(_need(loaded, provider, "credits", "whether a codex account may draw paid credits past its plan"))
-    if record:
-        record(provider, reading)
+    credits = _need(loaded, provider, "credits", "whether a codex account may draw paid credits past its plan") if client != "claude" else None
+    config_dir = _need(loaded, provider, "config_dir", "where the Claude account's files are") if client == "claude" else None
+    reading = reuse(provider, client) if reuse else None
+    if reading is None:
+        reading = read(provider, client, config_dir) if client == "claude" else read(provider, client)
+        if record:
+            record(provider, reading if client == "claude" else reading.under(credits))
+    if client != "claude":
+        reading = reading.under(credits)
     is_open, reason = pool_verdict(reading, now_, limits)
     return is_open, reason, None if is_open else _reopening(reading, limits)
 
@@ -177,10 +212,18 @@ def _recorder(loaded, now_, state):
     return lambda provider, reading: record_reading(state, provider, reading, now_, interval, keep)
 
 
-def _verdict(model, loaded, provider, kind, now_, read, record=None):
+def _reuse(loaded, now_, state):
+    """`reuse(provider, client)`: the reading `report.reading_reuse` seconds young in `state` (`cached_reading`); None without a state."""
+    if state is None:
+        return None
+    seconds = loaded.value("report.reading_reuse")
+    return lambda provider, client: cached_reading(state, provider, client, now_, seconds)
+
+
+def _verdict(model, loaded, provider, kind, now_, read, record=None, reuse=None):
     try:
         if kind == "subscription":
-            is_open, reason, reopens = _subscription(loaded, provider, now_, read, record)
+            is_open, reason, reopens = _subscription(loaded, provider, now_, read, record, reuse)
         elif kind == "local":
             is_open, reason, reopens = _local(loaded, provider, read)
         else:
@@ -204,10 +247,11 @@ def provider_status(loaded, name, now_, readers=None):
 
 def status(role, loaded, now_, readers=None, state=None):
     """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once; with a `state`, each
-    subscription's reading is recorded there (`record_reading`)."""
+    subscription's reading is recorded there (`record_reading`), and a recorded one younger than `report.reading_reuse` seconds
+    is taken instead of running its reader (`cached_reading`)."""
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
-    read, record = _reader(readers), _recorder(loaded, now_, state)
+    read, record, reuse = _reader(readers), _recorder(loaded, now_, state), _reuse(loaded, now_, state)
     banned = loaded.value("models.banned")
     found = []
     for model in loaded.value(f"roles.{role}.models", []):
@@ -218,7 +262,7 @@ def status(role, loaded, now_, readers=None, state=None):
         kind = loaded.value(f"providers.{provider}.kind")
         if kind is None:
             raise SettingsError(f"no provider {provider!r} in the settings (known: {', '.join(loaded.names('providers'))})")
-        found.append(_verdict(model, loaded, provider, kind, now_, read, record))
+        found.append(_verdict(model, loaded, provider, kind, now_, read, record, reuse))
     return found
 
 
