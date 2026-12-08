@@ -50,6 +50,7 @@ UNEXPOSED = {
     "threads": "a tuple of thread objects; the fact `threads` is its digest",
     "members_in": "a tuple of numbers of the tasks delivered into an epic's branch; no list<int> type",
     "members_pending": "a tuple of numbers; the fact `members_not_ready` is its scalar projection",
+    "members_set": "an encoding of the epic's tasks and their states; the fact `members` is it",
     "wait_note": "free text that explains a wait on the row, not a value a condition decides on",
     "changed_paths": "a tuple of paths; the fact `touched(glob)` is its predicate",
     "blocked": "a tuple of numbers and texts; the fact `blocked_reason` is its text",
@@ -114,6 +115,8 @@ _live("earlier_members_pending", "bool", ports=("tracker.epic_tasks", "tracker.b
 _live("labels", "list<string>", lambda facts: list(facts.subject.labels) if facts.subject is not None else [])      # the subject's labels: no request
 _live("sections", "list<string>", lambda facts: _sections(facts.subject.body if facts.subject is not None else ""))
 _live("members_open", "int", lambda facts: len(facts.members_open))
+_live("members", "string", lambda facts: facts.members_set,
+      per=PerKind(now=per.PER["members"], recorded=per.PER["members"].recorded_value))
 _live("members_not_ready", "bool", lambda facts: facts.members_not_ready)
 _live("checks_pending", "bool", lambda facts: facts.checks_pending)
 _live("touched", "bool", lambda facts, glob: any(fnmatchcase(path, glob) for path in facts.changed_paths),     # fnmatch: `*` and `**` cross `/`
