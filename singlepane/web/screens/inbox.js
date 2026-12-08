@@ -1,4 +1,5 @@
-// The Inbox page: the questions waiting for the owner, each answered by one of its options; a deep link asks to confirm first.
+// The Inbox: the list of what waits for the owner (a badge of each item's kind), and a pushed question page where one choice is selected and Send answers.
+// A notification's link opens its question with the link's choice selected; nothing is sent before Send.
 import { t } from "../strings.js";
 
 // What an item offers: its choices (a role's options `a:<id>` first, then the engine's `e:<option>`); an item of an older engine has options only.
@@ -11,38 +12,114 @@ export function labelOf(choice) {
   return found === key ? choice.key.slice(2) : found;
 }
 
-export function register(PAGES, { el, button, guard, refresh, state, count }) {
-  async function answer(item, key, text) {
-    await guard(async () => {
-      const own = key.slice(2), note = text || undefined;
-      await SP.post("/api/answer", key.startsWith("a:") ? { qid: item.qid, choice: { option: own, text: note } } : { qid: item.qid, option: own, text: note });
-      state.pending = null;
-      await refresh();
-    });
+const OWN = "own";
+const COLORS = { question: "primary", merge: "success", notice: "medium" };
+const kindText = (kind) => kind === "merge" ? t("inbox.kind.merge") : kind === "notice" ? t("inbox.kind.notice") : t("inbox.kind.question");
+
+export function register(PAGES, { el, guard, notice, refresh, show, back, footer, state, count }) {
+  let picked = { qid: null, key: null, text: "" };   // the question page's selection and own text; it outlives a re-read of the page
+
+  // The epic line of an item: its task's row names the epic and the position (the row is none for a notice).
+  async function rowOf(item) {
+    if (item.kind === "notice") return null;
+    try { return (await SP.get("/api/task" + SP.ref(item.ref))).row || null; } catch (error) { return null; }
   }
+  const epicLine = (row) => {
+    if (!row || !row.epic) return null;
+    const epic = row.epic.read ? t("inbox.epic", { title: row.epic.title, done: row.epic.done, all: row.epic.all }) : t("tasks.epic_unread", { ref: row.epic.ref });
+    return el("div", { class: "muted", "data-epic": "" }, [epic, row.position ? t("inbox.position", { position: row.position }) : null].filter(Boolean).join(" · "));
+  };
 
   PAGES.inbox = {
     tab: "inbox", lists: true, title: () => t("page.inbox"),
     async render(root) {
       const items = await SP.get("/api/inbox");
       count(items);
-      const cards = items.map((item) => {
-        const text = el("input", { placeholder: t("inbox.note") });
-        const choices = choicesOf(item);
-        const mine = state.pending && state.pending.qid === item.qid ? choices.find((c) => c.key === state.pending.choice) : null;
-        return el("div", { class: "card" + (mine ? " confirm" : "") },
-          el("div", { class: "title" }, item.title),
-          el("div", { class: "muted" }, item.ref + " · " + item.step),
-          item.question ? el("p", {}, item.question.text) : null,
-          item.question ? el("ol", {}, item.question.options.map((o) => el("li", {}, o.label + (o.detail ? " — " + o.detail : "")))) : null,
-          item.output ? el("pre", {}, item.output) : null,
-          item.pr ? el("a", { href: item.pr, target: "_blank", rel: "noopener" }, t("button.pr")) : null,
-          mine ? el("div", {}, t("inbox.confirm", { option: labelOf(mine) })) : null,
-          el("div", { class: "row" }, text, mine
-            ? [button(t("button.confirm"), () => answer(item, mine.key, text.value)), button(t("button.cancel"), () => { state.pending = null; refresh(); })]
-            : choices.map((choice) => button(labelOf(choice), () => answer(item, choice.key, text.value)))));
-      });
-      root.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, t("inbox.empty"))]));
+      const rows = await Promise.all(items.map(rowOf));
+      const kind = (item) => item.kind || "question";
+      root.replaceChildren(items.length
+        ? el("ion-list", {}, items.map((item, index) => el("ion-item", { button: "", detail: "true", "data-qid": item.qid, onclick: () => show("question", item.qid) },
+          el("ion-label", {}, el("h3", {}, item.title), el("p", {}, item.ref + " · " + item.step), epicLine(rows[index])),
+          el("ion-badge", { slot: "end", color: COLORS[kind(item)] || "medium" }, el("span", {}, kindText(kind(item)))))))
+        : el("p", { class: "muted" }, t("inbox.empty")));
+    },
+  };
+
+  // The choice shown selected when the page first opens: the link's (when the item still offers it), else the recommended one.
+  function firstPick(qid, choices) {
+    const link = state.pending && state.pending.qid === qid ? state.pending.choice : null;
+    if (state.pending && state.pending.qid === qid) state.pending = null;
+    const found = choices.find((choice) => choice.key === link) || choices.find((choice) => choice.recommended);
+    picked = { qid, key: found ? found.key : null, text: "" };
+  }
+
+  const requestOf = (qid, key, text) => key === OWN ? { qid, choice: { text: text.trim() } }
+    : key.startsWith("a:") ? { qid, choice: { option: key.slice(2) } } : { qid, option: key.slice(2) };
+
+  PAGES.question = {
+    tab: "inbox", lists: true, title: () => t("page.question"),
+    async render(root, qid) {
+      const items = await SP.get("/api/inbox");
+      count(items);
+      const item = items.find((one) => one.qid === qid);
+      if (!item) {
+        footer(null);
+        root.replaceChildren(el("p", { class: "muted" }, t("inbox.already_answered")));
+        return;
+      }
+      const row = await rowOf(item), choices = choicesOf(item), asked = item.question, seen = item.kind === "notice";
+      if (picked.qid !== qid) firstPick(qid, choices);
+      if (seen) picked.key = choices[0].key;
+
+      const ready = () => !!picked.key && (picked.key !== OWN || !!picked.text.trim());
+      const label = seen ? t("button.seen") : t("button.send");
+      const send = el("ion-button", { expand: "block", onclick: () => submit() }, el("span", {}, label));
+      const sync = () => { if (ready()) send.removeAttribute("disabled"); else send.setAttribute("disabled", ""); };
+      async function submit() {
+        if (!ready()) return;
+        let conflict = false;
+        await guard(async () => {
+          try { await SP.post("/api/answer", requestOf(qid, picked.key, picked.text)); } catch (error) { if (error.status !== 409) throw error; conflict = true; }
+          picked = { qid: null, key: null, text: "" };
+          back();
+          await refresh();
+          if (conflict) notice(t("inbox.already_answered"));
+        });
+      }
+
+      const detailOf = (choice) => { const own = asked && asked.options.find((option) => "a:" + option.id === choice.key); return own ? own.detail : ""; };
+      const radio = (key, name, detail, recommended) => el("ion-item", {},
+        el("ion-radio", { value: key, justify: "start", "label-placement": "end" },
+          el("div", {}, el("span", {}, name),
+            recommended ? el("div", { class: "muted" }, t("inbox.recommended")) : null,
+            detail ? el("div", { class: "muted" }, detail) : null)));
+      const own = el("ion-textarea", { "auto-grow": "", fill: "outline", placeholder: t("inbox.own_placeholder"), value: picked.text,
+        onionInput: (event) => { picked.text = event.target.value || ""; sync(); } });
+      const box = el("ion-item", { lines: "none" }, own);
+      const place = () => { own.style.display = box.style.display = picked.key === OWN ? "" : "none"; };
+      place();
+      const group = el("ion-radio-group", Object.assign({ onionChange: (event) => {
+        picked.key = event.detail.value;
+        place();
+        sync();
+      } }, picked.key ? { value: picked.key } : {}),
+      choices.map((choice) => radio(choice.key, labelOf(choice), detailOf(choice), choice.recommended)),
+      asked ? radio(OWN, t("inbox.own_answer")) : null);
+
+      sync();
+      footer(send);
+      root.replaceChildren(...[
+        el("ion-list", { inset: "true" },
+          el("ion-item", {}, el("ion-label", {}, el("h2", {}, item.title), el("p", {}, item.ref + " · " + item.step), epicLine(row))),
+          asked ? asked.done.map((line) => el("ion-item", {}, el("ion-label", { class: "ok" }, el("span", {}, t("inbox.done", { line }))))) : null,
+          asked ? asked.not_done.map((line) => el("ion-item", {}, el("ion-label", { class: "warn" }, el("span", {}, t("inbox.not_done", { line }))))) : null),
+        item.pr ? el("a", { href: item.pr, target: "_blank", rel: "noopener" }, t("button.pr")) : null,
+        seen ? null : el("ion-list", { inset: "true" },
+          asked ? el("ion-list-header", {}, el("ion-label", {}, el("span", {}, asked.text))) : null, group,
+          asked ? box : null),
+        item.output ? el("ion-accordion-group", { expand: "inset" }, el("ion-accordion", { value: "raw" },
+          el("ion-item", { slot: "header" }, el("ion-label", {}, el("span", {}, t("inbox.raw")))),
+          el("div", { slot: "content" }, el("pre", {}, item.output)))) : null].filter(Boolean));
     },
   };
 }

@@ -186,5 +186,5 @@ SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds =
 ready.then(() => SP.start()).then(() => guard(() => look.load(SP, telegram))).then(() => {
   label();
   const first = state.pending ? "inbox" : "tasks";
-  return show(first).then(() => params.get("ref") && !state.pending ? show("task", params.get("ref")) : null);
+  return show(first).then(() => state.pending ? show("question", state.pending.qid) : params.get("ref") ? show("task", params.get("ref")) : null);
 }, (error) => { notice(error.message); show("tasks"); });
