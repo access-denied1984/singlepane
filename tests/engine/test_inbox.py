@@ -3,13 +3,14 @@
 The outside is the fakes of test_run.py; the journal is a real one in a temporary folder.
 """
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import decide, inbox, run, settings
+from singlepane.engine import api_json, decide, inbox, run, settings
 from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Ask, Step
 from singlepane.engine.ports import read_facts
@@ -469,3 +470,95 @@ def test_tap_engine_choice(tmp_path):
     fake = SimpleNamespace(engine=lambda repository: engine)
     assert daemon.Daemon.answer_tap(fake, inbox.qid_of(REF, journal(tmp_path).read()), "e:one more round", 42) == "ok"
     assert [e["answer"] for e in journal(tmp_path).read() if "answer" in e] == ["one more round"]
+
+
+# The shapes a role's ask comes in: the stored ones of tests/fixtures/ask_shapes, and the other ways a role writes the same.
+STORED = sorted((Path(__file__).parents[1] / "fixtures" / "ask_shapes").glob("*.json"))
+PLAIN = [{"id": "worker-runs", "label": "The worker runs it"}, {"id": "owner-runs", "label": "You run it"}]
+ASKED = {"question": "Who runs it?", "options": PLAIN}
+SHAPES = {
+    "json text in summary": {"summary": json.dumps(ASKED)},
+    "fenced json after prose": {"summary": f"I need a decision.\n```json\n{json.dumps(ASKED)}\n```"},
+    "whole result under data": {"verdict": "ask_owner", "data": ASKED},
+    "question holds the ask": {"question": ASKED},
+    "options beside the question": {"question": "Who runs it?", "data": {"options": PLAIN}},
+    "other key names": {"text": "Who runs it?", "choices": [{"key": "worker-runs", "title": "The worker runs it"}, {"value": "owner-runs", "name": "You run it"}]},
+    "options as a table": {"question": "Who runs it?", "options": {"worker-runs": "The worker runs it", "owner-runs": {"label": "You run it"}}},
+    "options as texts": {"question": "Who runs it?", "options": ["The worker runs it", "You run it"]},
+    "done as one text": {**ASKED, "done": "the code is written"},
+    "braces in the prose before it": {"summary": f"The {{qa}} part is missing. {json.dumps(ASKED)}"},
+}
+
+
+def test_every_stored_ask_shape_reads_as_question():
+    loaded = loaded_with()
+    assert len(STORED) == 3
+    for path in STORED:
+        data = json.loads(path.read_text())
+        found = inbox.question_of(loaded, data)
+        assert found is not None and [o.id for o in found.options] == [o["id"] for o in data["options"]], path.name
+    for name, data in SHAPES.items():
+        found = inbox.question_of(loaded, data)
+        assert found is not None and found.text == "Who runs it?", name
+        assert [o.label for o in found.options] == ["The worker runs it", "You run it"], name
+    assert inbox.question_of(loaded, SHAPES["done as one text"]).done == ("the code is written",)
+    named = inbox.question_of(loaded, {**ASKED, "recommendation": "owner-runs"})
+    assert [o.recommended for o in named.options] == [False, True]
+
+
+@pytest.mark.parametrize("data, reason", [
+    ({"summary": "Which of the two should I do?"}, "no `question`"),
+    ({"question": "Which?"}, "no `options`"),
+    ({"question": 3, "options": PLAIN}, "`question` is not a text"),
+    ({"question": "q" * 1001, "options": PLAIN}, "inbox.question_max"),
+    ({"question": "Which?", "options": [{"id": "a", "label": "x" * 65}]}, "inbox.label_max"),
+    ({"question": "Which?", "options": [{"id": "Fix Here", "label": "Fix here"}]}, "inbox.option_id"),
+])
+def test_unreadable_ask_has_reason_and_actions(tmp_path, data, reason):
+    world, agent, engine = at_worker_question(tmp_path, data)
+    item = inbox.find(engine, TASK)
+    assert item.question is None and reason in item.reason
+    assert item.options == ["done", "retry", "stop"]
+    sent = api_json.item(item, "q")
+    assert sent["question"] is None and sent["reason"] == item.reason
+    assert {"e:retry", "e:stop"} <= {c["key"] for c in sent["choices"]}
+
+
+def test_an_ask_of_the_settings_and_a_readable_one_have_no_reason(tmp_path):
+    world, agent, engine = at_round_limit(tmp_path / "limit")
+    assert inbox.find(engine, TASK).reason is None
+    world, agent, engine = at_worker_question(tmp_path / "read")
+    assert inbox.find(engine, TASK).reason is None and inbox.find(engine, TASK).custom == ()
+
+
+CUSTOM = {"question": "Which?", "options": [{"id": "Fix Here", "label": "Fix it here", "recommended": True}, {"id": "later"}]}
+
+
+def test_custom_option_sent_as_text_with_action(tmp_path):
+    from singlepane.engine import daemon
+    world, agent, engine = at_worker_question(tmp_path, CUSTOM)
+    sent = api_json.item(inbox.find(engine, TASK), "q")
+    custom = [c for c in sent["choices"] if c["key"].startswith("c:")]
+    assert [(c["label"], c["action"], c["text"], c["recommended"]) for c in custom] == [
+        ("Fix it here", "retry", "Fix Here: Fix it here", True), ("later", "retry", "later", False)]
+    fake = SimpleNamespace(engine=lambda repository: engine)
+    qid = inbox.qid_of(REF, journal(tmp_path).read())
+    assert daemon.Daemon.answer_tap(fake, qid, "c:0", 42) == "ok"
+    last = journal(tmp_path).read()[-1]
+    assert (last["step"], last["action"], last["data"]) == ("worker", "retry", {"text": "Fix Here: Fix it here"})
+
+
+def test_the_action_of_a_custom_option_is_a_setting(tmp_path, monkeypatch):
+    world, agent, engine = at_worker_question(tmp_path, CUSTOM)
+    assert engine.loaded.value("inbox.custom_option_action") == "retry"
+    monkeypatch.setitem(engine.loaded.values, "inbox.custom_option_action", ("stop", "machine"))
+    assert [c.action for c in inbox.find(engine, TASK).custom] == ["stop", "stop"]
+    monkeypatch.setitem(engine.loaded.values, "inbox.custom_option_action", ("no such", "machine"))
+    assert inbox.find(engine, TASK).custom == ()       # no button for an action the question does not offer
+
+
+def test_a_long_custom_label_is_cut_and_sent_whole(tmp_path):
+    long = "word " * 30
+    world, agent, engine = at_worker_question(tmp_path, {"question": "Which?", "options": [{"id": "a", "label": long}]})
+    (found,) = inbox.find(engine, TASK).custom
+    assert len(found.label) == 64 and found.label.endswith("…") and long.strip() in found.text

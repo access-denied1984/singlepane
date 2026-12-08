@@ -203,6 +203,7 @@
   "inbox.own_answer": "Own answer",
   "inbox.own_placeholder": "Write what to do",
   "inbox.already_answered": "Already answered; the list was read again.",
+  "inbox.unreadable": "The agent's question could not be read: {reason}",
   "inbox.raw": "The agent's full text",
   "inbox.epic": "{title} · {done} of {all}",
   "inbox.position": "#{position}",

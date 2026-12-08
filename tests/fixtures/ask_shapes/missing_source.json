@@ -1,0 +1,26 @@
+{
+  "question": "The source folder $HOME/.cache/app/source/ is missing. The listed files are in the history of the repository. Where should the copy come from?",
+  "done": [
+    "checked that the source folder does not exist",
+    "found all the named files in the history (read only)"
+  ],
+  "not_done": [
+    "copy, test runs, language pass"
+  ],
+  "options": [
+    {
+      "id": "use-repo-history",
+      "label": "You allow copying from the history",
+      "detail": "The worker only reads it, using git show.",
+      "recommended": true
+    },
+    {
+      "id": "owner-restores",
+      "label": "You put the source folder in place and rerun the task",
+      "detail": "Path: $HOME/.cache/app/source/ on the machine that runs the tasks."
+    }
+  ],
+  "commit": "0000000000000000000000000000000000000000",
+  "remote": null,
+  "folder": "/srv/work/task-1"
+}
