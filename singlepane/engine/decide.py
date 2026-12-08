@@ -38,7 +38,7 @@ Replay rules:
 from dataclasses import dataclass, field
 
 from .decisions import Ask, End, Step, Wait
-from .per import PER, RECORDED, entry_value, new_work, recorded_value, work_digest
+from .per import PER, Per, entry_value, new_work, recorded_value, work_digest
 from .ports import Facts, blocked_reason
 from .rounds import NOTHING, begun, last_ended, stopping_of
 from .settings import END
@@ -362,6 +362,8 @@ def decide(workflow, facts, journal):
     if last in state.done and state.done[last][1]:
         return End("done")                  # the round's last step is done: `per` facts apply only to a round not finished
     following = _next(workflow, state, facts, entries)
+    if isinstance(following, Step) and workflow.spec(following.name).before_conflict:
+        return following                    # a step the registry puts before the conflict route (`setup`): the conflict is routed once it is done
     if facts.conflict and not waiting(workflow, following):
         outcome = _conflict(workflow, state)
         if outcome:
@@ -376,6 +378,8 @@ def _next(workflow, state, facts, entries):
             return Step(step)               # the base moved on: merged in again, until the work is delivered
         if found and _fresh(workflow, step, found[0], facts, entries):
             if not found[1]:
+                if spec.retries_failed and found[0].get("result") == FAILED:
+                    return Step(step)           # the step is tried again by the daemon, which counts the failures
                 return Ask(step, {})            # a failed run: the base conflict above may have started it again
             continue
         if spec.skip_if and getattr(facts, spec.skip_if):

@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from singlepane.engine import decide, inbox, run, settings
-from singlepane.engine.decide import Ask, Step, Workflow
+from singlepane.engine.decide import Workflow
+from singlepane.engine.decisions import Ask, Step
 from singlepane.engine.ports import read_facts
 
 def shared_fakes():

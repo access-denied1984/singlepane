@@ -429,3 +429,11 @@ def test_every_look_key_is_written_through_the_public_listener(server, folder):
         assert section(answer, f"look.{key}")["readonly"] is False and section(answer, f"look.{key}")["value"] == value
     status, answer = put(server, folder, reset=["look.theme", "look.appearance"], listener="public")
     assert status == 200 and section(answer, "look.theme")["layer"] == "shipped"
+
+
+def test_public_cannot_set_setup(server, folder):
+    for key in ("repositories.demo.setup", "repository_defaults.setup"):
+        assert put(server, folder, {key: "make deps"}, listener="public")[0] == 403
+    assert "make deps" not in engine_text(folder)
+    assert put(server, folder, {"repository_defaults.setup": "make deps"})[0] == 200
+    assert 'setup = "make deps"' in engine_text(folder)
