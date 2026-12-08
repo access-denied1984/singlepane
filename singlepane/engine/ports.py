@@ -200,6 +200,8 @@ class Tracker(Protocol):
     def queue(self) -> list[QueueEntry]: ...                         # the tracker's queue in its own order, tasks and epics typed
     def set_status(self, number: int, event: str) -> bool: ...       # to the status the settings map `event` to; False when already there
     def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
+    def add_blocker(self, number: int, blocker: int) -> bool: ...    # `blocker` blocks `number`; False when the edge is there already (a write is read back)
+    def blocking(self, number: int) -> list[int]: ...                # the numbers of the open tasks that `number` blocks
     def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
     def epic(self, id: str) -> Epic: ...                              # TrackerError when it cannot be read

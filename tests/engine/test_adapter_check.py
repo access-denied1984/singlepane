@@ -41,7 +41,7 @@ def test_every_read_method_of_the_example_passes(setup):
     found = outcomes(check(setup, task=1))
     assert found[("tracker", "task")] == "passed"
     assert all(found[("tracker", name)] == "passed" for name in ("queue", "blockers", "closing_reference", "epic", "epic_tasks", "epic_of",
-                                                                  "mentions", "mention"))
+                                                                  "blocking", "mentions", "mention"))
     assert "failed" not in found.values()
 
 
@@ -87,6 +87,19 @@ def test_write_in_a_sandbox_makes_a_child_sets_its_status_and_closes_it(setup):
     assert len(children) == 1 and children[0]["title"].startswith("adapter check ")
     assert children[0]["state"] == "closed"
     assert "failed" not in found.values()
+
+
+def test_adapter_check_covers_blocker_writes(setup):
+    found = outcomes(check(setup, task=1, write=True))
+    assert [found[("tracker", name)] for name in ("add_blocker", "blocking")] == ["passed"] * 2
+    child = max(setup.tasks())
+    assert setup.tasks()[child]["blockers"] == [1]
+
+
+def test_a_blocker_that_is_not_read_back_fails_the_check(setup):
+    setup.wrapper(before='''if (request.method === "tracker.add_blocker") { out({jsonrpc: "2.0", id: request.id, result: true}); return true; }''')
+    found = {one.method: one for one in check(setup, task=1, write=True)}
+    assert found["add_blocker"].outcome == "failed" and "read back" in found["add_blocker"].detail
 
 
 def test_the_status_is_read_back_as_the_mapped_status(setup):

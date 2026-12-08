@@ -246,6 +246,15 @@ def test_every_tracker_method_round_trips_through_the_file(setup):
     assert tracker.mentions("me", "2026-01-02") == [] and tracker.mention("nope") is None and tracker.mention("issue-5").number == 1
 
 
+def test_bridge_add_blocker_round_trip(setup):
+    tracker = tracker_of(setup)
+    assert tracker.blocking(2) == [1] and tracker.blocking(1) == []
+    assert tracker.add_blocker(2, 7) is True and tracker.add_blocker(2, 7) is False
+    assert setup.tasks()[2]["blockers"] == [7] and tracker.blockers(2) == [7] and tracker.blocking(7) == [2]
+    tracker.close(2, "completed")
+    assert tracker.blocking(7) == []        # a closed task is no longer blocked
+
+
 def test_set_status_sends_the_resolved_status_and_the_proxy_exposes_the_statuses(setup):
     text = setup.toml().replace('taken = "taken"', 'taken = "In progress"')
     (setup.root / "engine.toml").write_text(text)

@@ -47,6 +47,7 @@ const tracker = {
     return (await api(`{repo}/issues?state=open&labels=${label}&per_page=100`)).filter((one) => !one.pull_request).map((one) => ({kind: "task", task: task(one)}));
   },
   blockers: async () => [],
+  blocking: async () => [],
   closing_reference: async ({number}) => `Closes #${number}`,
   epic: async ({id}) => { throw new Failure(`no epic ${id}`, "not_found"); },
   epic_tasks: async () => [],
@@ -54,7 +55,7 @@ const tracker = {
   epic_of: async () => null,
   mentions: async () => [],
   mention: async () => null,
-  set_status: refuse, close: refuse, set_epic_status: refuse, close_epic: refuse, split: refuse,
+  set_status: refuse, add_blocker: refuse, close: refuse, set_epic_status: refuse, close_epic: refuse, split: refuse,
 };
 
 const host = {

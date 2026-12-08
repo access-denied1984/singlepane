@@ -103,6 +103,7 @@ def _tracker_reads(out, tracker, task, me):
     gone = None if task is not None else "no task: pass --task or queue one"
     out.step("tracker", "task", lambda: tracker.task(task), gone)
     out.step("tracker", "blockers", lambda: tracker.blockers(task), gone)
+    out.step("tracker", "blocking", lambda: tracker.blocking(task), gone)
     out.step("tracker", "closing_reference", lambda: tracker.closing_reference(task), gone)
     epic = out.step("tracker", "epic_of", lambda: tracker.epic_of(task), gone)
     epic = epic or next((one.epic.id for one in entries if one.kind == "epic"), None)
@@ -142,12 +143,19 @@ def _tracker_writes(out, loaded, repository, tracker, task, event):
     if not made:
         if made is not None:
             out.lines[-1] = Line("tracker", "split", FAILED, "split returned no child")
-        for method in ("set_status", "close"):
+        for method in ("add_blocker", "blocking", "set_status", "close"):
             out.add("tracker", method, SKIPPED, "there is no child")
         return
     child = made[0]
     named = f"the check's child is #{child}: close it by hand if it is open"
     wanted = bridge.statuses_of(loaded, repository)[event]
+
+    def add_blocker():
+        tracker.add_blocker(child, task)
+        if task not in tracker.blockers(child) or child not in tracker.blocking(task):
+            raise TrackerError(f"#{task} as a blocker of #{child} was not read back")
+        if tracker.add_blocker(child, task):
+            raise TrackerError(f"#{task} as a blocker of #{child} is added twice")
 
     def set_status():
         tracker.set_status(child, event)
@@ -161,7 +169,7 @@ def _tracker_writes(out, loaded, repository, tracker, task, event):
         if found != "closed":
             raise TrackerError(f"read back as {found!r}, not closed")
 
-    for method, call in (("set_status", set_status), ("close", close)):
+    for method, call in (("add_blocker", add_blocker), ("set_status", set_status), ("close", close)):
         before = len(out.lines)
         out.step("tracker", method, call)
         if out.lines[before].outcome == FAILED:
