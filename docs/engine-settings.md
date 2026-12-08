@@ -138,6 +138,15 @@ environment of the agent process only (`Agent.start(..., env)`); the prompt, the
 adapter that cannot add variables raises `AgentError("env not supported")` and the step fails. The public listener shows these
 keys and does not write them.
 
+A process adapter starts a run that has such values under the output capture (`python -m singlepane.engine.capture`, singlepane/engine/capture.py):
+the values reach it over an inherited pipe, never the environment or a file, and the agent gets them in its environment. The
+capture writes `out.jsonl` and `err.txt` line by line, each complete line with the values (raw and JSON-escaped) replaced by
+`[redacted]` before it is written and flushed (a partial line waits in memory), and writes `exit`; it is the leader of the run,
+under its token, so launch, ownership, Stop and recovery are those of any run. Such a run is finished when its leader is gone and
+`exit` exists, or no process of its token is left. A capture gone without `exit` while processes of the run remain: they get
+SIGTERM, SIGKILL after `daemon.stop_grace`; nothing is recorded and nothing is retried or cleaned up until none is left (the
+daemon's start does the same on its first look), then the step fails with "the output capture ended before the agent".
+
 ## Stopping a task: what the engine can see
 
 A Stop finds the processes of a run by a token, `SINGLEPANE_RUN=<run_token>`, that every launch puts in its environment and
