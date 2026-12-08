@@ -60,7 +60,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from ..core import pathinstall, versions
-from . import api, api_json, bridge, chat, events, funnel, inbox, notify, refs, run, settings, store, watch, webhooks
+from . import api, api_json, bridge, chat, events, funnel, inbox, notify, queue_tree, refs, run, settings, store, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decide import Workflow, decide
 from .decisions import Ask, End, Step, Wait
@@ -68,7 +68,7 @@ from .journal import Journal, state_root
 from .rounds import begun, last_ended
 from . import works_on
 from .works_on import SOURCES, Found
-from .ports import NotifyError, blocked_reason
+from .ports import Epic, NotifyError, QueueEntry, blocked_reason
 from .adapters import github
 
 UNIT = "singlepane-engine.service"
@@ -323,6 +323,7 @@ class Daemon:
         self.stored = store.load(state, log)    # `store.Stored`: what the last daemon read, shown until this one reads it again
         self.written = self.stored              # what facts.json holds
         self.listed_tasks = dict(self.stored.tasks)     # reference -> `store.Listed`: every task a queue list or an epic read showed
+        self.trees = dict(self.stored.queues)       # repository -> `store.QueueTree`: the queue as last read, kept across restarts
         self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry`: the snapshot lists and reports read
         self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic)
         self.epic_marks = {}            # reference of an epic -> the mark of its list entry at the last poll
@@ -545,7 +546,7 @@ class Daemon:
 
     def save_facts(self):
         """The file `<state>/daemon/facts.json`, after each poll (atomically): a restart or a CLI without a daemon lists from it."""
-        found = store.Stored(self.facts(), self.epics_stored(), self.listed())
+        found = store.Stored(self.facts(), self.epics_stored(), self.listed(), dict(self.trees))
         if found == self.written:
             return
         try:
@@ -657,6 +658,64 @@ class Daemon:
                    for number, task in sorted(tasks.items())}
         return store.EpicEntry(id, epic.title, members, tuple(works_on.dependency_order(tracker, numbers)), now,
                                before.first_read if before is not None else stamp)
+
+    # the queue tree
+
+    def read_queue(self, engine, repository):
+        """Read the queue of `repository` into its tree and keep it: one `queue()`, one `epic_members` per epic entry, one `blockers` per
+        node due, one `task` per outside blocker. A failed list or members read keeps the tree and logs; a failed `blockers` read keeps the
+        node's old blockers. The whole tree is built again when `daemon.queue_refresh` seconds have passed."""
+        tracker, now, old = engine.tracker, self.clock(), self.trees.get(repository)
+        try:
+            entries, members = self.queue_entries(engine, tracker.queue(), old)
+        except Exception as error:      # a tracker may fail in any way: the tree stays
+            self.log(f"engine: {repository}: the queue was not read: {error}")
+            return old
+        rebuild = old is None or now >= old.read_at + (self.value("daemon.queue_refresh") or 1800)
+        tree = queue_tree.build(entries, members, None if rebuild else old, now if rebuild else old.read_at)
+        for number in queue_tree.blockers_due(tree):
+            try:
+                tree = queue_tree.with_blockers(tree, number, tracker.blockers(number))
+            except Exception as error:
+                self.log(f"engine: {repository}#{number}: the blockers were not read: {error}")
+                if old is not None and number in old.nodes and old.nodes[number].blockers is not None:
+                    # the old blockers stay with the old counts, so the next poll sees the row's counts changed and reads again
+                    before = old.nodes[number]
+                    kept = replace(tree.nodes[number], blockers=before.blockers, open_blockers=before.open_blockers,
+                                   blockers_total=before.blockers_total)
+                    tree = replace(tree, nodes={**tree.nodes, number: kept})
+        for number in queue_tree.outside_due(tree):
+            try:
+                tree = queue_tree.with_outside(tree, tracker.task(number))
+            except Exception as error:
+                self.log(f"engine: {repository}#{number}: the blocker was not read: {error}")
+        self.trees[repository] = tree
+        return tree
+
+    def queue_entries(self, engine, entries, old):
+        """`(entries, {epic id: its member rows})`: a task row that holds sub-tasks is an epic; a row that does not say is asked once
+        and the answer kept on its node until the row's `updated` changes. Raises when a members read fails."""
+        tracker, found, members = engine.tracker, [], {}
+        for entry in entries:
+            if entry.kind == "task":
+                task, node = entry.task, (old.nodes.get(entry.task.number) if old is not None else None)
+                if task.subtasks is None:
+                    if node is not None and node.updated == task.updated:
+                        is_epic = node.epic
+                    else:
+                        is_epic = bool(tracker.epic_tasks(str(task.number)))
+                else:
+                    is_epic = task.subtasks > 0
+                if is_epic:
+                    entry = QueueEntry("epic", epic=Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated))
+            if entry.kind == "epic":
+                rows = tracker.epic_members(entry.epic.id)
+                members[entry.epic.id] = rows
+                for task in rows:
+                    if (reference := works_on.member_text(engine, task.number)) is not None:
+                        self.note_listed(reference, task)
+            found.append(entry)
+        return found, members
 
     def read_known(self, repository, engine, news, marked):
         for reference, known in list(self.known.items()):
