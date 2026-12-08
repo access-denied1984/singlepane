@@ -2201,6 +2201,20 @@ def run_engine_open(args):
     return 0
 
 
+def run_engine_endpoint(args):
+    """`engine endpoint --json`: where the local API is and which file holds its token (never the token itself)."""
+    from .engine import settings
+    try:
+        loaded = settings.load(None, args.config)
+        print(json.dumps({"api": f"http://127.0.0.1:{loaded.value('api.port')}",
+                          "token_file": str(Path(loaded.value("api.token_file")).expanduser()),
+                          "answer_wait": loaded.value("inbox.answer_wait")}))      # how long the API may hold an answer
+    except (settings.SettingsError, OSError) as error:
+        print(json.dumps({"error": str(error)}))
+        return 1
+    return 0
+
+
 def run_engine_install(args):
     """`engine install`: write the user systemd unit `singlepane-engine.service`; nothing is enabled or started."""
     from .engine import daemon
@@ -2309,6 +2323,8 @@ def run_engine_command(args):
             return run_engine_install(args)
         if args.action == "open":
             return run_engine_open(args)
+        if args.action == "endpoint":
+            return run_engine_endpoint(args)
         if args.action == "funnel":
             return run_engine_funnel(args)
         if args.action == "webhook":
@@ -2539,6 +2555,8 @@ def run(argv=None):
     eng_webhook.add_argument("repository")
     eng_setup = eng_actions.add_parser("setup", help="set up the engine for the agent host that runs it: telegram.via in the machine's engine.toml, only when it is not set there")
     eng_setup.add_argument("--host", required=True, choices=["hermes"])
+    eng_endpoint = eng_actions.add_parser("endpoint", help="print where the local API is and the token file's path, as JSON (never the token)")
+    eng_endpoint.add_argument("--json", action="store_true", help="accepted for symmetry: the output is always JSON")
     eng_actions.add_parser("open", help="open the page in the default browser, signed in to the local daemon")
     eng_install = eng_actions.add_parser("install", help="write the user systemd unit singlepane-engine.service (nothing is started)")
     eng_install.add_argument("--unit-dir", default=None, help="where to write it (default: ~/.config/systemd/user)")

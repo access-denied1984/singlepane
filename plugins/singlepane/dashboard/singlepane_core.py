@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 COMMAND = "singlepane"
 LAUNCHER_ONLY = ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX")
@@ -188,6 +189,25 @@ def query(harness, *args, timeout=30):
         return True, json.loads(done.stdout)
     except ValueError as error:
         return False, f"not JSON: {error}"
+
+
+def endpoint(harness):
+    """`(api, token, answer_wait)` from `<harness> engine endpoint --json` and the token file it names; RuntimeError says why not.
+    A fresh CLI process each time: the plugin holds no settings schema, so a key added by a merge does not break it."""
+    try:
+        done = subprocess.run([harness, "engine", "endpoint", "--json"], capture_output=True, text=True, env=_env(), timeout=10)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("engine endpoint timed out")
+    try:
+        data = json.loads(done.stdout)
+    except ValueError:
+        raise RuntimeError((done.stderr or done.stdout).strip()[-300:] or f"exit {done.returncode}")
+    if done.returncode or "error" in data:
+        raise RuntimeError(str(data.get("error", f"exit {done.returncode}")))
+    try:
+        return data["api"], Path(data["token_file"]).expanduser().read_text().strip(), data.get("answer_wait", 30)
+    except (KeyError, OSError) as error:
+        raise RuntimeError(f"endpoint: {error}")
 
 
 class Publish:

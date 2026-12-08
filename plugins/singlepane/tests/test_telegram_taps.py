@@ -3,6 +3,7 @@ import asyncio
 import glob
 import importlib.util
 import json
+import os
 import re
 import sys
 import threading
@@ -107,15 +108,7 @@ def test_a_malformed_sp_callback_is_answered_and_stopped_without_a_post(fake_ptb
     assert posted == [] and query.answers == ["already answered"]
 
 
-@pytest.fixture
-def engine_package(monkeypatch):
-    """The repository's `singlepane` package: pytest may have put this plugin folder (also named singlepane) in its place."""
-    monkeypatch.syspath_prepend(str(PLUGIN.parent.parent))
-    for name in [name for name in sys.modules if name == "singlepane" or name.startswith("singlepane.")]:
-        monkeypatch.delitem(sys.modules, name)
-
-
-def test_forward_posts_to_the_local_api_with_the_local_token(tmp_path, monkeypatch, engine_package):
+def test_forward_uses_endpoint(tmp_path, monkeypatch):
     seen = {}
 
     class Api(BaseHTTPRequestHandler):
@@ -134,18 +127,53 @@ def test_forward_posts_to_the_local_api_with_the_local_token(tmp_path, monkeypat
     server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
-        monkeypatch.setenv("HOME", str(tmp_path))
-        (tmp_path / ".config" / "singlepane").mkdir(parents=True)
-        (tmp_path / ".config" / "singlepane" / "engine.toml").write_text(
-            f'[api]\nport = {server.server_address[1]}\ntoken_file = "{tmp_path / "api.token"}"\n')
         (tmp_path / "api.token").write_text(SECRET + "\n")
+        script = tmp_path / "singlepane"
+        script.write_text("#!/bin/sh\n" + f"echo '{json.dumps({'api': 'http://127.0.0.1:%d' % server.server_address[1], 'token_file': str(tmp_path / 'api.token')})}'\n")
+        script.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+        monkeypatch.setenv("HOME", str(tmp_path / "nohome"))        # no settings of its own to read
         assert plugin().forward("abc", 1, 42) == "ok"
         assert plugin().forward("abc", 1, 42, 2, 3, 77, 9) == "ok"
     finally:
         server.shutdown()
     assert seen == {"path": "/api/answer-tap", "auth": f"Bearer {SECRET}",
-                    "body": {"short": "abc", "g": 3, "k": 1, "user": 42, "v": 2, "chat": 77, "message": 9}}      # the later post
+                    "body": {"short": "abc", "g": 3, "k": 1, "user": 42, "v": 2, "chat": 77, "message": 9}}
+    assert "import singlepane.engine" not in (PLUGIN / "__init__.py").read_text()
+
+
+def fake_endpoint(tmp_path, monkeypatch, extra=None):
+    (tmp_path / "api.token").write_text(SECRET + "\n")
+    payload = {"api": "http://127.0.0.1:9", "token_file": str(tmp_path / "api.token"), **(extra or {})}
+    script = tmp_path / "singlepane"
+    script.write_text("#!/bin/sh\n" + f"echo '{json.dumps(payload)}'\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
+def test_forward_waits_twice_the_answer_wait(tmp_path, monkeypatch):
+    fake_endpoint(tmp_path, monkeypatch, {"answer_wait": 100})
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(timeout)
+        raise OSError("stop")
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(OSError):
+        plugin().forward("abc", 1, 42)
+    assert seen == [200]
+
+
+def test_forward_cli_timeout_is_an_oserror(monkeypatch):
+    import subprocess
+
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 10)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(OSError):
+        plugin().forward("abc", 1, 42)
 
 
 def real_telegram():

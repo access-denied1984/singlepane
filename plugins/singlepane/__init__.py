@@ -4,12 +4,22 @@ One thing runs in the Hermes gateway: with `telegram.via = "hermes"` the daemon 
 and the gateway, which owns the bot's updates, receives the taps; `taps_factory` forwards them to the local API.
 """
 import asyncio
+import importlib.util
 import json
 import urllib.request
+from pathlib import Path
 
 PATTERN = "^sp2?:"                  # `sp:<short>:<k>` (v 1) and `sp2:<short>:<g>:<k>` (v 2)
 OFFLINE = "singlepane is offline"
 UNKNOWN = "already answered"        # what the own bot says to a button it cannot resolve
+
+
+def core():
+    """The dashboard's helper module, loaded from its file: the gateway imports this plugin as a bare module, not a package."""
+    spec = importlib.util.spec_from_file_location("singlepane_core", Path(__file__).parent / "dashboard" / "singlepane_core.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def parse(data):
@@ -24,14 +34,17 @@ def parse(data):
 
 def forward(short, k, user, v=1, g=None, chat=None, message=None):
     """POST the tap to the local API with the local token; the text the API answers with. OSError when it is not reachable."""
-    from singlepane.engine import api, settings
-    loaded = settings.load()
+    # the CLI says where the API is (a fresh process: a setting a merge added does not break this long-lived one)
+    try:
+        api, token, answer_wait = core().endpoint("singlepane")
+    except RuntimeError as error:
+        raise OSError(str(error))
     body = {"short": short, "k": k, "user": user, "v": v, **({"g": g} if g is not None else {}),
             **({"chat": chat} if chat is not None else {}), **({"message": message} if message is not None else {})}
     request = urllib.request.Request(
-        f"http://{api.HOST}:{loaded.value('api.port')}/api/answer-tap", json.dumps(body).encode(),
-        {"Authorization": f"Bearer {api.token(loaded)}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=2 * loaded.value("inbox.answer_wait")) as response:
+        f"{api}/api/answer-tap", json.dumps(body).encode(),
+        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=2 * answer_wait) as response:       # the API holds an answer up to `inbox.answer_wait` seconds
         return json.loads(response.read())["text"]
 
 
