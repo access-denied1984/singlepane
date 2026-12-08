@@ -30,6 +30,23 @@ In the API a key is written in TOML dotted-key syntax: segments joined by `.`, a
   written as references only: `{word}`, `{env:NAME}` or `{file:PATH}`.
 - Every answer, error and event passes through a redaction of the secret values the layers hold.
 
+## Schemes: `nodes`, `edges`, `interrupts`
+
+A workflow with `nodes` is a scheme. Its keys live under `workflows.<w>` (and `repositories.<r>.workflows.<w>`), one leaf each:
+`start`, `on_end`, `again_when`, `starts_when`, and the tables `nodes.<id>`, `edges.<id>`, `interrupts.<id>`. An id holds spaces and `:` but no `.`,
+so a key with one is quoted: `workflows.task.edges."reviewer: no_go".to = "@owner"`.
+
+- The layers merge leaf by leaf: a machine `engine.toml` that sets `edges."reviewer: no_go".to` changes that leaf and nothing else of the edge.
+  `disabled = true` on a node, edge or interrupt removes the entry of every lower layer.
+- A repository's own `repositories.<r>.workflows.<w>.*` leaves are laid over the global ones; each repository's merge is checked on its own, and an
+  error names the file, the path, the key and the repository.
+- A key a scheme does not have stops the load (`unknown key`), naming the layer file and the key.
+- The check is `scheme_check.check` (the same one the scheme's own tests use): an edge to a node that does not exist is an error in every layer,
+  the shipped one included. The first error stops the load; the others are in `Settings.problems`, the warnings in `Settings.warnings`.
+- A workflow has `steps` or `nodes`, not both: setting both is an error naming both keys (until the old format is gone).
+- A settings reload (a file edit or a PUT) with a scheme that does not pass keeps the old settings and logs the error.
+- `options` of an `ask` node are at most three, each of one to three words.
+
 ## `daemon.python`
 
 The interpreter the engine's systemd unit (`singlepane engine install`) runs, and the one each installed version's virtual

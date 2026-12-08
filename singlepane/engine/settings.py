@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..accounts.governor import CREDITS
 from . import machine_file
+from . import scheme as schemes
 from .agents import AGENTS
 from .skills import SKILL_SETS
 from .vocabulary import MERGE_METHODS, MERGE_VIA, fact_list, routable
@@ -57,6 +58,8 @@ class Leaf:
     empty: bool = False          # a list may be empty
     items: str = "str"           # list: the type of its items, str | int | list (a list of lists of strings)
     prefix: str = ""             # str: besides `enum`, a text that starts with this and goes on (`process:<name>`) is accepted
+    max_items: int | None = None    # list: at most this many entries
+    max_words: int | None = None    # list of str: each entry has at most this many words
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,46 @@ PROCESS = Table({
     **PROCESS_KNOBS,
 })
 
+def _words(description=""):
+    return Leaf("str", empty=True, description=description)
+
+
+def _names(description="", **more):
+    return Leaf("list", empty=True, description=description, **more)
+
+
+# `[workflows.<w>.nodes.<id>]`, `.edges.<id>` and `.interrupts.<id>` of a scheme workflow (docs/engine-settings.md, "Schemes"): each key is a
+# leaf of its own, so a layer changes one leaf of one node; `disabled = true` removes the entry of a lower layer.
+NODE = Table({
+    "kind": Leaf("str", enum=("role", "command", "action", "ask", "wait", "xor", "fork", "join", "end"), description="What the node is."),
+    **{name: _words() for name in ("role", "do", "text", "recommended", "shows", "auto_yes", "why", "why_from", "legacy", "reason",
+                                   "next", "on_limit", "until", "done_when")},
+    "args": Leaf("table", description="The arguments of the action, validated by the action."),
+    **{name: _names() for name in ("run", "env", "resets", "passes", "per", "tags")},
+    "options": _names("The owner's answers of an ask: at most three, each of one to three words.", max_items=3, max_words=3),
+    "timeout": Leaf("int", minimum=1),
+    "max_visits": Leaf("int", minimum=1),
+    "repeat": Leaf("str", enum=("safe",)),
+    "approves": Leaf("str", enum=("head", "target")),
+    "interruptible": Leaf("bool", description="A `wait` node an interrupt may leave."),
+    "join": Table({"of": _words("The id of the `fork` this join collects.")}),
+    "disabled": Leaf("bool", description="true: the node of a lower layer is removed."),
+})
+EDGE = Table({
+    **{name: _words() for name in ("from", "to", "when", "via", "limit_of")},
+    "order": Leaf("int"),
+    "return": Leaf("bool"),
+    "disabled": Leaf("bool", description="true: the edge of a lower layer is removed."),
+})
+INTERRUPT = Table({
+    "phase": Leaf("str", enum=("first", "before", "after")),
+    **{name: _words() for name in ("when", "to", "via", "after_abort")},
+    "order": Leaf("int"),
+    "return": Leaf("bool"),
+    "reset_on": Table({"node": _words(), "result": _words(), "clean": Leaf("bool")}),
+    "disabled": Leaf("bool", description="true: the interrupt of a lower layer is removed."),
+})
+
 WORKFLOW = Table({
     "prefix": Leaf("str", empty=True, description="How the references of this workflow start after `#`: empty, or lowercase words ending in `-` (C1)."),
     "id_pattern": _text(),                  # the regular expression the rest of the reference must match
@@ -133,6 +176,11 @@ WORKFLOW = Table({
     "limits": Each(Leaf("int", minimum=1)),
     "conflict_rounds": Leaf("int", minimum=1, description="How many base conflicts in a row a role resolves before the owner is asked (`base conflict: round limit`); they use up none of the role's `rounds`."),
     "on": Each(Leaf("on")),
+    "start": Leaf("str", description="A scheme workflow: the id of the node it starts at."),
+    "on_end": Leaf("str", empty=True, description="A scheme workflow: the action run once when the round ends (a key of `ACTIONS`); empty: none."),
+    "nodes": Each(NODE),
+    "edges": Each(EDGE),
+    "interrupts": Each(INTERRUPT),
 })
 
 # `[skills.superpowers.<agent>]`: where an agent keeps the skills of the set, and how the set is installed for it.
@@ -437,6 +485,10 @@ def _leaf_problem(leaf, value):
                 return "must be a list of whole numbers"
         elif not isinstance(value, list) or not (value or leaf.empty) or not all(isinstance(item, str) and item for item in value):
             return "must be a list of strings" if leaf.empty else "must be a non-empty list of strings"
+        elif leaf.max_items is not None and len(value) > leaf.max_items:
+            return f"must have at most {leaf.max_items} entries"
+        elif leaf.max_words is not None and any(len(item.split()) > leaf.max_words for item in value):
+            return f"must have entries of at most {leaf.max_words} words"
     elif leaf.kind == "table":
         if not isinstance(value, dict):
             return "must be a table"
@@ -507,7 +559,8 @@ def schema():
         if item.kind == "list":
             inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
             members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1})
-            return {"type": "array", **({} if item.empty else {"minItems": 1}), "items": members}
+            return {"type": "array", **({} if item.empty else {"minItems": 1}),
+                    **({"maxItems": item.max_items} if item.max_items is not None else {}), "items": members}
         if item.kind == "table":
             return {"type": "object"}
         if item.kind == "text_or_list":
@@ -575,6 +628,8 @@ class Settings:
         self.files = files          # {layer: the file}
         self.repo = repo
         self.segments = segments if segments is not None else {path: tuple(path.split(".")) for path in values}
+        self.problems = []          # the errors of a scheme workflow after the first (which `check` raises)
+        self.warnings = []          # the warnings of the scheme check: `scheme_check.Problem`s
 
     def value(self, path, default=None):
         return self.values[path][0] if path in self.values else default
@@ -594,6 +649,40 @@ class Settings:
         for path in reversed(paths):
             found.update(self.table(path))
         return found or default
+
+    def scheme_table(self, repository, workflow):
+        """The nested table `scheme.parse` takes for a scheme workflow: the leaves of `workflows.<workflow>` overlaid, leaf by leaf, by those of
+        `repositories.<repository>.workflows.<workflow>`; None when the workflow has no `nodes`. Leaves are gathered by their segments (an id holds
+        spaces and `:`), and only the keys of a scheme are taken (the old `steps` keys are not)."""
+        heads = [("workflows", workflow)] + ([("repositories", repository, "workflows", workflow)] if repository else [])
+        table = {}
+        for head in heads:
+            for path, parts in self.segments.items():
+                if parts[:len(head)] != head or len(parts) == len(head) or parts[len(head)] not in schemes.TOP_KEYS:
+                    continue
+                node = table
+                for part in parts[len(head):-1]:
+                    node = node.setdefault(part, {})
+                node[parts[-1]] = self.values[path][0]
+        return table if "nodes" in table else None
+
+    def scheme(self, repository, workflow):
+        """The `Scheme` of a scheme workflow as `repository` sees it, None when it has no `nodes`; a table `parse` refuses is a `SettingsError`."""
+        table = self.scheme_table(repository, workflow)
+        if table is None:
+            return None
+        try:
+            return schemes.parse(workflow, table)
+        except schemes.SchemeError as error:
+            raise self.scheme_error(error.path, error.key, error.message, repository) from error
+
+    def scheme_error(self, path, key, message, repository=None):
+        """A `SettingsError` for `key` of the scheme entry at `path` (`workflows.<w>.edges.<id>`), naming the file of the layer that holds it."""
+        heads = ([f"repositories.{repository}.{path}"] if repository else []) + [path]
+        held = next((p for p in (f"{head}.{key}" for head in heads) if p in self.values), None) \
+            or next((p for head in heads for p in self.values if p.startswith(f"{head}.")), None)
+        file = self.files[self.layer(held)] if held else self.files[MACHINE]
+        return SettingsError(f"{file}: {path} {key}: {message}" + (f" (repository {repository})" if repository else ""), path, key, repository)
 
     def table(self, path):
         """The leaves directly under `path` (a table whose keys the owner chooses, e.g. `agents.codex.models`): `{key: value}`."""
@@ -615,6 +704,9 @@ class Settings:
 
     def where(self, path):
         return self.files[self.layer(path)]
+
+    def is_scheme(self, repository, workflow):
+        return self.scheme_table(repository, workflow) is not None
 
     def fail(self, path, message, repository=None):
         raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
@@ -673,7 +765,7 @@ class Settings:
     def check_host(self, repository):
         """Every workflow a repository runs can be served by its code host: a method its flow (steps and the facts it waits on) and its `works_on` call
         is in the host's `supports()`; the error names the host, the workflow and the method."""
-        from . import refs, trackers
+        from . import refs, scheme_check, trackers
         from . import run      # run imports this module
         from .works_on import WORKS_ON
         enabled = refs.enabled(self, repository)
@@ -683,7 +775,10 @@ class Settings:
         if supported is None:
             return
         for workflow in enabled:
-            needs = [("its steps and the facts it waits on", method) for method in run.flow_of_settings(self, workflow, repository).needs_host()]
+            if self.is_scheme(repository, workflow):
+                needs = [("its nodes and the facts it reads", method) for method in scheme_check.needs_host(self.scheme(repository, workflow))]
+            else:
+                needs = [("its steps and the facts it waits on", method) for method in run.flow_of_settings(self, workflow, repository).needs_host()]
             works_on = WORKS_ON.get(self.workflow_value(repository, workflow, "works_on"))
             needs += [("its works_on", method) for method in (works_on.needs_host if works_on else ())]
             for why, method in needs:
@@ -829,6 +924,9 @@ class Settings:
         def fail(path, message):
             self.fail(path, message, repository=repository or None)
 
+        if self.is_scheme(repository, workflow):
+            self.check_scheme(workflow, repository)
+            return
         steps = self.workflow_value(repository, workflow, "steps", [])
         steps_path = self.wpath(repository, workflow, "steps")
         actions = [name for name, spec in STEPS.items() if not spec.engine_own]
@@ -858,6 +956,24 @@ class Settings:
             for target in targets:
                 if target != END and target not in steps and target not in routable():
                     fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
+
+    def check_scheme(self, workflow, repository):
+        """A workflow with `nodes`: not beside `steps`, and its scheme through `scheme_check.check`; the first error is raised (each names
+        path, key and repository), the others are kept in `problems`, the warnings in `warnings`."""
+        from . import scheme_check, trackers
+        repository = repository or None
+        if self.workflow_value(repository or "", workflow, "steps") is not None:
+            path = self.wpath(repository or "", workflow, "steps")
+            self.fail(path, "is set beside `nodes`: a workflow has `steps` or `nodes`, not both", repository)
+        found = self.scheme(repository, workflow)
+        supported = trackers.host_supports(self, repository) if repository else None
+        problems = scheme_check.check(found, SettingsLive(self, repository), supported)
+        self.warnings += [p for p in problems if p.level == "warning"]
+        errors = [self.scheme_error(p.path, p.key, p.message, repository) for p in problems if p.level == "error"]
+        if errors:
+            self.problems += errors[1:]
+            errors[0].others = errors[1:]
+            raise errors[0]
 
     def check_base_order(self):
         """Every key of a `base_order` is one of `targets.SORT_KEYS`; every `base_date_pattern` is a regular expression."""
@@ -905,6 +1021,40 @@ class Settings:
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
+
+
+def is_scheme(loaded, repository, workflow):
+    """Whether the workflow is a scheme (has `nodes`) as `repository` sees it."""
+    return loaded.is_scheme(repository, workflow)
+
+
+class SettingsLive:
+    """The live settings the interpreter and the scheme check read (`replay.Live`), from a merge and the repository it is for."""
+
+    def __init__(self, loaded, repository):
+        self.loaded, self.repository = loaded, repository
+
+    def passes(self, role):
+        return frozenset(self.loaded.value(f"roles.{role}.passes", []))
+
+    def rounds(self, role):
+        return self.loaded.value(f"roles.{role}.rounds")
+
+    def verdicts(self, role):
+        return tuple(self.loaded.value(f"roles.{role}.verdicts", []))
+
+    def writes_code(self, role):
+        return bool(self.loaded.value(f"roles.{role}.writes_code", False))
+
+    def setting(self, key):
+        from .settings_view import secret
+        value = self.loaded.repository_value(self.repository, key)
+        return None if secret(tuple(key.split(".")), value) else value
+
+    def setting_known(self, key):
+        from .settings_view import secret
+        parts = ("repository_defaults", *key.split("."))
+        return leaf_of(parts) is not None and not secret(parts, None)
 
 
 def repository_table(loaded, repository):
