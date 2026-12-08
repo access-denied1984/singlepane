@@ -447,7 +447,7 @@ def git_merge_locally(ctx, step):
         with epic_delivery(ctx) as stopped:
             if stopped is not None:
                 return stopped
-            with ctx.git.integration_lock(wait):
+            with merge_lock(ctx.engine, target), ctx.git.integration_lock(wait):
                 return merge_under_lock(ctx, step, target, head)
     except LockTimeout:
         return Pending(f"the integration lock is held (waited {wait}s)")
@@ -709,6 +709,11 @@ def host_merge(ctx, step):
 
 
 def host_merge_now(ctx, step):
+    with merge_lock(ctx.engine, ctx.facts.base):        # one merge into a target at a time: the next reads the target the last one left
+        return merge_one(ctx, step)
+
+
+def merge_one(ctx, step):
     pull = ctx.host.pr_for_branch(ctx.branch)           # read before the merge: its URL goes into the journal
     target, head = ctx.facts.base, ctx.facts.head
     fetch = ctx.source()[1]
@@ -1464,6 +1469,11 @@ def branch_lock(engine, branch):
     with path.open("w") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
+
+
+def merge_lock(engine, target):
+    """A mutex over merging into `target`: the read of its head, the up-to-date check, the merge and the check of its result are one span."""
+    return branch_lock(engine, f"merge:{target}")
 
 
 def take_branch(ctx):
