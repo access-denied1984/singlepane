@@ -18,6 +18,7 @@ from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Task
 from singlepane.engine.refs import Ref
+from tests.engine.numbered import read_queue
 from tests.engine import test_run as base
 from tests.engine.test_epic_branch import (EPIC_BRANCH, LOCAL, LOCAL_FLOW, PR_FLOW, REMOTE, Harness, Host, Outside, Tracker, _machine_with)
 from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
@@ -171,7 +172,7 @@ def master(h):
 # ---- an epic with its members not in, then whole
 
 def test_an_epic_with_an_open_member_not_in_is_found_and_its_row_names_the_member(remote):
-    found = works_on.SOURCES["epics"].find(remote.engine, "epic", "")
+    found = works_on.SOURCES["epics"].find(remote.engine, "epic", "", read_queue(remote.engine.tracker))
     assert [(ref.text(), version) for ref, version in found] == [("demo#epic-10", "")]
     assert remote.e() == ("epic branch", "ok") and remote.e() == ("merge base", "ok") and remote.e() == ("push", "ok")
     label, outcome = remote.estep()

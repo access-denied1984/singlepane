@@ -14,6 +14,7 @@ from singlepane.engine.decisions import Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.works_on import SOURCES, WORKS_ON, Source, WorksOn
 from tests.engine import test_run as base
+from tests.engine.numbered import read_queue
 from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, TASK, label
 
 PROBE = """
@@ -121,10 +122,27 @@ def test_the_tracker_queue_finds_the_tasks_in_the_order_of_the_queue(tmp_path):
         def blockers(self, number): return [4] if number == 2 else []
 
     engine.tracker = Queue(world)
-    found = SOURCES["tracker queue"].find(engine, "task", None)
+    found = SOURCES["tracker queue"].find(engine, "task", None, read_queue(engine.tracker))
     assert [ref.id for ref, version in found] == ["3", "4", "2", "5"]
     assert all(ref.workflow == "task" and ref.repository == REPOSITORY and ref.name() == ref.id for ref, version in found)
     assert SOURCES["tracker queue"].yields == "task"
+
+
+def test_found_unchanged(tmp_path):
+    """The references, groups, marks and tasks of `Found` as they were before the queue came from the tree."""
+    world, agent, engine = base.build(tmp_path, SCRIPT)
+
+    class Queue(base.Tracker):
+        def queue_candidates(self): return [self.task(5), self.task(9), self.task(3)]
+        def epic_tasks(self, number): return [4, 2] if number == 9 else []
+        def blockers(self, number): return [4] if number == 2 else []
+
+    engine.tracker = Queue(world)
+    found = SOURCES["tracker queue"].find(engine, "task", None, read_queue(engine.tracker))
+    assert [(ref.text(), version) for ref, version in found] == [("demo#3", "|open|ready"), ("demo#4", ""), ("demo#2", ""), ("demo#5", "|open|ready")]
+    assert found.groups == {"demo#9": ["demo#4", "demo#2"]} and found.marks == {"demo#9": ("9", "")}
+    assert found.tasks == {"demo#5": engine.tracker.task(5), "demo#3": engine.tracker.task(3)}
+    assert [(ref.text(), v) for ref, v in SOURCES["epics"].find(engine, "task", None, read_queue(engine.tracker))] == []   # no epic workflow: `epic_branch` is off
 
 
 def test_a_source_that_yields_what_the_workflow_does_not_work_on_is_a_settings_error(tmp_path, probe):

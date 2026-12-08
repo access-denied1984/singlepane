@@ -1,6 +1,7 @@
 """The queue tree as pure functions: no reads, no clock. The tree is `store.QueueTree`; the engine reads the tracker and hands
 the rows over. An epic is a node with `epic` set."""
 from dataclasses import replace
+from zlib import crc32
 
 from .store import Node, QueueTree
 
@@ -12,11 +13,13 @@ def _node(task, kept, blockers=None):
                 kept.blockers if keeps else blockers)
 
 
-def _number(id):
+def key(id):
+    """The number an epic of tracker id `id` has in the tree: the id itself when it is a number, else a negative number made of the id
+    (a tree is keyed by numbers; a task number is never negative)."""
     try:
         return int(id)
     except ValueError:
-        return None     # a tree is keyed by numbers: an epic named otherwise is not in it
+        return -1 - crc32(id.encode())
 
 
 def build(entries, members, kept, now):
@@ -30,9 +33,9 @@ def build(entries, members, kept, now):
             nodes[task.number] = _node(task, old.get(task.number))
             roots.append(task.number)
             continue
-        number = _number(entry.epic.id)
+        number = key(entry.epic.id)
         rows = members.get(entry.epic.id)
-        if number is None or (rows is None and not (old.get(number) and old[number].epic)):
+        if (rows is None and not (old.get(number) and old[number].epic)):
             continue
         if rows is None:    # the members were not read: the kept ones stay
             held = old[number]
@@ -119,7 +122,7 @@ def _dependency_order(tree, members):
 
 
 def ordered(tree):
-    """`(numbers, {epic number as text: its open members})` as `works_on.queued_tasks` gives them, from the kept blockers: a plain
+    """`(numbers, {epic key as text: its open members})` (`key`: the epic's number, for an id that is no number a negative one), from the kept blockers: a plain
     task keeps its slot and the slots are filled by the plain tasks in dependency order; an epic is replaced by its open members."""
     numbers, epics, plain, slots = [], {}, [], []
     for number in tree.entries:

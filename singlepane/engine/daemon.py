@@ -228,9 +228,9 @@ def starting_point(engine, workflow, create):
     return notices.append({"started_from": workflow, "source": "daemon"})["at"] if create else None
 
 
-def find(engine, create):
+def find(engine, create, queue=None):
     """The references the workflows of the repository find through their sources, `[(Ref, version)]`, with the groups (epics) they name.
-    A workflow that starts from now and has no starting point yet is skipped when `create` is off, written when on."""
+    `queue` is the poll's read of the tracker's queue (`works_on.QueueRead`, None when it failed); the sources of the queue take it. A workflow that starts from now and has no starting point yet is skipped when `create` is off, written when on."""
     loaded, found = engine.loaded, Found()
     for workflow in loaded.repository_value(engine.repository, "workflows"):
         value = lambda key: loaded.workflow_value(engine.repository, workflow, key)
@@ -239,7 +239,8 @@ def find(engine, create):
             since = starting_point(engine, workflow, create)
             if since is None:
                 continue
-        got = SOURCES[value("starts_from")].find(engine, workflow, since)
+        source = SOURCES[value("starts_from")]
+        got = source.find(engine, workflow, since, queue) if source.reads_queue else source.find(engine, workflow, since)
         found += got
         found.groups.update(getattr(got, "groups", {}))
         found.marks.update(getattr(got, "marks", {}))
@@ -323,6 +324,7 @@ class Daemon:
         self.stored = store.load(state, log)    # `store.Stored`: what the last daemon read, shown until this one reads it again
         self.written = self.stored              # what facts.json holds
         self.listed_tasks = dict(self.stored.tasks)     # reference -> `store.Listed`: every task a queue list or an epic read showed
+        self.queue_rows = {}            # repository -> the entries of its last queue read, None when that read failed
         self.trees = dict(self.stored.queues)       # repository -> `store.QueueTree`: the queue as last read, kept across restarts
         self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry`: the snapshot lists and reports read
         self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic)
@@ -565,7 +567,7 @@ class Daemon:
     def discover(self, repository, engine):
         """What the sources of the repository find: new references are known and woken, a changed version is noted. `(news, marked)`:
         reference -> whether its version changed, and the references that have a version."""
-        found = find(engine, create=True)
+        found = find(engine, create=True, queue=self.read_poll_queue(engine, repository))
         self.epics.update(found.groups)
         self.note_epics(repository, found.marks)
         for reference, task in found.tasks.items():
@@ -670,6 +672,7 @@ class Daemon:
             entries, members = self.queue_entries(engine, tracker.queue(), old)
         except Exception as error:      # a tracker may fail in any way: the tree stays
             self.log(f"engine: {repository}: the queue was not read: {error}")
+            self.queue_rows[repository] = None
             return old
         rebuild = old is None or now >= old.read_at + (self.value("daemon.queue_refresh") or 1800)
         tree = queue_tree.build(entries, members, None if rebuild else old, now if rebuild else old.read_at)
@@ -690,7 +693,18 @@ class Daemon:
             except Exception as error:
                 self.log(f"engine: {repository}#{number}: the blocker was not read: {error}")
         self.trees[repository] = tree
+        self.queue_rows[repository] = entries
         return tree
+
+    def read_poll_queue(self, engine, repository):
+        """The queue read once for this poll, for the sources: `works_on.QueueRead`, or None when the list or an epic's members could not be read
+        (the tree stays and nothing is found from unread data). Read only when a workflow starts from the tracker's queue or from its epics."""
+        loaded = engine.loaded
+        if not any(loaded.workflow_value(repository, w, "starts_from") in ("tracker queue", "epics")
+                   for w in loaded.repository_value(repository, "workflows")):
+            return None
+        tree = self.read_queue(engine, repository)
+        return None if tree is None or self.queue_rows.get(repository) is None else works_on.QueueRead(tree, self.queue_rows[repository])
 
     def queue_entries(self, engine, entries, old):
         """`(entries, {epic id: its member rows})`: a task row that holds sub-tasks is an epic; a row that does not say is asked once

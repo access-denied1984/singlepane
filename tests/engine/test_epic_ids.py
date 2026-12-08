@@ -1,17 +1,18 @@
 """Queue entries are typed and a tracker names its epics by id (ports.py C1; works_on.py, epics.py, run.py, guard.py, adapters/github.py).
 
-A fake tracker that keeps one world: the queue `[task 12, epic "12", task 5]`, an epic "12" of #11 and #13, and an epic "E-7" of #11, #12, #13.
+A fake tracker that keeps one world: the queue `[task 12, epic "20", task 5]`, an epic "20" of #11 and #13, and an epic "E-7" of #11, #12, #13.
 """
 import json
 from dataclasses import dataclass, field, replace
 
 import pytest
 
-from singlepane.engine import guard, ports, refs, run, works_on
+from singlepane.engine import guard, ports, queue_tree, refs, run, works_on
 from singlepane.engine.decisions import Step
 from singlepane.engine.ports import Epic, QueueEntry, Task, subject_id
 from singlepane.engine.refs import Ref
 from singlepane.engine.settings import SettingsError
+from tests.engine.numbered import read_queue
 from tests.engine import test_epic_branch as eb
 from tests.engine import test_github_adapter as gh
 from tests.engine.test_epic_branch import Harness, Host, LOCAL_FLOW, Outside, shipped
@@ -22,9 +23,9 @@ from tests.engine.test_refs import loaded_with
 # ---- a tracker with a mixed queue
 
 class Mixed:
-    """Queue `[task 12, epic "12", task 5]`; the epic "12" holds #11 and #13; task 12 is blocked by task 5."""
+    """Queue `[task 12, epic "20", task 5]`; the epic "20" holds #11 and #13; task 12 is blocked by task 5."""
     blocked = {12: [5]}
-    members = {"12": [11, 13]}
+    members = {"20": [11, 13]}
 
     def task(self, number):
         return Task(number, f"task {number}", "open", "queue")
@@ -33,7 +34,7 @@ class Mixed:
         return Epic(id, f"epic {id}", "open", "queue")
 
     def queue(self):
-        return [QueueEntry("task", task=self.task(12)), QueueEntry("epic", epic=self.epic("12")), QueueEntry("task", task=self.task(5))]
+        return [QueueEntry("task", task=self.task(12)), QueueEntry("epic", epic=self.epic("20")), QueueEntry("task", task=self.task(5))]
 
     def blockers(self, number):
         return self.blocked.get(number, [])
@@ -41,17 +42,20 @@ class Mixed:
     def epic_tasks(self, id):
         return self.members.get(id, [])
 
+    def epic_members(self, id):
+        return [self.task(n) for n in self.members.get(id, [])]
+
 
 def test_the_queue_fills_plain_slots_in_dependency_order_and_expands_the_epic_in_place():
-    numbers, epics = works_on.queued_tasks(Mixed())
+    numbers, epics = queue_tree.ordered(read_queue(Mixed()).tree)
     assert numbers == [5, 11, 13, 12]
-    assert epics == {"12": [11, 13]}
+    assert epics == {"20": [11, 13]}
 
 
 def test_an_epic_member_already_placed_is_not_repeated():
     class Twice(Mixed):
-        members = {"12": [11, 5]}
-    numbers, _ = works_on.queued_tasks(Twice())
+        members = {"20": [11, 5]}
+    numbers, _ = queue_tree.ordered(read_queue(Twice()).tree)
     assert numbers == [5, 11, 12]
 
 
@@ -102,6 +106,9 @@ class IdTracker:
 
     def epic_tasks(self, id):
         return [n for n, e in self.w.epic_of.items() if e == id]
+
+    def epic_members(self, id):
+        return [self.task(n) for n in self.epic_tasks(id)]
 
     def epic_of(self, number):
         return self.w.epic_of.get(number)
@@ -174,10 +181,12 @@ def test_the_members_of_an_epic_with_an_id_are_delivered_into_a_branch_named_by_
 
 def test_a_member_of_a_queued_epic_is_found_by_the_epics_id(tmp_path, monkeypatch, world):  # noqa: F811
     h = harness(tmp_path, monkeypatch, world, ID_BRANCH_SETTINGS, eb.PR_FLOW)
-    found = works_on.SOURCES["epics"].find(h.engine, "epic", "")
+    found = works_on.SOURCES["epics"].find(h.engine, "epic", "", read_queue(h.engine.tracker))
     assert [ref.text() for ref, _ in found] == ["demo#epic-E-7"]
-    numbers, epics = works_on.queued_tasks(h.engine.tracker)
-    assert numbers == [11, 12, 13] and epics == {"E-7": [11, 12, 13]}
+    queue = read_queue(h.engine.tracker)
+    queued = works_on.tracker_queue(h.engine, "task", None, queue)
+    assert [ref.id for ref, _ in queued] == ["11", "12", "13"] and list(queued.groups.values()) == [["demo#11", "demo#12", "demo#13"]]
+    assert queue_tree.ordered(queue.tree)[0] == [11, 12, 13]
 
 
 def epic_flow(*steps):

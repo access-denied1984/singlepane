@@ -2,6 +2,7 @@
 `epic_tasks` (an id is the number as text), `epic_of`, `task`, `set_status` and `close` of the fake, which stay as they were."""
 from functools import wraps
 
+from singlepane.engine import queue_tree, works_on
 from singlepane.engine.ports import Epic, QueueEntry
 
 
@@ -41,3 +42,18 @@ class Numbered:
 
     def close_epic(self, id, reason):
         return self.close(int(id), reason)
+
+    def epic_members(self, id):
+        return [self.task(n) for n in self.epic_tasks(id)]
+
+
+def read_queue(tracker, now=0.0):
+    """What the daemon hands a source after one poll's read of `tracker`: its entries and the tree built from them (every node whose count is unknown is read)."""
+    entries = tracker.queue()
+    members = {e.epic.id: tracker.epic_members(e.epic.id) for e in entries if e.kind == "epic"}
+    tree = queue_tree.build(entries, members, None, now)
+    for number in queue_tree.blockers_due(tree):
+        tree = queue_tree.with_blockers(tree, number, tracker.blockers(number))
+    for number in queue_tree.outside_due(tree):
+        tree = queue_tree.with_outside(tree, tracker.task(number))
+    return works_on.QueueRead(tree, entries)
