@@ -95,6 +95,16 @@ session_ttl = 3600                                  # seconds: a public-listener
 [report]
 reading_interval = 300                              # seconds: a provider's windows are written at most this often
 readings_keep = 120                                 # days of readings kept
+review_steps = ["reviewer", "pr reviewer"]          # the role steps whose first result in a round is the "first review"
+fix_labels = ["bug"]                                # tracker labels that mark a task as a fix
+calibration_days = 14                               # days of readings (ending at the report's end) a tokens-per-1% rate is measured from
+
+# What the report counts as a cause of a stop: a step's result, an aborted step, or a wait whose reason starts with a text.
+[report.causes]
+checks_failed = {step = "checks", result = "failed"}
+base_conflict = {aborted = "merge base"}
+review_no_go = {step = "reviewer", result = "no_go"}
+no_model = {waiting_prefix = "no model is open"}
 
 # The Telegram Mini App's identity check on the public listener. `token_file` (the bot's token) and `owners` (Telegram user ids) are machine layer only.
 [telegram]

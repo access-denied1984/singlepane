@@ -80,6 +80,7 @@ CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
 BASE_FROM = ("remote", "local")
 LISTENERS = ("local", "public")
+CAUSE_RULES = ({"step", "result"}, {"aborted"}, {"waiting_prefix"})      # the shapes of a `report.causes` rule
 
 BASE_ORDER = Leaf("list", items="list", description="Alternatives, each a list of sort keys (`name date`, `name version`, `commit date`): the first alternative that applies to every branch the glob `base` matches sorts them, the highest wins.")
 
@@ -163,6 +164,10 @@ SPEC = Table({
     "report": Table({
         "reading_interval": Leaf("int", minimum=1),                          # seconds: a subscription's windows are written to providers.jsonl at most this often per provider
         "readings_keep": Leaf("int", minimum=1),                             # days of providers.jsonl kept
+        "review_steps": Leaf("list", description="The role steps whose first result in a round counts as the first review (accepted when it is one of the role's `passes`)."),
+        "fix_labels": Leaf("list", empty=True, description="The tracker labels that mark a task as a fix; the report counts the ones opened in its period."),
+        "calibration_days": Leaf("int", minimum=1, description="Days of provider readings (ending at the report's end) a tokens-per-1% rate is measured from."),
+        "causes": Each(Leaf("table", description="`{step, result}`, `{aborted}` or `{waiting_prefix}`: the journal entries the report counts under this name.")),
     }),
     "telegram": Table({
         "via": Leaf("str", enum=("none", "bot", "hermes"), prefix="process:",
@@ -773,6 +778,12 @@ class Settings:
                 if provider not in providers:
                     self.fail(path, f"{model!r}: unknown provider {provider!r} (known: {', '.join(providers)})")
         roles = self.names("roles")
+        for step in self.value("report.review_steps", []):
+            if step not in roles:
+                self.fail("report.review_steps", f"names {step!r}, which is not a role")
+        for name, rule in self.table("report.causes").items():
+            if not any(rule.keys() == keys and all(isinstance(rule[key], str) and rule[key] for key in keys) for keys in CAUSE_RULES):
+                self.fail(f"report.causes.{name}", "must be {step, result}, {aborted} or {waiting_prefix}, each a non-empty string")
         for role in roles:
             path = f"roles.{role}.passes"
             for result in self.value(path, []):
