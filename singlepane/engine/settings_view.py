@@ -18,6 +18,10 @@ class UnknownRepository(LookupError):
     pass
 
 
+class UnknownSection(LookupError):
+    pass
+
+
 def _segments(key):
     if isinstance(key, str):
         try:
@@ -205,10 +209,10 @@ def _iso(moment):
 
 
 class Reads:
-    """The provider readers of one view, each reading made once whatever number of roles name the provider."""
+    """The given provider readers of one view, each reading made once whatever number of roles name the provider."""
 
-    def __init__(self, readers=None):
-        self.readers, self.cache = providers.READERS if readers is None else readers, {}
+    def __init__(self, readers):
+        self.readers, self.cache = readers, {}
 
     def __getitem__(self, client):
         def read(*args):
@@ -274,7 +278,7 @@ def _sections(loaded, leaves, schema, listener):
     return found
 
 
-def _providers(loaded, merges, now_, reads):
+def _providers(loaded, merges, now_, reads, stored):
     used = {}
     for merge in merges:
         for role in merge.names("roles"):
@@ -287,7 +291,7 @@ def _providers(loaded, merges, now_, reads):
         layers = {layer for path, held in loaded.history.items() if loaded.segments[path][:2] == ("providers", name)
                   for layer, _ in held}
         layers = [layer for layer in LAYERS if layer in layers]
-        verdict = providers.provider_status(loaded, name, now_, reads)
+        verdict = providers.provider_status(loaded, name, now_, reads, stored)
         found.append({"name": name, "kind": loaded.value(f"providers.{name}.kind"),
                       "models": loaded.value(f"providers.{name}.models", []), "layers": layers,
                       "state": "open" if verdict.open else "closed", "reason": verdict.reason, "reopens": _iso(verdict.reopens),
@@ -295,14 +299,14 @@ def _providers(loaded, merges, now_, reads):
     return found
 
 
-def _roles(loaded, now_, reads):
+def _roles(loaded, now_, reads, stored):
     found = []
     for name in loaded.names("roles"):
         entry = {"name": name, "models": [], "picks": None, "waits_until": None, "error": None}
         try:
             entry["models"] = [{"model": v.model, "open": v.open, "reason": v.reason}
-                               for v in providers.status(name, loaded, now_, reads)]
-            result = providers.choose(name, loaded, now_, reads)
+                               for v in providers.status(name, loaded, now_, reads, stored=stored)]
+            result = providers.choose(name, loaded, now_, reads, stored=stored)
             if isinstance(result, providers.Pick):
                 entry["picks"] = result.model
             else:
@@ -314,26 +318,54 @@ def _roles(loaded, now_, reads):
     return found
 
 
-def view(machine_path, repository, listener, now_=None, readers=None):
-    """The `GET /api/settings` answer for `repository` (None: the merge without one) as seen from `listener`; every string in it
-    that quotes a secret is already `***`. `UnknownRepository` when the machine's settings list no such repository."""
+def _merges(base, names, machine_path, text):
+    """`{repository: its merge}`; a repository without a file of its own in the settings repository has the layers of `base`,
+    which is not merged again for it."""
+    own = None if base.repo is None else base.repo / settings.REPOSITORY_FOLDER
+    return {name: settings.load(name, machine_path, text) if own is not None and (own / f"{name}.toml").is_file() else base
+            for name in names}
+
+
+def index(machine_path):
+    """The `GET /api/settings` answer: the sections there are to read, by title only, and the version of engine.toml."""
+    version = machine_file.read(settings.engine_file(machine_path))[1]
+    return {"version": version,
+            "sections": [{"path": name, "title": name.replace("_", " ").capitalize()} for name in settings.SPEC.keys]}
+
+
+def view(machine_path, repository, listener, now_=None, readers=None, section=None, state=None):
+    """The settings of `repository` (None: the merge without one) as seen from `listener`: all of them, or with `section` (the
+    first segment of the keys) that section's leaves and tables, with `providers` for the providers and roles sections and
+    `roles` for the roles one. Providers and roles are judged by the readings stored in `state`, no probe runs (`readers`
+    replaces them). Every string that quotes a secret is already `***`. `UnknownRepository` when the machine's settings list no
+    such repository, `UnknownSection` when there is no such section."""
+    if section is not None and section not in settings.SPEC.keys:
+        raise UnknownSection(f"unknown section {section!r}")
     now_ = now_ or providers.now()
     text, version = machine_file.read(settings.engine_file(machine_path))
     base = settings.load(None, machine_path, text)
     names = base.names("repositories")
     if repository is not None and repository not in names:
         raise UnknownRepository(f"unknown repository {repository!r}")
-    merges = {name: settings.load(name, machine_path, text) for name in names}
+    merges = _merges(base, names, machine_path, text)
     loaded = merges[repository] if repository is not None else base
     leaves, tables = [], []
     _walk(loaded, settings.SPEC, (), leaves, tables)
-    schema, reads = settings.schema(), Reads(readers)
+    if section is not None:
+        leaves = [segments for segments in leaves if segments[0] == section]
+        tables = [table for table in tables if table[0][0] == section]
+    schema = settings.schema()
     body = {"version": version, "repository": repository, "listener": listener,
             "editable": listener in loaded.value("web.settings_edit"),
             "sections": _sections(loaded, leaves, schema, listener),
             "tables": [{"path": settings.toml_key(prefix), "entry": _node(schema, prefix)["additionalProperties"],
-                        "names": names_} for prefix, _, names_ in tables],
-            "providers": _providers(loaded, [base, *merges.values()], now_, reads),
-            "roles": _roles(loaded, now_, reads)}
+                        "names": names_} for prefix, _, names_ in tables]}
+    if section is not None:
+        body["section"] = section
+    reads = None if readers is None else Reads(readers)
+    stored = providers.stored_readings(state, now_) if readers is None else None
+    if section in (None, "providers", "roles"):
+        body["providers"] = _providers(loaded, [base, *merges.values()], now_, reads, stored)
+    if section in (None, "roles"):
+        body["roles"] = _roles(loaded, now_, reads, stored)
     return redact(body, secrets([base, *merges.values()]))
-

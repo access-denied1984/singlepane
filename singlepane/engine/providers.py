@@ -101,21 +101,53 @@ def cached_reading(state, provider, client, now_, reuse):
         return None
     try:
         age = now_ - datetime.fromisoformat(line["at"])
-        five = usage.Window(int(line["five_hour"]), _moment(line.get("five_hour_resets")))
-        week = usage.Window(int(line["week"]), _moment(line.get("week_resets")))
-        if client == "codex":
-            if "credits" not in line:
-                return None
-            found = usage.Windows(five, week, credits=usage.Credits(**line["credits"]))
-        else:
-            found = usage.Windows(five, week)
-        if not timedelta(0) <= age < timedelta(seconds=reuse):
+        found = _windows(line, client)
+        if found is None or not timedelta(0) <= age < timedelta(seconds=reuse):
             return None
         if any(w.resets_at is not None and w.resets_at <= now_ for w in found):
             return None
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
     return found
+
+
+def _windows(line, client):
+    """The `Windows` a line of `providers.jsonl` holds; None for a codex line without its credits."""
+    five = usage.Window(int(line["five_hour"]), _moment(line.get("five_hour_resets")))
+    week = usage.Window(int(line["week"]), _moment(line.get("week_resets")))
+    if client != "codex":
+        return usage.Windows(five, week)
+    if "credits" not in line:
+        return None
+    return usage.Windows(five, week, credits=usage.Credits(**line["credits"]))
+
+
+def stored_readings(state, now_):
+    """`stored(provider, client)`: the latest recorded reading of a subscription, however old, or None; no reader runs. A window
+    that has reset since counts as empty, and with it the codex credits state of before (a reached spend control stays)."""
+    lines = latest_readings(state)
+
+    def stored(provider, client):
+        try:
+            found = _windows(lines[provider], client)
+            if found is None:
+                return None
+            windows = [usage.Window(0, None) if w.resets_at is not None and w.resets_at <= now_ else w for w in found]
+            credits = found.credits
+            if windows != list(found) and credits is not None and not credits.spend_control_reached:
+                credits = None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        return usage.Windows(*windows, credits=credits)
+    return stored
+
+
+class NotRead(Exception):
+    """No stored reading answers for a provider, and none may be taken."""
+
+
+def _not_read(provider, client, *args):
+    raise NotRead
 
 
 @dataclass(frozen=True)
@@ -234,30 +266,35 @@ def _verdict(model, loaded, provider, kind, now_, read, record=None, reuse=None)
             is_open, reason, reopens = _local(loaded, provider, read)
         else:
             is_open, reason, reopens = _api_key(loaded, provider)
+    except NotRead:
+        is_open, reason, reopens = False, "not read yet", None
     except (usage.UsageError, OSError, ValueError) as error:
         is_open, reason, reopens = False, f"unreadable: {error}", None
     return Verdict(model, is_open, reason, reopens)
 
 
-def provider_status(loaded, name, now_, readers=None):
+def provider_status(loaded, name, now_, readers=None, stored=None):
     """The `Verdict` of provider `name` alone (its `model` is the name): a missing field closes it as `incomplete: ...`, a reader
-    that fails as `unreadable: ...`."""
+    that fails as `unreadable: ...`. With `stored` (`stored_readings`) no reader runs: what it does not hold is `not read yet`."""
     kind = loaded.value(f"providers.{name}.kind")
     if kind is None:
         return Verdict(name, False, f"incomplete: providers.{name}.kind is not set")
     try:
-        return _verdict(name, loaded, name, kind, now_, _reader(readers))
+        read = _not_read if stored else _reader(readers)
+        return _verdict(name, loaded, name, kind, now_, read, reuse=stored)
     except SettingsError as error:
         return Verdict(name, False, f"incomplete: {error}")
 
 
-def status(role, loaded, now_, readers=None, state=None):
+def status(role, loaded, now_, readers=None, state=None, stored=None):
     """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once; with a `state`, each
     subscription's reading is recorded there (`record_reading`), and a recorded one younger than `report.reading_reuse` seconds
-    is taken instead of running its reader (`cached_reading`)."""
+    is taken instead of running its reader (`cached_reading`). With `stored` (`stored_readings`) no reader runs."""
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
     read, record, reuse = _reader(readers), _recorder(loaded, now_, state), _reuse(loaded, now_, state)
+    if stored:
+        read, record, reuse = _not_read, None, stored
     banned = loaded.value("models.banned")
     found = []
     for model in loaded.value(f"roles.{role}.models", []):
@@ -272,9 +309,9 @@ def status(role, loaded, now_, readers=None, state=None):
     return found
 
 
-def choose(role, loaded, now_, readers=None, state=None):
+def choose(role, loaded, now_, readers=None, state=None, stored=None):
     """`Pick(model)` of the first open model of `role`, else `Wait` until the earliest reopening."""
-    verdicts = status(role, loaded, now_, readers, state)
+    verdicts = status(role, loaded, now_, readers, state, stored)
     for verdict in verdicts:
         if verdict.open:
             return Pick(verdict.model)

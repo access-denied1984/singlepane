@@ -551,3 +551,16 @@ def test_loading_state_shown_while_reading(frame):
     assert "Loading" in frame["loading"]["page"] and "the task row" not in frame["loading"]["page"] and frame["loading"]["busy"]
     assert "Notifications" in frame["loaded"]["page"] and not frame["loaded"]["busy"]
     assert "Notifications" in frame["reread"]["page"] and "Loading" not in frame["reread"]["page"] and frame["reread"]["busy"]
+
+
+def test_page_reads_section_on_open(settings_screen):
+    assert settings_screen["reads_root"] == ["/api/settings?section=look"]
+    assert settings_screen["reads_list"] == ["/api/settings"] and settings_screen["listed"]
+    assert settings_screen["opened"] == ["settings-section", "daemon"]
+    assert settings_screen["reads_section"] == ["/api/settings?section=daemon"]
+    assert settings_screen["section_paths"] == ["daemon.poll_interval", "daemon.quiet_poll_interval"]
+    assert "settings-queue" in settings_screen["early"] and "settings-all" in settings_screen["early"]
+
+
+def test_a_late_section_read_does_not_replace_the_page_shown(settings_screen):
+    assert settings_screen["late_undo"] == {"queue.parallel": 2}
