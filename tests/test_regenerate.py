@@ -31,6 +31,8 @@ class Resolve(unittest.TestCase):
     def setUp(self):
         self.tree = Path(tempfile.mkdtemp())
         sh(self.tree, "init", "-q", "-b", "base")
+        sh(self.tree, "config", "user.name", "t")            # `resolve` commits with the tree's own identity:
+        sh(self.tree, "config", "user.email", "t@e")         # the machine may have no global one
         (self.tree / "pnpm-lock.yaml").write_text("base\n")
         (self.tree / "src.py").write_text("base\n")
         sh(self.tree, "add", ".")
