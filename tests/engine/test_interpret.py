@@ -1,9 +1,10 @@
 """The interpreter of a scheme (singlepane/engine/interpret.py): the chain from the frontier, `per`, questions, rounds."""
 import copy
+from dataclasses import replace
 
 from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
 from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.interpret import Live, active_tokens, current_round, decide
+from singlepane.engine.interpret import Env, Live, active_tokens, current_round, decide, replay
 from singlepane.engine.per import work_digest
 from singlepane.engine.ports import Facts, Task
 from singlepane.engine.scheme import parse
@@ -206,3 +207,29 @@ def test_a_round_whose_edge_leads_to_an_end_ends_though_per_went_stale():
         "edges": {"skip": {"from": "review", "to": "stopped", "when": "result == 'skip'", "order": 1}}})
     journal = [e("review", "skip", "h1")]
     assert go(journal, facts(head="h2"), s) == [End("review: skip")]
+
+
+def test_a_pending_return_edge_wins_over_a_stale_visit_before_it():
+    s = scheme()
+    s.nodes["push"] = replace(s.nodes["push"], per=("head",))
+    journal = EARLY + [e("review", "no_go", "h1")]
+    assert go(journal, facts(head="h2"), s) == [Step("work")]
+
+
+def test_stale_reads_whether_the_latest_entry_of_a_node_recorded_a_per_value_that_changed():
+    s = scheme()
+    s.nodes["push"] = replace(s.nodes["push"], per=("head",))
+    r = replay(s, EARLY, LIVE)
+    assert Env(facts(head="h1"), r).call("stale", ("push",)) is False
+    assert Env(facts(head="h2"), r).call("stale", ("push",)) is True
+    assert Env(facts(head="h2"), r).call("stale", ("work",)) is False       # no `per`
+    assert Env(facts(head="h2"), replay(s, [], LIVE)).call("stale", ("push",)) is False      # never visited
+
+
+def test_stale_sees_a_visit_the_path_has_since_cut_back():
+    s = scheme()
+    s.nodes["push"] = replace(s.nodes["push"], per=("head",))
+    journal = EARLY + [e("take", "ok")]        # `take` again cuts the path back to it; `push` is still its latest entry
+    r = replay(s, journal, LIVE)
+    assert r.latest("push") is None
+    assert Env(facts(head="h2"), r).call("stale", ("push",)) is True

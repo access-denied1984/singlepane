@@ -35,6 +35,7 @@ class Fact:
     secret: bool = False
     read: Callable | None = None    # live: (facts) -> value; journal: (replay, *args) -> value
     per: PerKind | None = None
+    with_facts: bool = False        # journal: the read also gets the live facts, `read(replay, *args, facts=facts)`
 
 
 FACTS: dict[str, Fact] = {}
