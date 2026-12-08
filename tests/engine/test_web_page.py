@@ -99,9 +99,9 @@ def test_offline_text_in_api_js():
 
 def test_package_data_includes_web():
     data = tomllib.loads(Path(api.__file__).resolve().parents[2].joinpath("pyproject.toml").read_text())
-    assert data["project"]["dependencies"] == ["gherkin-official"]  # the page itself adds none; C3 reads Gherkin
+    assert {"web/*", "web/*/*", "web/vendor/*/*"} <= set(data["tool"]["setuptools"]["package-data"]["singlepane"])
     assert "web/*" in data["tool"]["setuptools"]["package-data"]["singlepane"]
-    assert data["project"]["dependencies"] == []
+    assert data["project"]["dependencies"] == ["gherkin-official"]  # the page adds none; the QA scenario reader parses Gherkin
 
 
 def test_local_listener_serves_the_page_files(server):  # noqa: F811
