@@ -1,0 +1,199 @@
+"""The interpreter of a scheme (singlepane/engine/interpret.py): the chain from the frontier, `per`, questions, rounds."""
+import copy
+
+from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
+from singlepane.engine.decisions import Ask, End, Step, Wait
+from singlepane.engine.interpret import Live, active_tokens, current_round, decide
+from singlepane.engine.per import work_digest
+from singlepane.engine.ports import Facts, Task
+from singlepane.engine.scheme import parse
+
+
+class FakeLive:
+    def passes(self, role):
+        return frozenset({"worker": ["ok"]}.get(role, ()))
+
+    def rounds(self, role):
+        return None
+
+    def setting(self, key):
+        return None
+
+    def setting_known(self, key):
+        return False
+
+
+LIVE = FakeLive()
+
+
+def facts(**kw):
+    base = dict(task=Task(1, "a task", "open", None), head="h1", base="master", pr=None, checks="none", closed=False)
+    return Facts(**{**base, **kw})
+
+
+def scheme(gate=False, **over):
+    t = {
+        "start": "take",
+        "nodes": {
+            "take": {"kind": "action", "do": "take", "passes": ["ok"], "next": "work"},
+            "work": {"kind": "role", "role": "worker", "next": "push"},
+            "push": {"kind": "action", "do": "push", "passes": ["ok"], "next": "review"},
+            "review": {"kind": "role", "role": "reviewer", "passes": ["go"], "per": ["head"], "next": "checks"},
+            "checks": {"kind": "wait", "until": "checks == 'passed'", "next": "owner" if gate else "merge"},
+            "owner": {"kind": "ask", "options": ["yes", "no"], "passes": ["yes"], "per": ["head"], "next": "merge"},
+            "merge": {"kind": "action", "do": "merge", "passes": ["ok"], "next": "done"},
+            "done": {"kind": "end", "reason": "done"},
+        },
+        "edges": {
+            "no_go": {"from": "review", "to": "work", "when": "result == 'no_go'", "order": 1, "return": True},
+        },
+    }
+    t.update(over)
+    return parse("task", t)
+
+
+def e(step, result, head=None, **more):
+    return {"step": step, "result": result, "head": head, **more}
+
+
+def go(entries, f=None, s=None):
+    return decide(s or scheme(), f or facts(), entries, LIVE)
+
+
+EARLY = [e("take", "ok"), e("work", "ok", "h1"), e("push", "ok", "h1")]
+REVIEWED = EARLY + [e("review", "go", "h1")]
+
+
+def test_first_node_is_the_start():
+    assert go([]) == [Step("take")]
+
+
+def test_a_passing_result_goes_to_next():
+    assert go([e("take", "ok")]) == [Step("work")]
+    assert go(EARLY) == [Step("review")]
+
+
+def test_a_result_no_edge_routes_asks_the_owner():
+    assert go(EARLY + [e("review", "weird", "h1")]) == [Ask("review", {})]
+
+
+def test_a_failed_result_is_a_gate_not_a_question():
+    journal = EARLY + [e("review", "failed", "h1")]
+    assert go(journal) == [Ask("review", {})]
+    assert go(journal, facts(head="h2")) == [Step("review")]       # a gate is stale with the head; a question is not
+
+
+def test_per_head_sends_the_token_back_to_the_first_stale_visit():
+    assert go(REVIEWED, facts(head="h1", checks="passed")) == [Step("merge")]
+    assert go(REVIEWED, facts(head="h2", checks="passed")) == [Step("review")]
+
+
+def test_a_visit_that_took_a_return_edge_is_not_stale():
+    journal = EARLY + [e("review", "no_go", "h1")]
+    assert go(journal, facts(head="h2")) == [Step("work")]
+    assert go(journal) == [Step("work")]
+
+
+def test_the_round_end_ignores_per():
+    journal = REVIEWED + [e("merge", "ok", "h1")]
+    assert go(journal, facts(head="h2", checks="passed")) == [End("done")]
+
+
+def test_a_wait_holds_while_its_until_is_false_and_passes_when_true():
+    assert go(REVIEWED, facts(checks="pending")) == [Wait("checks")]
+    assert go(REVIEWED, facts(checks="passed")) == [Step("merge")]
+
+
+def test_xor_takes_the_first_true_edge_then_the_default():
+    s = parse("task", {"start": "take", "nodes": {
+        "take": {"kind": "action", "do": "t", "passes": ["ok"], "next": "pick"},
+        "pick": {"kind": "xor"},
+        "merge": {"kind": "action", "do": "merge"},
+        "push": {"kind": "action", "do": "push"}},
+        "edges": {"a": {"from": "pick", "to": "merge", "when": "base == 'main'", "order": 1},
+                  "b": {"from": "pick", "to": "push"}}})
+    journal = [e("take", "ok")]
+    assert go(journal, facts(base="main"), s) == [Step("merge")]
+    assert go(journal, facts(base="master"), s) == [Step("push")]
+
+
+def test_a_gate_ask_is_the_decision_when_no_answer_is_there():
+    assert go(REVIEWED, facts(checks="passed"), scheme(gate=True)) == [Wait("owner")]
+
+
+def test_a_recorded_yes_for_the_head_goes_on_and_for_another_head_does_not():
+    s = scheme(gate=True)
+    journal = REVIEWED + [e("owner", "yes", "h1")]
+    assert go(journal, facts(checks="passed"), s) == [Step("merge")]
+    assert go(journal, facts(head="h2", checks="passed"), s) == [Step("review")]
+    assert go(EARLY + [e("review", "go", "h2"), e("owner", "yes", "h1")], facts(head="h2", checks="passed"), s) == [Wait("owner")]
+
+
+def test_a_question_stays_when_the_head_moves():
+    journal = EARLY + [e("review", "weird", "h1")]
+    assert go(journal, facts(head="h2")) == [Ask("review", {})]
+
+
+def test_an_ask_without_passes_is_a_question_with_its_options():
+    s = parse("task", {"start": "take", "nodes": {
+        "take": {"kind": "action", "do": "t", "passes": ["ok"], "per": ["head"]},
+        "limit": {"kind": "ask", "options": ["go on", "stop"]}},
+        "edges": {"q": {"from": "take", "to": "limit"}}})
+    assert go([e("take", "ok", "h1")], facts(head="h2"), s) == [Ask("limit", {"go on": "", "stop": ""})]
+
+
+def test_a_held_question_comes_first_and_a_later_step_takes_it_back():
+    journal = REVIEWED + [{"asked": "forbidden word", "options": {"stop": "end"}, "source": "guard"}]
+    assert go(journal) == [Ask("forbidden word", {"stop": "end"})]
+    assert go(journal + [e("review", "go", "h1")], facts(checks="passed")) == [Step("merge")]
+    assert go(REVIEWED + [{"asked": "x", "source": "role"}], facts(checks="passed")) == [Step("merge")]
+
+
+def test_a_stop_ends():
+    journal = REVIEWED + [{"action": "stop"}]
+    assert go(journal) == [End("stopped by the owner")]
+
+
+def test_an_end_reason_defaults_to_step_and_result():
+    s = scheme(nodes={**{k: {"kind": "action", "do": "x", "passes": ["ok"]} for k in ("take",)},
+                      "work": {"kind": "role", "role": "worker"}, "done": {"kind": "end"}},
+               edges={"a": {"from": "take", "to": "work"}, "b": {"from": "work", "to": "done"}})
+    assert go([e("take", "ok"), e("work", "ok", "h1")], None, s) == [End("work: ok")]
+
+
+def test_current_round_again_and_starts_when():
+    s = scheme(again_when="head", starts_when="unreviewed")
+    first = [e("take", "ok"), e("review", "go", "h1"), {"ended": "done", "again": "h1"}]
+    assert current_round(s, facts(head="h1"), first) == ([], End("done"))
+    assert current_round(s, facts(head="h2"), first) == ([], None)
+    second = first + [e("take", "ok", "h2")]
+    assert current_round(s, facts(head="h2"), second) == ([e("take", "ok", "h2")], None)
+    assert current_round(s, facts(head="h2", reviewed=True), first)[1] == End("done")
+    assert current_round(s, facts(reviewed=True), [])[1] == End("nothing to do")
+    assert current_round(s, facts(reviewed=True), [e("take", "ok")])[1] is None
+    assert current_round(s, facts(), [])[1] is None
+    assert decide(s, facts(head="h2"), first, LIVE) == [Step("take")]
+    assert decide(s, facts(head="h1"), first, LIVE) == [End("done")]
+
+
+def test_active_tokens_is_one_empty_token():
+    assert active_tokens(scheme(), facts(), []) == [""]
+    assert Live is not None
+
+
+def test_decide_is_pure():
+    journal = REVIEWED + [{"torn": 1}, "junk"]
+    before = copy.deepcopy(journal)
+    f = facts(checks="passed")
+    assert go(journal, f) == go(journal, f) == [Step("merge")]
+    assert journal == before
+
+
+def test_threads_per_compares_the_digest_of_new_work_with_the_recorded_empty():
+    s = parse("task", {"start": "take", "nodes": {"take": {"kind": "action", "do": "t", "passes": ["ok"], "per": ["threads"], "next": "work"},
+                                                  "work": {"kind": "role", "role": "worker"}}})
+    journal = [e("take", "ok", per={"threads": ""})]
+    work = (("t1", "c1", "u1"),)
+    assert work_digest(work) != ""
+    assert go(journal, facts(needs_work=work), s) == [Step("take")]
+    assert go(journal, facts(), s) == [Step("work")]
