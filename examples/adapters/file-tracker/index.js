@@ -201,6 +201,7 @@ const methods = {
     closing_reference: ({number}) => `Closes #${number}`,
     epic: ({id}) => view(epic(load(), id), EPIC),
     epic_tasks: ({id}) => load().tasks.filter((one) => one.epic === id).map((one) => one.number),
+    epic_members: ({id}) => load().tasks.filter((one) => one.epic === id).map((one) => view(one, TASK)),
     epic_of: ({number}) => task(load(), number).epic || null,
     set_epic_status: ({id, status}) => {
       const data = load();

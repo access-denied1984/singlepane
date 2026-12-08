@@ -94,6 +94,19 @@
     }
    }
   },
+  "epic_members": {
+   "params": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Task"
+    }
+   }
+  },
   "epic_of": {
    "params": {
     "number": {
