@@ -40,3 +40,4 @@ added here first.
 | **gateway** | a node that only routes: `xor`, `fork`, `join` | a `fork` that sends one task to two reviewers |
 | **fact** | a typed value a condition may read: live (read through a port) or journal (derived from the journal alone) | `base_ahead`, `visits('worker')` |
 | **registry** | the code list of facts and actions a scheme may name; a new need adds an entry, never syntax | `FACTS` in `fact_registry.py` |
+| **visit** | one result entry of a node; a node visited again cuts the path back to it | `worker`, `reviewer: no_go`, `worker` again: the path is `worker` |
