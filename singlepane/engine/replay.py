@@ -1,7 +1,8 @@
 """Replay of a round onto a scheme: the path the journal walked, from the journal alone.
 
 An entry whose node is a node of the scheme is a visit; a node visited again cuts the path back to it. The owner's `stop` ends the replay,
-`retry` cuts the path back to its node and zeroes its visits. Every other entry (torn, unknown, `started`, `asked`, `scheme`, ...) is ignored.
+`retry` cuts the path back to its node and zeroes its visits. An entry with `via` is an excursion for an interrupt: no visit, no cut, it
+only counts for `fired`. The owner's answer at the `on_limit` ask of a node zeroes that node's visits. Every other entry (torn, unknown, `started`, `asked`, `scheme`, ...) is ignored.
 """
 from dataclasses import dataclass
 from typing import Protocol
@@ -34,6 +35,9 @@ class Replay:
         self.ended: str | None = None
         self._history: dict[str, list[dict]] = {}
         self._visits: dict[str, int] = {}
+        self._fired: dict[str, int] = {}
+        self._aborted: set[str] = set()      # nodes aborted since their previous entry
+        self._abort_open = ""                # the node of the last `aborted` while no result has followed it
         self._walk()
 
     def _walk(self):
@@ -44,17 +48,56 @@ class Replay:
             if entry.get("action") == STOP:
                 self.ended = STOPPED
                 return
+            if isinstance(entry.get("aborted"), str):
+                self._aborted.add(entry["aborted"])
+                self._abort_open = entry["aborted"]
+                continue
             if node is None:
                 continue
             if entry.get("action") == RETRY:
                 self._cut(node)
                 self._visits[node] = 0
                 continue
+            via = self._via(entry, node)
+            self._reset_on(node, entry)
+            self._aborted.discard(node)
+            self._abort_open = ""
+            if via:
+                self._fired[via] = self._fired.get(via, 0) + 1
+                continue
             seen = self._normal(entry)
             self._cut(node)
             self.path.append(Visit(node, seen, index))
             self._history.setdefault(node, []).append(seen)
             self._visits[node] = self._visits.get(node, 0) + 1
+            self._answered(node)
+
+    def _via(self, entry, node) -> str:
+        """The interrupt an entry ran for: its `via`, or (journals are never rewritten) that of a role result right after an `aborted`
+        of the node an interrupt names in `after_abort`, with no result between."""
+        if isinstance(entry.get("via"), str) and entry["via"]:
+            return entry["via"]
+        if self._abort_open and self.scheme.nodes[node].kind == "role":
+            return next((i.id for i in self.scheme.interrupts if i.after_abort == self._abort_open), "")
+        return ""
+
+    def _reset_on(self, node, entry):
+        """Zero `fired` of an interrupt whose `reset_on` this result entry matches: a clean one has no `aborted` of its node since the node's previous entry."""
+        for i in self.scheme.interrupts:
+            on = i.reset_on
+            if on and on.node == node and on.result == entry.get("result") and not (on.clean and node in self._aborted):
+                self._fired[i.id] = 0
+
+    def _answered(self, node):
+        """An answer at an ask zeroes the visits of the node it is the `on_limit` of and the `fired` of its `resets`."""
+        spec = self.scheme.nodes[node]
+        if spec.kind != "ask":
+            return
+        for m, limited in self.scheme.nodes.items():
+            if limited.on_limit == node:
+                self._visits[m] = 0
+        for id in spec.resets:
+            self._fired[id] = 0
 
     def _cut(self, node):
         for i, visit in enumerate(self.path):
@@ -87,6 +130,9 @@ class Replay:
     def visits(self, node: str) -> int:
         return self._visits.get(node, 0)
 
+    def fired(self, id: str) -> int:
+        return self._fired.get(id, 0)
+
     def on_path(self, node: str) -> bool:
         return any(v.node == node for v in self.path)
 
@@ -104,3 +150,8 @@ class Replay:
 
 def replay(scheme, entries, live) -> Replay:
     return Replay(scheme, entries, live)
+
+
+def retry_target(scheme, node) -> str:
+    """The node a retry of the asked `node` runs again: the node whose `on_limit` it is (`worker: round limit` -> `worker`), else itself."""
+    return next((id for id in sorted(scheme.nodes) if scheme.nodes[id].on_limit == node), node)
