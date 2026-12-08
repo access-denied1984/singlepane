@@ -168,6 +168,9 @@ class ForgejoTracker:
     def epic_tasks(self, id):
         return [row["number"] for row in self._all() if self._parent(row) == int(id)]
 
+    def epic_members(self, id):
+        return [task_of(row, self.prefix) for row in self._all() if self._parent(row) == int(id)]
+
     def epic_of(self, number):
         parent = self._parent(self._issue(number))
         return None if parent is None else str(parent)
