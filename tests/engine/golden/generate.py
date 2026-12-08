@@ -6,9 +6,9 @@ import json
 import subprocess
 import sys
 
-from tests.engine.golden import corpus, scenarios, scenarios_pr, scenarios_task
+from tests.engine.golden import corpus, scenarios, scenarios_local, scenarios_pr, scenarios_task
 
-WORKFLOWS = {"task": scenarios_task, "pr review": scenarios_pr, "pr comments": scenarios_pr, "mention": scenarios_pr}
+WORKFLOWS = {"task": scenarios_task, "task local": scenarios_local, "pr review": scenarios_pr, "pr comments": scenarios_pr, "mention": scenarios_pr}
 
 
 def write(workflow):

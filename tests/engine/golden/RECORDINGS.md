@@ -9,10 +9,13 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Agent.result` — existing fake of tests/engine/test_run.py
 
 ## Git
+- `Git.apply_merge` — the real answer is asserted in tests/engine/test_local_merge.py (`test_the_checked_head_becomes_a_merge_commit_with_the_message_and_the_main_checkout_follows`: `applied`, the target moves to the new commit)
 - `Git.base_ahead` — existing fake of tests/engine/test_stack.py (commits of the base the branch lacks, a number)
 - `Git.branch_head` — the real answer is asserted in tests/engine/test_epic_branch.py (a real git repository: the commit of a branch, None when there is none)
 - `Git.branch` — existing fake of tests/engine/test_run.py
 - `Git.checkout_commit` — the real answer is asserted in tests/engine/test_git_adapter.py (`test_checkout_commit_gives_a_detached_worktree_at_the_commit`: a detached folder at the commit, the same one when repeated); the fake makes an empty repository
+- `Git.checkout_busy` — the real answer is asserted in tests/engine/test_local_merge.py (`test_a_main_checkout_with_local_changes_waits_with_one_notice_and_merges_when_clean`: busy while the checkout has changes; the world's `busy`)
+- `Git.checkout_state` — the real answer is asserted in tests/engine/test_local_merge.py (None when the checkout is not on the target, else whether its files are the target's); the fake says its files follow
 - `Git.cleanup` — existing fake of tests/engine/test_run.py
 - `Git.commit` — existing fake of tests/engine/test_run.py
 - `Git.conflict` — existing fake of tests/engine/test_run.py
@@ -20,11 +23,20 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Git.ensure_branch` — the real answer is asserted in tests/engine/test_epic_branch.py (a real git repository: the branch is made at the start when missing)
 - `Git.folder` — existing fake of tests/engine/test_run.py
 - `Git.integration_lock` — the real answer is asserted in tests/engine/test_local_merge.py (a real file lock; the fake holds none, a scenario has one engine)
+- `Git.main_checkout` — the real answer is asserted in tests/engine/test_local_merge.py (the repository's own checkout); the fake gives a folder of the scenario
 - `Git.merge_base` — existing fake of tests/engine/test_run.py (`merged` or `conflict`)
 - `Git.prepare` — existing fake of tests/engine/test_run.py
+- `Git.prepare_merge` — the real answer is asserted in tests/engine/test_local_merge.py (`ready` with the merge commit, `behind` over a target that moved, `busy` over a busy checkout)
 - `Git.push` — existing fake of tests/engine/test_run.py (`RemoteMoved` over a remote that moved)
+- `Git.recover_merge` — the real answer is asserted in tests/engine/test_local_merge.py (a merge that began is settled: `applied` | `not applied`); no scenario kills the engine inside a merge, the fake says `applied`
 - `Git.remove` — existing fake of tests/engine/test_pr_comments.py and tests/engine/test_mentions.py (the worktree of a branch or a review is removed; none for a mention)
+- `Git.worktree_of` — existing fake of tests/engine/test_epic_branch.py (the worktree of an epic's branch, None without one); the real answer is asserted in tests/engine/test_git_adapter.py
 - `Git.worktree` — existing fake of tests/engine/test_pr_comments.py (a folder per branch; the real answer is asserted in tests/engine/test_git_adapter.py `test_worktree_makes_one_folder_per_branch_and_reuses_it`)
+
+## Command
+- `Command.poll` — the real answer is asserted in tests/engine/test_run.py (`test_a_passing_command_makes_checks_passed_on_the_head`: a run ends, `finished`); the fake ends at once
+- `Command.result` — the real answer is asserted in tests/engine/test_run.py (`test_a_failing_command_sends_the_worker_the_tail_of_its_output`: `{exit, head, tail}`; exit 0 passes); the fake exits 0 or 1 by the world's checks
+- `Command.start` — the real call is asserted in tests/engine/test_run.py (`test_a_command_still_running_is_not_started_twice_and_a_new_engine_reads_a_finished_one`); the fake runs nothing
 
 ## Host
 - `Host.branch_head` — existing fake of tests/engine/test_run.py
