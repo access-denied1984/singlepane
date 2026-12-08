@@ -34,9 +34,9 @@ def matches(pattern, key):
 
 def secret(key, value):
     """Whether `value` of the setting `key` (segments or TOML key text) is a secret. Under `agents.*.env` a value that is one
-    reference is not, any other is; elsewhere a key naming a token, key, secret or password (not a `*_file`) is."""
+    reference is not, any other is (so is a `live_check.env` value); elsewhere a key naming a token, key, secret or password (not a `*_file`) is."""
     parts = _segments(key)
-    if len(parts) >= 4 and parts[0] == "agents" and parts[2] == "env":
+    if len(parts) >= 4 and (parts[0] == "agents" and parts[2] == "env" or parts[-3:-1] == ("live_check", "env")):
         return not (isinstance(value, str) and REFERENCE.fullmatch(value))
     last = parts[-1].lower() if parts else ""
     return any(word in last for word in SECRET_WORDS) and not last.endswith("_file")

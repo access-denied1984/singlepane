@@ -120,6 +120,24 @@ or `daemon.setup_timeout` seconds (shipped 600; the process group is killed) rec
 then the inbox says `setup: gave up`. A Stop during `setup` stops its process group before anything is cleaned up. The
 public listener shows `setup` and does not write it.
 
+## `live_check`: instructions and environment for the roles that make the live check
+
+`repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's
+live check:
+
+- `instructions` (shipped `""`): a file, absolute or relative to the settings repository, else to the machine folder. A path
+  that resolves outside both is refused. Its text is the `{live_check}` of the prompt of each role in `roles`.
+- `env.<NAME>`: only `{file:PATH}`. A literal or `{env:X}` is refused: `400` from `PUT /api/settings` naming the key, a
+  settings error naming the key in `engine.toml`. The settings view shows the reference, never the file's text.
+- `roles` (shipped `[]`): the roles that get the instructions and the variables. A role not listed (the reviewer
+  unless named), the steps `setup` and `checks`, chat and process adapters get neither.
+
+The files named by `env` are read when the role starts: one trailing newline is stripped; a value that still holds a newline,
+or a file that cannot be read, fails the step with a reason naming the key, and the role is not started. The values go into the
+environment of the agent process only (`Agent.start(..., env)`); the prompt, the journal and `agent.json` never hold them. An
+adapter that cannot add variables raises `AgentError("env not supported")` and the step fails. The public listener shows these
+keys and does not write them.
+
 ## Stopping a task: what the engine can see
 
 A Stop finds the processes of a run by a token, `SINGLEPANE_RUN=<run_token>`, that every launch puts in its environment and

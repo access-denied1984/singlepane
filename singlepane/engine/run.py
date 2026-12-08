@@ -47,8 +47,11 @@ from pathlib import Path
 from ..adapters.github.git_tools import git as run_git
 from . import agents, epics, guard, probe, providers, refs, settings, skills, targets
 from . import pr_body as pr_body_text
-from .agent import FINISHED, RESULT_FILE, UNKNOWN
+from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import flow as flow_module
+from . import pin
+from .pin import PinnedJournal
+from .scheme_flow import SchemeFlow
 from .decide import RETARGET_STEP, SPLIT_TASK, Workflow
 from .decisions import Ask, End, Step, Wait
 from .per import PER, entry_value, recorded_value
@@ -123,10 +126,31 @@ def flow_of_settings(loaded, name, repository=None):
 
 
 def workflow_of(engine, ref):
-    """The `Flow` of `ref`'s workflow: the settings' `Workflow` (an injected one is given the live registry and roles it was built without)."""
-    if engine.workflow is None:
-        return flow_of_settings(engine.loaded, ref.workflow, engine.repository)
-    return replace(engine.workflow, registry=engine.workflow.registry or STEPS, roles=engine.workflow.roles or frozenset(engine.loaded.names("roles")))
+    """The current `Flow` of `ref`'s workflow: the scheme when the settings hold one, else the settings' `Workflow` (an injected one is
+    given the live registry and roles it was built without)."""
+    if engine.workflow is not None:
+        if not isinstance(engine.workflow, Workflow):
+            return engine.workflow
+        return replace(engine.workflow, registry=engine.workflow.registry or STEPS, roles=engine.workflow.roles or frozenset(engine.loaded.names("roles")))
+    if engine.loaded.is_scheme(engine.repository, ref.workflow):
+        return SchemeFlow(engine.loaded.scheme(engine.repository, ref.workflow), settings.SettingsLive(engine.loaded, engine.repository), False)
+    return flow_of_settings(engine.loaded, ref.workflow, engine.repository)
+
+
+def flow_of(engine, ref, entries, journal=None):
+    """The `Flow` that decides the round of `entries`: an old workflow as `workflow_of`; a scheme flow on the scheme the round's pin holds,
+    else (no pin: scheme 0, spec §8) on the current one. A pin this engine cannot serve is an `Outcome` that waits, after one notice."""
+    flow = workflow_of(engine, ref)
+    if not isinstance(flow, SchemeFlow) or engine.workflow is not None:
+        return flow
+    found = pin.pin_of(entries)
+    if found is None:
+        return flow
+    if (why := pin.refusal(found)) is not None:
+        journal = journal or Journal(engine.repository, ref.name(), engine.state)
+        note_once(journal, "pin refused", None)
+        return Outcome(Wait("pin refused"), None, why)
+    return SchemeFlow(pin.pinned_scheme(ref.workflow, found), flow.live, True)
 
 
 def works_on_of(engine, ref):
@@ -426,13 +450,17 @@ def merge_text(ctx):
 
 
 def notice(ctx, text):
+    note_once(ctx.journal, text, ctx.facts.head)
+
+
+def note_once(journal, text, head):
     """`{notice, head}` for the inbox, once: not again while the journal's last notice is this text for this head and no step entry came after it."""
-    entries = ctx.journal.read()
+    entries = journal.read()
     last = next((i for i in range(len(entries) - 1, -1, -1) if "notice" in entries[i]), None)
-    if last is not None and entries[last]["notice"] == text and entries[last].get("head") == ctx.facts.head \
+    if last is not None and entries[last]["notice"] == text and entries[last].get("head") == head \
             and not any("step" in e for e in entries[last + 1:]):
         return
-    ctx.journal.append({"notice": text, "head": ctx.facts.head, "source": "engine"})
+    journal.append({"notice": text, "head": head, "source": "engine"})
 
 
 def merged_locally(ctx, target, merged, head):
@@ -983,7 +1011,7 @@ metadata, the task and the answer below are what count.
 {about}
 
 Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
-{history}{skills}
+{history}{skills}{live_check}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
@@ -1016,6 +1044,58 @@ def role_skills(loaded, role):
     return loaded.value(f"roles.{role}.skills", [])
 
 
+class LiveCheckError(Exception):
+    """A `live_check` setting cannot be handed to a role: the message names its key (never a value)."""
+
+
+def live_check_roles(ctx):
+    return ctx.loaded.repository_value(ctx.engine.repository, "live_check.roles") or []
+
+
+def live_check_text(ctx, role):
+    """The instructions file of the live check as `{live_check}` of the prompt of `role` (empty for a role not in `live_check.roles`).
+    The file is in the settings repository or the machine folder; one anywhere else is refused."""
+    loaded = ctx.loaded
+    name = loaded.repository_value(ctx.engine.repository, "live_check.instructions")
+    if role not in live_check_roles(ctx) or not name:
+        return ""
+    key = "live_check.instructions"
+    roots = [Path(root).resolve() for root in (loaded.repo, loaded.files[settings.MACHINE].parent) if root is not None]
+    own = Path(name).expanduser()
+    candidates = [own] if own.is_absolute() else [root / name for root in roots]
+    for file in candidates:
+        file = file.resolve()
+        if file.is_file() and any(file.is_relative_to(root) for root in roots):
+            try:
+                return "\nHow to make the live check:\n" + file.read_text().rstrip("\n") + "\n"
+            except (OSError, UnicodeDecodeError):
+                break
+        if file.is_file():
+            raise LiveCheckError(f"{key}: {name} is outside the settings repository and the machine folder")
+    raise LiveCheckError(f"{key}: cannot read {name}")
+
+
+def live_check_env(ctx, role):
+    """The variables of `live_check.env` for `role`, read from their files now: one trailing newline stripped, another newline or an
+    unreadable file is a `LiveCheckError` naming the key."""
+    if role not in live_check_roles(ctx):
+        return {}
+    found = {}
+    table = {**ctx.loaded.table("repository_defaults.live_check.env"), **ctx.loaded.table(f"repositories.{ctx.engine.repository}.live_check.env")}
+    for name, reference in table.items():
+        path = reference[len("{file:"):-1]
+        key = f"live_check.env.{name}"
+        try:
+            text = Path(path).expanduser().read_text()
+        except (OSError, UnicodeDecodeError) as error:
+            raise LiveCheckError(f"{key}: cannot read {path}: {error.__class__.__name__}") from None
+        text = text.removesuffix("\n")
+        if "\n" in text:
+            raise LiveCheckError(f"{key}: the value in {path} has more than one line")
+        found[name] = text
+    return found
+
+
 def role_prompt(ctx, role, folder, answers=False):
     loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
@@ -1025,7 +1105,7 @@ def role_prompt(ctx, role, folder, answers=False):
     return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts),
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
-                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)),
+                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
                          split=(SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "") + (REPLIES_NOTE if answers else ""),
                          **words)
 
@@ -1082,11 +1162,19 @@ def role_run(ctx, step):
     remote = remote_head(ctx) if ctx.branch else None
     handle = uuid.uuid4().hex
     snapshot = snapshot_of(ctx, step)
+    try:
+        env = live_check_env(ctx, step)
+        prompt = role_prompt(ctx, step, folder, bool(snapshot))
+    except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
+        return Done("failed", {"reason": str(error)})
     ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **({"snapshot": snapshot} if snapshot else {})})        # known before the agent exists
-    ctx.agent.start(step, ctx.model, folder, role_prompt(ctx, step, folder, bool(snapshot)),
-                    ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle)
+    try:
+        ctx.agent.start(step, ctx.model, folder, prompt,
+                        ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
+    except AgentError as error:
+        return Done("failed", {"reason": str(error)})
     return Pending(f"agent {handle} on {ctx.model}", started=True)
 
 
@@ -1390,7 +1478,9 @@ def read(engine, ref, entries=None):
     """The facts of reference `ref` now, read as the registry entry its workflow works on says (`entries`: its journal, when it has been read)."""
     works = works_on_of(engine, ref)
     facts = works.facts(engine, ref, entries or [])
-    if SETUP not in workflow_of(engine, ref).steps or not setup_command(engine):
+    flow = workflow_of(engine, ref)
+    listed = flow.scheme.nodes if isinstance(flow, SchemeFlow) else flow.steps
+    if SETUP not in listed or not setup_command(engine):
         return facts
     return replace(facts, no_setup=False, setup_mark=setup_mark(engine, works, facts))
 
@@ -1505,8 +1595,12 @@ def step(engine, ref):
     with locked(journal.path.with_suffix(".lock")) as free:
         if not free:
             return Outcome(Wait("busy"), None, "another step of this reference is running")
-        workflow = workflow_of(engine, ref)
         entries = journal.read()
+        workflow = flow_of(engine, ref, entries, journal)
+        if isinstance(workflow, Outcome):
+            return workflow
+        if isinstance(workflow, SchemeFlow):        # the pin goes in before the first entry of a round
+            journal = PinnedJournal(journal, lambda: workflow.scheme)
         if engine.workflow is None and entries and (why := refs.idle(engine.loaded, engine.repository, ref, entries)):
             return Outcome(Wait(why), None, "nothing is started or stepped on it")
         facts = read(engine, ref, entries)

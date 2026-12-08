@@ -1501,6 +1501,32 @@
           "type": "string",
           "description": "A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."
         },
+        "live_check": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "instructions": {
+              "type": "string",
+              "description": "The file with the live check's instructions (a path in the settings repository or the machine folder); its text is the `{live_check}` of the prompt of each role in `roles`."
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "description": "`{file:PATH}`: the variable the roles in `roles` get, read from the file when the role starts."
+              }
+            },
+            "roles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."
+            }
+          }
+        },
         "stack_on_blockers": {
           "type": "boolean"
         },
@@ -1719,6 +1745,32 @@
           "setup": {
             "type": "string",
             "description": "A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."
+          },
+          "live_check": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "instructions": {
+                "type": "string",
+                "description": "The file with the live check's instructions (a path in the settings repository or the machine folder); its text is the `{live_check}` of the prompt of each role in `roles`."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "`{file:PATH}`: the variable the roles in `roles` get, read from the file when the role starts."
+                }
+              },
+              "roles": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."
+              }
+            }
           },
           "pr_body": {
             "type": "string",

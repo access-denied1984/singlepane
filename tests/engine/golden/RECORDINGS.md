@@ -58,6 +58,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 ## Tracker
 - `Tracker.blockers` — existing fake of tests/engine/test_stack.py (the open blockers)
 - `Tracker.close` — existing fake of tests/engine/test_run.py
+- `Tracker.close_epic` — existing fake of tests/engine/numbered.py (closes the epic as a task)
 - `Tracker.closing_reference` — existing fake of tests/engine/test_run.py
 - `Tracker.epic_of` — existing fake of tests/engine/test_stack.py
 - `Tracker.epic_tasks` — existing fake of tests/engine/test_stack.py
@@ -65,6 +66,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Tracker.mention` — existing fake of tests/engine/test_mentions.py (the comment, None when deleted; the real answer is asserted in tests/engine/test_github_adapter.py)
 - `Tracker.queue_candidates` — existing fake of tests/engine/test_stack.py
 - `Tracker.queue` — existing fake of tests/engine/numbered.py
+- `Tracker.set_epic_status` — existing fake of tests/engine/numbered.py (the status of the epic as a task)
 - `Tracker.set_status` — existing fake of tests/engine/test_run.py
 - `Tracker.split` — existing fake of tests/engine/test_stack.py (the numbers of the sub-tasks made)
 - `Tracker.task` — existing fake of tests/engine/test_run.py
