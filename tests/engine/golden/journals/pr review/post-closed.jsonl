@@ -1,0 +1,11 @@
+{"workflow": "pr review", "source": "engine", "at": "<at>"}
+{"started": "review checkout", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "branch": null, "source": "engine", "at": "<at>"}
+{"step": "review checkout", "result": "ok", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": "engine", "at": "<at>"}
+{"started": "pr reviewer", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "branch": null, "source": "engine", "at": "<at>"}
+{"started": "pr reviewer", "handle": "<handle 1>", "runs": "agent", "model": "claude:sonnet", "folder": "<folder>/wt/review-8", "remote": null, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "branch": null, "source": "engine", "at": "<at>"}
+{"step": "pr reviewer", "result": "draft", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": "role", "data": {"draft": {"event": "REQUEST_CHANGES", "body": "the loop never ends", "comments": [{"path": "a.py", "line": 3, "body": "off by one"}, {"path": "b.py", "line": 9, "body": "unused"}]}}, "session": "<session>", "model": "claude:sonnet", "at": "<at>"}
+{"asked": "owner yes on review", "options": {}, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commit": null, "shows": "REQUEST_CHANGES: the loop never ends (2 comments)", "source": "engine", "at": "<at>"}
+{"step": "owner yes on review", "result": "yes", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": "owner", "at": "<at>"}
+{"ended": "task closed", "again": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": "engine", "at": "<at>"}
+{"started": "cleanup", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "branch": null, "source": "engine", "at": "<at>"}
+{"step": "cleanup", "result": "ok", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": "engine", "at": "<at>"}
