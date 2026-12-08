@@ -164,9 +164,10 @@ def tracker_queue(engine, workflow, since, queue):
     entries = queue.entries
     marks = {entry.task.number: f"{entry.task.updated}|{entry.task.state}|{entry.task.status}" for entry in entries if entry.kind == "task"}
     numbers, epics = queue_tree.ordered(queue.tree)
+    ids = {str(queue_tree.key(entry.epic.id)): entry.epic.id for entry in entries if entry.kind == "epic"}
     epic_marks = {text(entry.epic.id): (entry.epic.id, entry.epic.updated) for entry in entries if entry.kind == "epic"}
     return Found([(Ref(engine.repository, workflow, str(number), prefix), marks.get(number, "")) for number in numbers],
-                 {text(epic): [text(n) for n in members] for epic, members in epics.items()}, epic_marks,
+                 {text(ids[epic]): [text(n) for n in members] for epic, members in epics.items() if epic in ids}, epic_marks,
                  {text(entry.task.number): entry.task for entry in entries if entry.kind == "task"})
 
 

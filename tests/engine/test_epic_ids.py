@@ -183,6 +183,10 @@ def test_a_member_of_a_queued_epic_is_found_by_the_epics_id(tmp_path, monkeypatc
     h = harness(tmp_path, monkeypatch, world, ID_BRANCH_SETTINGS, eb.PR_FLOW)
     found = works_on.SOURCES["epics"].find(h.engine, "epic", "", read_queue(h.engine.tracker))
     assert [ref.text() for ref, _ in found] == ["demo#epic-E-7"]
+    queue = read_queue(h.engine.tracker)
+    queued = works_on.tracker_queue(h.engine, "task", None, queue)
+    assert [ref.id for ref, _ in queued] == ["11", "12", "13"] and list(queued.groups.values()) == [["demo#11", "demo#12", "demo#13"]]
+    assert queue_tree.ordered(queue.tree)[0] == [11, 12, 13]
 
 
 def epic_flow(*steps):
