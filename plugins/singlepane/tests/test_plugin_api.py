@@ -272,19 +272,52 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class Page(unittest.TestCase):
-    """GET /page: the address of the engine's own page, the one the Mini App and `engine open` show."""
+def fake_cli(directory, payload, code=0):
+    """A `singlepane` on PATH that only answers `engine endpoint --json`."""
+    import os
+    import stat
+    script = directory / "singlepane"
+    script.write_text("#!/bin/sh\n[ \"$1 $2 $3\" = \"engine endpoint --json\" ] || exit 9\n"
+                      f"echo '{json.dumps(payload)}'\nexit {code}\n")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return directory
 
-    def test_the_url_comes_from_the_engine_settings_and_the_token_file(self):
+
+class PageUsesEndpoint(unittest.TestCase):
+    def test_plugin_page_uses_endpoint(self):
+        import os
         import tempfile
-        api = load(lambda name: None)
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            config = home / ".config" / "singlepane"
-            config.mkdir(parents=True)
-            token = home / "api.token"
-            token.write_text("s3cret\n")
-            (config / "engine.toml").write_text(f'[api]\nport = 9123\ntoken_file = "{token}"\n')
-            with mock.patch.object(Path, "home", return_value=home):
+            tmp = Path(tmp)
+            (tmp / "api.token").write_text("s3cret\n")
+            bin_dir = fake_cli(tmp, {"api": "http://127.0.0.1:9555", "token_file": str(tmp / "api.token")})
+            api = load(lambda name: None)
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
                 result = asyncio.run(api.router.routes[("GET", "/page")]())
-        self.assertEqual(result, {"url": "http://127.0.0.1:9123/#auth=s3cret"})
+        self.assertEqual(result, {"url": "http://127.0.0.1:9555/#auth=s3cret"})
+        self.assertNotIn("settings", vars(api))
+        self.assertNotIn("engine_api", vars(api))
+
+    def test_page_reports_the_cli_error(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = fake_cli(Path(tmp), {"error": "bad settings"}, 1)
+            api = load(lambda name: None)
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
+                result = asyncio.run(api.router.routes[("GET", "/page")]())
+        self.assertEqual(result, {"url": None, "error": "bad settings"})
+
+    def test_page_after_new_setting_key(self):
+        """A plugin process started before `defaults.toml` gained a key: the CLI (a fresh process) answers, the plugin
+        holds no settings schema of its own."""
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "api.token").write_text("t\n")
+            api = load(lambda name: None)       # started now
+            bin_dir = fake_cli(tmp, {"api": "http://127.0.0.1:1", "token_file": str(tmp / "api.token")})   # the key came later
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
+                result = asyncio.run(api.router.routes[("GET", "/page")]())
+        self.assertEqual(result, {"url": "http://127.0.0.1:1/#auth=t"})

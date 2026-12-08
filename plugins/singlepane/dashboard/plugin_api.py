@@ -27,9 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))   # the checkout the plugin is linked from: the engine package
 import singlepane_core as core  # noqa: E402
-from singlepane.engine import api as engine_api, settings  # noqa: E402
 
 from fastapi import APIRouter, Body  # noqa: E402
 from starlette.concurrency import run_in_threadpool  # noqa: E402
@@ -188,8 +186,7 @@ async def limits_refresh():
 async def page():
     """Where the engine serves its page on this machine; the token goes in the fragment, which is never sent anywhere."""
     try:
-        loaded = await run_in_threadpool(settings.load)
-        token = await run_in_threadpool(engine_api.token, loaded)
-    except (settings.SettingsError, OSError) as error:
+        api, token = await run_in_threadpool(core.endpoint, HARNESS)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         return {"url": None, "error": str(error)}
-    return {"url": f"http://127.0.0.1:{loaded.value('api.port')}/#auth={token}"}
+    return {"url": f"{api}/#auth={token}"}

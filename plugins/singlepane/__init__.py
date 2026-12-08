@@ -5,7 +5,9 @@ and the gateway, which owns the bot's updates, receives the taps; `taps_factory`
 """
 import asyncio
 import json
+import subprocess
 import urllib.request
+from pathlib import Path
 
 PATTERN = "^sp2?:"                  # `sp:<short>:<k>` (v 1) and `sp2:<short>:<g>:<k>` (v 2)
 OFFLINE = "singlepane is offline"
@@ -24,14 +26,19 @@ def parse(data):
 
 def forward(short, k, user, v=1, g=None, chat=None, message=None):
     """POST the tap to the local API with the local token; the text the API answers with. OSError when it is not reachable."""
-    from singlepane.engine import api, settings
-    loaded = settings.load()
+    # the CLI says where the API is (a fresh process: a setting a merge added does not break this long-lived one)
+    done = subprocess.run(["singlepane", "engine", "endpoint", "--json"], capture_output=True, text=True, timeout=10)
+    try:
+        where = json.loads(done.stdout)
+        api, token = where["api"], Path(where["token_file"]).expanduser().read_text().strip()
+    except (ValueError, KeyError) as error:
+        raise OSError(f"singlepane engine endpoint: {(done.stderr or done.stdout).strip()[-200:] or error}")
     body = {"short": short, "k": k, "user": user, "v": v, **({"g": g} if g is not None else {}),
             **({"chat": chat} if chat is not None else {}), **({"message": message} if message is not None else {})}
     request = urllib.request.Request(
-        f"http://{api.HOST}:{loaded.value('api.port')}/api/answer-tap", json.dumps(body).encode(),
-        {"Authorization": f"Bearer {api.token(loaded)}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=2 * loaded.value("inbox.answer_wait")) as response:
+        f"{api}/api/answer-tap", json.dumps(body).encode(),
+        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=60) as response:
         return json.loads(response.read())["text"]
 
 
