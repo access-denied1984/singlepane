@@ -74,6 +74,12 @@ def _true(text, env):
     return cel.evaluate(cel.parse(text), env) is True
 
 
+def condition(scheme, text, facts, journal, live):
+    """Whether the condition `text` of `scheme` that no edge holds (a node's `done_when`) is true now, on the round of `journal`."""
+    entries, _ = current_round(scheme, facts, journal)
+    return _true(text, Env(facts, replay(scheme, entries, live)))
+
+
 def current_round(scheme, facts, journal):
     """`(the entries of the round now, the End when no round is to start)`: after an `ended` a scheme with `again_when` starts a new
     round only when that fact is not the value the last round worked on; `starts_when` gates the start of a round only."""

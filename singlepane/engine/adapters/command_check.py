@@ -21,6 +21,16 @@ def command_for(launch_wait):
     return wrapper("RUN_DIR", 'sh -c "$1"', launch_wait)
 
 
+SHELL_ADDS = ("PWD", "OLDPWD", "SHLVL", "_")      # variables a shell exports on its own
+
+
+def argv_command_for(launch_wait, env):
+    """The wrapper of `start_argv`: the words are run as they are. `nice` executes them as a program, never as a builtin of the shell
+    or an assignment; `env` takes out what the shell added."""
+    unset = "".join(f" -u {name}" for name in SHELL_ADDS if name not in env)
+    return wrapper("RUN_DIR", f'/usr/bin/env{unset} /usr/bin/nice -n 0 -- "$@"', launch_wait)
+
+
 WRAPPER = command_for(LAUNCH_WAIT)
 HEAD, TAIL = 500, 3000         # characters of the output a result keeps: the start (of a long output), and the end
 
@@ -30,6 +40,21 @@ class CommandCheck:
         self.state = Path(state) if state else STATE
         self.launch_wait, self.launch_grace, self.clock = launch_wait, launch_grace, clock
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
+
+    def start_argv(self, handle, folder, argv, env):
+        """As `start`, for a program and its arguments: no shell parses them and the process gets `env` and `RUN_DIR` only. `RUN_DIR`
+        is also what marks its processes (`stop`, `kill`). The words and `env` may hold secrets: `run.json` keeps neither."""
+        home = self.state / handle
+        home.mkdir(parents=True)
+        info = {"pid": None, "started": None, "folder": str(folder), **new_launch(self.launch_wait, self.launch_grace, self.clock),
+                "run_token": str(home), "token_env": "RUN_DIR"}
+        write_json(home / "run.json", info)
+        with (home / "out.txt").open("wb") as out:
+            process = subprocess.Popen(["sh", "-c", argv_command_for(self.launch_wait, env), "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
+                                       stdout=out, stderr=subprocess.STDOUT, start_new_session=True, env={**env, "RUN_DIR": str(home)})
+        processes.record_started(home, info, process, "run.json")
+        self.children[handle] = process
+        return handle
 
     def start(self, handle, folder, command):
         home = self.state / handle

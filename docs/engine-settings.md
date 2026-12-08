@@ -46,6 +46,12 @@ so a key with one is quoted: `workflows.task.edges."reviewer: no_go".to = "@owne
 - A workflow has `steps` or `nodes`, not both: setting both is an error naming both keys (until the old format is gone).
 - A settings reload (a file edit or a PUT) with a scheme that does not pass keeps the old settings and logs the error.
 - `options` of an `ask` node are at most three, each of one to three words.
+- A `command` node runs `run`, a program and its arguments, in the task's worktree; no shell parses them. The words `{folder}`, `{branch}`,
+  `{head}`, `{ref}`, `{file:PATH}` (the file's content) and `{env:NAME}` are replaced; another `{word}`, or a `NAME` that `env` does not list,
+  is a load error. The process gets the daemon's variables `env` names and `RUN_DIR`, nothing else (list `PATH` or `HOME` if it needs them).
+  The results are `ok` (exit 0), `failed` and `timeout` (it ran longer than `timeout` seconds; without the key there is no limit), with
+  `data: {exit, tail}`; an output that holds a secret is `***`. The node needs `repeat = "safe"` or a `done_when`: a run that left no
+  result is started again, and a true `done_when` is `ok` without a process.
 
 ## `daemon.python`
 
