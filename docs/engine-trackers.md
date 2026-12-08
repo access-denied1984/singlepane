@@ -46,7 +46,7 @@ The returned object has these methods (`ports.Task`, `ports.Epic` and `ports.Que
 - `closing_reference(number) -> str`: the words the engine adds to a PR body so that the tracker itself closes the task when the
   PR merges (GitHub: `Closes #<number>`); `""` when the tracker has no such words.
 
-- `epic(id) -> Epic`: one epic read now (`id`, `title`, `state`, `status`, `url`, `body`, `updated`); `TrackerError` when it cannot be read.
+- `epic(id) -> Epic`: one epic read now (`id`, `title`, `state`, `status`, `url`, `body`, `updated`, `labels`); `TrackerError` when it cannot be read.
 - `epic_tasks(id) -> list[int]`: the numbers of the tasks an epic groups (GitHub: its sub-issues), open or closed; `[]` for an id that is no
   epic. The engine queues an epic as its open tasks in the order `blockers` gives; the plain tasks keep their slots and fill them in
   dependency order.

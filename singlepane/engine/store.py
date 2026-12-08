@@ -3,7 +3,8 @@
 Lists and reports (tasks, queue, inbox, report) are built from journals and this store, never from the tracker or the code host:
 the daemon's poll reads the facts and the PR of a reference and keeps them (`Known.facts`, `Known.pr`, `Known.read_at`); the file
 is written after each poll (atomically) and read at start, so a restart or a CLI without a daemon shows the same lists.
-`{reference: Entry}` is the shape every reader takes; a reference with no entry (or an entry without facts) is `not read yet`.
+`{reference: Entry}` is the shape every reader takes; a reference with no entry (or an entry without facts) is `not read yet`
+(a task row only when the stored lists have no title for it either, `daemon.stored_title`).
 
 The file is `{"version": 2, "references": {reference: Entry}, "epics": {reference: EpicEntry}, "tasks": {reference: Listed}, "queues": {repository: QueueTree}}`
 (`queues` is optional: a file without it loads with no trees); a file with no
@@ -83,6 +84,8 @@ class QueueTree:
     entries: tuple              # root entry numbers in queue order
     nodes: dict                 # number -> Node
     read_at: float              # epoch seconds of the last full rebuild
+    unnamed: tuple = ()         # `queue.take = "order"`: (reference, title) of the cards of the queue status the order does not name
+    unresolved: tuple = ()      # the same: (reference, reason) of the names that resolve to nothing
 
 
 @dataclass(frozen=True)
@@ -99,12 +102,14 @@ def encode_epic(entry):
 
 
 def encode_tree(tree):
-    return {"entries": list(tree.entries), "nodes": {str(n): asdict(node) for n, node in tree.nodes.items()}, "read_at": tree.read_at}
+    return {"entries": list(tree.entries), "nodes": {str(n): asdict(node) for n, node in tree.nodes.items()}, "read_at": tree.read_at,
+            "unnamed": [list(one) for one in tree.unnamed], "unresolved": [list(one) for one in tree.unresolved]}
 
 
 def decode_tree(found):
     return QueueTree(tuple(int(n) for n in found["entries"]), {int(n): build(Node, node) for n, node in found["nodes"].items()},
-                     float(found["read_at"]))
+                     float(found["read_at"]), tuple(tuple(one) for one in found.get("unnamed", ())),
+                     tuple(tuple(one) for one in found.get("unresolved", ())))
 
 
 def decode_listed(found):

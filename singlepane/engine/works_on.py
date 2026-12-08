@@ -258,7 +258,8 @@ def epic_facts(engine, ref, entries):
     chosen = epics.pair(engine, number)
     branch = chosen[1] if chosen else None
     epic = engine.tracker.epic(number)
-    opened = epics.open_members(engine, number)
+    members = tuple(sorted((n, engine.tracker.task(n).state) for n in engine.tracker.epic_tasks(number)))     # one read for the open ones and the set
+    opened = tuple(n for n, state in members if state == "open")
     if fetch and not local and chosen:
         engine.git.fetch()          # the tasks delivered by others since are read from their commits
     found = read_facts(engine.tracker, engine.host, number, branch, None, engine.git, False, checks_from(loaded, repository, ref.workflow) != "command", False,
@@ -266,6 +267,7 @@ def epic_facts(engine, ref, entries):
     inside = epics.members_in(engine, branch, found.head, local) if branch and found.head else ()
     pending = tuple(n for n in opened if n not in inside)
     found = replace(found, title=epic.title, url=epic.url, members_open=opened, members_in=inside,
+                    members_set=",".join(f"{n}:{state}" for n, state in members),
                     epic_branch_ready=bool(branch) and engine.git.branch_head(branch, "local" if local else "remote") is not None,
                     wait_note=epics.waiting_for(pending, inside))
     delivered_to = found.wanted or found.target
@@ -280,7 +282,7 @@ def epic_describe(engine, facts):
 
 def epic_fingerprint(facts):
     return (facts.subject.state, facts.head, facts.pr, facts.checks, facts.base_ahead, facts.conflict, facts.base, facts.members_open, facts.members_in,
-            facts.checkout_busy)
+            facts.members_set, facts.checkout_busy)
 
 
 def epic_branch_of(engine, facts):

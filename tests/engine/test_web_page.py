@@ -101,7 +101,7 @@ def test_package_data_includes_web():
     data = tomllib.loads(Path(api.__file__).resolve().parents[2].joinpath("pyproject.toml").read_text())
     assert {"web/*", "web/*/*", "web/vendor/*/*"} <= set(data["tool"]["setuptools"]["package-data"]["singlepane"])
     assert "web/*" in data["tool"]["setuptools"]["package-data"]["singlepane"]
-    assert data["project"]["dependencies"] == []
+    assert data["project"]["dependencies"] == ["gherkin-official>=43.1"]  # the page adds none; the QA scenario reader parses Gherkin
 
 
 def test_local_listener_serves_the_page_files(server):  # noqa: F811
@@ -335,6 +335,22 @@ def test_now_groups_by_epic_with_the_asking_rows_first(tasks_screen):
     assert tasks_screen["tap_opens"] == ["task", "o/r#3"]
 
 
+def test_the_queue_names_what_the_order_leaves_out(tasks_screen):
+    shown = tasks_screen["picked_text"]
+    assert "Not in the order" in shown and "o/r#20" in shown and "left out" in shown
+    assert "o/r#21" in shown and "no open task" in shown
+    assert "Not in the order" not in tasks_screen["queue_text"]
+
+
+def test_moving_rows_under_the_order_sends_the_rows_moved(tasks_screen):
+    assert tasks_screen["picked_reorder_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#4", "o/r#6"]}]
+    assert tasks_screen["picked_top_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#6"]}]
+
+
+def test_a_row_without_a_step_leaves_no_empty_part(tasks_screen):
+    assert tasks_screen["no_step_line"].startswith("o/r#3 · ") and "·  ·" not in tasks_screen["no_step_line"]
+
+
 def test_done_lists_the_delivered(tasks_screen):
     assert tasks_screen["done_titles"] == ["task 7"]
 
@@ -385,6 +401,11 @@ def test_report_reads_this_week_and_keeps_the_old_sections(report_screen):
     assert report_screen["segments"] == ["day", "week", "month", "custom"] and report_screen["more_after_blocks"]
     assert report_screen["more"] == {"ended": True, "rounds": True, "answers": True}
     assert "task one" in report_screen["done_row"] and "The epic" in report_screen["epic_row"]
+
+
+def test_report_page_shows_error_on_500(report_screen):
+    assert report_screen["failed"] == {"error": True, "title": True, "stale": False, "segments": 4}
+    assert report_screen["recovered"]
 
 
 def test_report_rows_open_the_task_page(report_screen):

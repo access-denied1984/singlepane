@@ -1266,6 +1266,15 @@
             "minLength": 1
           }
         },
+        "take": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "status",
+            "order"
+          ],
+          "description": "Which cards make the queue: `status` = every card in the queue status, `order` first; `order` = only the cards `queue.order` names."
+        },
         "workflow_order": {
           "type": "array",
           "items": {
@@ -1597,6 +1606,15 @@
           "path": {
             "type": "string",
             "minLength": 1
+          },
+          "queue_take": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "status",
+              "order"
+            ],
+            "description": "The repository's own `queue.take`."
           },
           "host_url": {
             "type": "string",

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 from ..accounts import endpoint, usage
 from ..accounts.governor import Limits, _blocking_window, pool_verdict
+from .journal import state_root
 from .settings import SettingsError
 
 READERS = {"claude": usage.claude_usage, "codex": usage.codex_usage, "local": endpoint.check}
@@ -70,15 +71,20 @@ def record_reading(state, provider, reading, at, interval=300, keep=120):
     os.replace(temporary, path)
 
 
+def _recorded(state):
+    """Every line of `<state>/providers.jsonl` as written; `state` None: the default state folder."""
+    return _lines((Path(state) if state is not None else state_root()) / READINGS)
+
+
 def readings(state):
     """Every line of `<state>/providers.jsonl`, oldest first."""
-    return sorted(_lines(Path(state) / READINGS), key=lambda line: line.get("at", ""))
+    return sorted(_recorded(state), key=lambda line: line.get("at", ""))
 
 
 def latest_readings(state):
     """`{provider: its latest line of providers.jsonl}`."""
     found = {}
-    for line in _lines(Path(state) / READINGS):
+    for line in _recorded(state):
         found[line.get("provider")] = line
     return found
 
