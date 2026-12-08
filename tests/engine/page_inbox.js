@@ -41,6 +41,10 @@ const MERGE = { qid: `${R}#2@4`, ref: `${R}#2`, title: "task 2", step: "merge", 
   choices: [choice("e:yes", "yes"), choice("e:no", "no"), choice("e:stop", "stop")], recommended: null };
 const NOTICE = { qid: `${R}#0@3`, ref: `${R}#0`, title: "a notice", step: "notify", kind: "notice", options: ["seen"], pr: null, output: "FYI", question: null,
   choices: [choice("e:seen", "seen")], recommended: null };
+const UNREAD = { qid: `${R}#3@2`, ref: `${R}#3`, title: "task 3", step: "worker", kind: "question", options: ["retry", "stop"], pr: null,
+  output: 'worker: ask_owner {"summary": "raw-marker"}', question: null, reason: "the data holds no `question`",
+  choices: [Object.assign(choice("c:0", "Fix it here"), { action: "retry", text: "Fix Here: Fix it here", detail: "in this branch" }), choice("e:retry", "retry"), choice("e:stop", "stop")],
+  recommended: null };
 const ROWS = { [`${R}#1`]: { epic: EPIC, position: 3 }, [`${R}#2`]: { epic: { ref: `${R}#11`, read: false }, position: 1 } };
 
 async function world(items, options) {
@@ -182,6 +186,21 @@ const open = async (items, qid, options) => { const w = await world(items, optio
     out.epic_none = all(none.root, (n) => "data-epic" in n.attrs).length;
     const bare = await open([Object.assign({}, NOTICE, { kind: "question", ref: `${R}#7`, qid: `${R}#7@1` })], `${R}#7@1`);
     out.epic_none_task = all(bare.root, (n) => "data-epic" in n.attrs).length;
+  }
+  // an ask that is no question: the reason, the buttons, the raw text under the fold only
+  {
+    const { w, root } = await open([UNREAD], UNREAD.qid);
+    out.u_text = text(root);
+    out.u_radios = radios(root);
+    const folds = tagged(root, "ion-accordion-group");
+    out.u_fold_open = folds.map((n) => n.attrs.value || null);
+    out.u_raw_in_fold = folds.flatMap((n) => all(n, (m) => m.attrs.slot === "content")).map(text);
+    const outside = (n) => (typeof n === "string" ? n : n.tag === "ion-accordion-group" ? "" : n.children.map(outside).join(" "));
+    out.u_outside_fold = outside(root);
+    await pick(root, "c:0");
+    await send(w).listeners.click();
+    await settle();
+    out.u_custom_post = posts(w);
   }
   console.log(JSON.stringify(out));
 })();
