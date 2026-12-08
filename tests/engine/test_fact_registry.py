@@ -1,9 +1,11 @@
 import dataclasses
 from dataclasses import replace
 
-from singlepane.engine import per, ports, settings_view
+import pytest
+
+from singlepane.engine import cel, interpret, per, ports, settings_view
 from singlepane.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
-from singlepane.engine.ports import Facts, Task
+from singlepane.engine.ports import Epic, Facts, Task
 
 SOURCES = ("tracker", "host", "git")
 PORTS = {"tracker": ports.Tracker, "host": ports.CodeHost, "git": ports.Git}
@@ -22,8 +24,8 @@ def test_every_facts_attribute_is_registered_or_unexposed():
     assert not missing
     assert not set(FACTS) & (set(UNEXPOSED) - {"threads"})
     assert all(reason for reason in UNEXPOSED.values())
-    assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_open", "members_in", "members_pending",
-                              "wait_note", "blocked", "changed_paths"}
+    assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_in", "members_pending",
+                              "wait_note", "blocked", "changed_paths", "members_set"}
     assert FACTS["threads"].type == "string"
 
 
@@ -55,9 +57,9 @@ def test_live_facts_read_the_attribute():
 def test_the_per_kinds_equal_the_old_ones():
     sample = facts(commit="c1", needs_work=(("t", "c", "u"), ("t2", "c2", "u2")))
     journals = ([], [{"snapshot": {"t": {"c": "u"}}}])
-    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads", "setup"}
-    sample = replace(sample, no_setup=False, setup_mark="m")
-    for kind in ("head", "commit", "threads", "setup"):
+    assert {k for k, v in FACTS.items() if v.per} == {"head", "commit", "threads", "setup", "members"}
+    sample = replace(sample, no_setup=False, setup_mark="m", members_set="1:open")
+    for kind in ("head", "commit", "threads", "setup", "members"):
         declared = FACTS[kind].per
         for journal in journals:
             assert declared.now(sample, journal) == per.PER[kind](sample, journal)
@@ -87,6 +89,51 @@ def test_register_and_lookup():
         assert fact("zz_probe") is probe
     finally:
         del FACTS["zz_probe"]
+
+
+def test_labels_of_task():
+    task = Task(number=1, title="t", state="open", status=None, labels=("bug", "qa"))
+    assert FACTS["labels"].type == "list<string>" and FACTS["labels"].read(facts(task=task, subject=task)) == ["bug", "qa"]
+
+
+def test_labels_of_epic_from_row():
+    epic = Epic("E1", "e", "open", None, labels=("qa",))
+    assert FACTS["labels"].read(facts(task=None, subject=epic)) == ["qa"]
+
+
+def test_sections_in_order_ignoring_code_fences():
+    task = Task(number=1, title="t", state="open", status=None, body="## Why\n```\n## not\n```\n##  QA \n### sub\n")
+    assert FACTS["sections"].type == "list<string>" and FACTS["sections"].read(facts(task=task, subject=task)) == ["Why", "QA"]
+    epic = Epic("E1", "e", "open", None, body="## Plan\n")
+    assert FACTS["sections"].read(facts(task=None, subject=epic)) == ["Plan"]
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("````\n```\n## not\n```\n````\n## QA\n", ["QA"]),         # a shorter run does not close
+    ("```\n~~~\n```\n## QA\n", ["QA"]),                         # the other character does not close
+    ("```\n```python\n## not\n```\n## QA\n", ["QA"]),           # a closing fence has nothing after it
+    ("```\n    ```\n## not\n```\n## QA\n", ["QA"]),             # indented four past the opener is code
+    ("```a``` is inline\n## QA\n", ["QA"]),                     # a backtick in the info string: no fence
+    ("~~~ a`b\n## not\n~~~~  \n## QA\n", ["QA"]),                # tildes may have it; a longer run closes
+    ("- item\n\n    ```\n    ## not\n    ```\n## QA\n", ["QA"]),  # a fence inside a list item
+    ("## Why\n```\n## not\n", ["Why"]),                          # never closed: code to the end
+])
+def test_sections_fence_closes_only_on_its_own_marker(body, expected):
+    task = Task(number=1, title="t", state="open", status=None, body=body)
+    assert FACTS["sections"].read(facts(task=task, subject=task)) == expected
+
+
+def test_members_open_counts():
+    assert FACTS["members_open"].type == "int" and FACTS["members_open"].read(facts(members_open=(4, 5, 6))) == 3
+
+
+def test_condition_reads_labels():
+    task = Task(number=1, title="t", state="open", status=None, labels=("qa",))
+    assert cel.evaluate(cel.parse("'qa' in labels"), interpret.Env(facts(task=task, subject=task))) is True
+
+
+def test_unexposed_has_no_members_open():
+    assert "members_open" not in UNEXPOSED and "members_open" in FACTS
 
 
 def test_touched_cost_per_decision():

@@ -209,6 +209,7 @@ SKILL_PLACES = Table({
     "install": Leaf("str", machine=True),       # the command the owner runs to install the set for this agent
 })
 
+TAKE = ("status", "order")        # `queue.take`
 SPEC = Table({
     "skills": Table({
         "adapter": Leaf("str", enum=tuple(SKILL_SETS), description="The skill set the roles use: one of the registry's (singlepane/engine/skills.py); none = no practices."),
@@ -311,7 +312,8 @@ SPEC = Table({
         "parallel": Leaf("int", minimum=1),
         "mode": _text(enum=("always", "schedule", "pause")),
         "schedule": Leaf("list", machine=True, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
-        "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics; the rest follow
+        "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics
+        "take": Leaf("str", enum=TAKE, description="Which cards make the queue: `status` = every card in the queue status, `order` first; `order` = only the cards `queue.order` names."),
         "workflow_order": Leaf("list", machine=True, empty=True),   # the workflows in the order their woken references are stepped, whatever the repository
     }),
     "daemon": Table({
@@ -374,6 +376,7 @@ SPEC = Table({
     }),
     "repositories": Each(Table({
         "path": Leaf("str", machine=True),
+        "queue_take": Leaf("str", enum=TAKE, description="The repository's own `queue.take`."),
         "host_url": Leaf("str", machine=True, description="The Forgejo server (`https://host[:port]`) of a repository whose tracker is `forgejo:owner/name`."),
         "forgejo": Table({"parent_line": Leaf("str", description="The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`).")}),
         "engine": Leaf("str", machine=True, enum=(HANDED,),   # the handover: the engine serves this repository, the old code leaves it

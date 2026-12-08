@@ -23,6 +23,7 @@ The engine names an agent's handle and journals it before the agent starts, so a
 A step that changes the worktree (a writing role, `merge base`) pushes nothing: its result entry records `data: {commit, remote, folder}`
 (the folder's HEAD after, the remote branch head when it started) and the step `push` publishes, over that remote head and never forced;
 a question records the `commit` (and the `per` values) it was asked for, and its answer counts for them only.
+A role's started entry records the `per` values of its node, and its result takes them from there, also after a restart (not `commit`: the role makes it).
 
 A base conflict is left in the worktree by `merge base` (recorded as an aborted step, not a result); the settings route
 `base conflict` to a role (shipped: the worker), whose prompt then says it resolves the unfinished merge; `merge base`
@@ -1283,10 +1284,13 @@ def role_run(ctx, step):
         prompt = role_prompt(ctx, step, folder, bool(snapshot), selection)
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
+    bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
+             if fact != "head" and not PER[fact].at_end and PER[fact].applies(ctx.facts)}             # however long it runs
     ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **untouched_start(ctx, step, folder),
-                        **({"snapshot": snapshot} if snapshot else {})})        # known before the agent exists
+                        **({"snapshot": snapshot} if snapshot else {}),
+                        **({"per": bound} if bound else {})})        # known before the agent exists
     try:
         ctx.agent.start(step, ctx.model, folder, prompt,
                         ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
@@ -1595,7 +1599,8 @@ def record(ctx, step, done):
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
     if done.commit is not None:
         entry["commit"] = done.commit
-    if per := ctx.per(head):
+    bound = {fact: value for started in unfinished(ctx.journal.read()).get(step, ()) for fact, value in started.get("per", {}).items()}
+    if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
         entry["per"] = per
     if done.data:
         entry["data"] = redacted(ctx, step, done.data)
