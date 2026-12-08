@@ -18,6 +18,8 @@ class Live(Protocol):
     def rounds(self, role: str) -> int | None: ...          # live roles.<r>.rounds
     def setting(self, key: str) -> object: ...              # repository value; never a secret
     def setting_known(self, key: str) -> bool: ...
+    def verdicts(self, role: str) -> tuple: ...             # the results a role may return (the scheme check)
+    def writes_code(self, role: str) -> bool: ...           # whether the role writes the worktree (the scheme check)
 
 
 @dataclass(frozen=True)
