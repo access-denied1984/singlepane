@@ -16,33 +16,46 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
 
-from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentResult
+from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentError, AgentResult
 
 SELF_CGROUP, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
 LOG = logging.getLogger("singlepane.processes")
 STATE = Path.home() / ".local" / "state" / "singlepane" / "agents"
 TOKEN_ENV = "SINGLEPANE_RUN"        # the environment key that marks every process of one launch (`run_token`)
-LAUNCH_WAIT, LAUNCH_GRACE = 30, 5   # shipped `daemon.launch_wait` and `daemon.launch_grace`
+LAUNCH_WAIT, LAUNCH_GRACE, STOP_GRACE = 30, 5, 10      # shipped `daemon.launch_wait`, `daemon.launch_grace` and `daemon.stop_grace`
+VALUES_MAX = 60000                  # bytes of live-check values the capture's pipe takes before it is read (a pipe holds 64 KiB)
+LOST_CAPTURE = "the output capture ended before the agent"
 SCAN_TRIES, SCAN_PAUSE = 6, 0.02     # reads of an unreadable environ before a process is called unreadable
 NOT_STARTED = 125                   # the exit code of a wrapper that saw no `go` file: the command never ran
 
 
-def wrapper(directory, command, launch_wait=LAUNCH_WAIT):
-    """The script of a wrapper: it waits for `$<directory>/go` (the engine creates it once pid and token are recorded), at most
-    `launch_wait` seconds, then exits 125 without running anything; else it runs `command` and writes its exit code to `exit`."""
-    wait = (f't=$(($(date +%s)+{int(launch_wait)})); until [ -e "${directory}/go" ]; do '
+def waiting(directory, launch_wait):
+    """The script that waits for `$<directory>/go` (the engine creates it once pid and token are recorded), at most `launch_wait`
+    seconds, then exits 125 without running anything."""
+    return (f't=$(($(date +%s)+{int(launch_wait)})); until [ -e "${directory}/go" ]; do '
             f'[ "$(date +%s)" -lt "$t" ] || exit {NOT_STARTED}; sleep 0.05; done; ')
-    return (wait + f'rc=0; {command} || rc=$?; printf %s "$rc" > "${directory}/exit.tmp" && '
+
+
+def wrapper(directory, command, launch_wait=LAUNCH_WAIT):
+    """The script of a wrapper: it waits as `waiting` says; else it runs `command` and writes its exit code to `exit`."""
+    return (waiting(directory, launch_wait) + f'rc=0; {command} || rc=$?; printf %s "$rc" > "${directory}/exit.tmp" && '
             f'mv "${directory}/exit.tmp" "${directory}/exit"')
 
 
 def command_for(launch_wait):
     return wrapper("AGENT_DIR", '"$@"', launch_wait)
+
+
+def capture_command_for(launch_wait):
+    """The wrapper of a run under the output capture: after `go` the capture takes the place of the shell (same pid and start time), so
+    it is the leader, and it writes `exit` itself: a leader gone without `exit` is a capture that died."""
+    return waiting("AGENT_DIR", launch_wait) + 'exec "$@"'
 
 
 WRAPPER = command_for(LAUNCH_WAIT)
@@ -280,7 +293,7 @@ def task_tmpdir(folder):
 class ProcessAgent:
     def __init__(self, command, session_of, usage_of=lambda lines: None, state=None, models=None, env=None, write_args="", read_args="",
                  writes_code=lambda role: False, context=lambda provider: {}, launch_wait=LAUNCH_WAIT, launch_grace=LAUNCH_GRACE,
-                 clock=time.time):
+                 clock=time.time, stop_grace=STOP_GRACE):
         """`command`: the command line as settings data. `session_of(lines)`: the session id of the agent's output lines, or
         None. `usage_of(lines)`: the token usage of those lines (the five counts), or None. `models`: the settings' model name -> the CLI's name. `env`: variables (templates) added to the environment.
         `writes_code(role)` picks `write_args` or `read_args`; `context(provider)`: the words the provider's settings add."""
@@ -289,7 +302,7 @@ class ProcessAgent:
         self.write_args, self.read_args = write_args, read_args
         self.writes_code, self.context = writes_code, context
         self.state = Path(state) if state else STATE
-        self.launch_wait, self.launch_grace, self.clock = launch_wait, launch_grace, clock
+        self.launch_wait, self.launch_grace, self.clock, self.stop_grace = launch_wait, launch_grace, clock, stop_grace
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
     def start(self, role, model, folder, prompt, effort="medium", handle=None, env=None):
@@ -307,18 +320,45 @@ class ProcessAgent:
         info = {"pid": None, "started": None, "folder": folder, "role": role, "model": model,
                 **new_launch(self.launch_wait, self.launch_grace, self.clock)}
         write_json(home / "agent.json", info)     # before the process: a start cut off here is a lost agent, not a second one
-        with (home / "out.jsonl").open("wb") as out, (home / "err.txt").open("wb") as err:
-            process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
-                                       stdout=out, stderr=err, start_new_session=True,
-                                       env={**os.environ, **task_tmpdir(folder), **{k: v for k, v in added.items() if v}, **(env or {}), "AGENT_DIR": str(home),
-                                            TOKEN_ENV: info["run_token"]})
+        if env:
+            info["capture"] = True        # recorded with the pid
+            process = self.start_captured(home, folder, argv, {**task_tmpdir(folder), **{k: v for k, v in added.items() if v}}, env, info)
+        else:
+            with (home / "out.jsonl").open("wb") as out, (home / "err.txt").open("wb") as err:
+                process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
+                                           stdout=out, stderr=err, start_new_session=True,
+                                           env={**os.environ, **task_tmpdir(folder), **{k: v for k, v in added.items() if v}, **(env or {}), "AGENT_DIR": str(home),
+                                                TOKEN_ENV: info["run_token"]})
         record_started(home, info, process, "agent.json")
         self.children[handle] = process
         return handle
 
+    def start_captured(self, home, folder, argv, added, values, info):
+        """The run of an agent with live-check `values`, under the output capture: the values reach it over a pipe it inherits, the
+        agent's environment only; the capture is the leader of the run and writes its `exit`."""
+        payload = json.dumps({"values": values, "pythonpath": os.environ.get("PYTHONPATH")}).encode()
+        if len(payload) > VALUES_MAX:
+            raise AgentError("the live check values are too large")
+        for name in ("out.jsonl", "err.txt"):
+            (home / name).touch()
+        read, write = os.pipe()
+        try:
+            root = str(Path(__file__).resolve().parents[2])       # the capture is found whatever the folder the agent works in
+            path = os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")]))
+            command = [sys.executable, "-m", "singlepane.engine.capture", "--dir", str(home), "--values-fd", str(read), "--", *argv]
+            process = subprocess.Popen(["sh", "-c", capture_command_for(self.launch_wait), "sh", *command], cwd=folder,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       start_new_session=True, pass_fds=[read],
+                                       env={**os.environ, **added, "PYTHONPATH": path, "AGENT_DIR": str(home), TOKEN_ENV: info["run_token"]})
+            os.write(write, payload)
+        finally:
+            os.close(read)
+            os.close(write)
+        return process
+
     def poll(self, handle):
         home = self.state / handle
-        if (home / "exit").exists() or (home / "result.json").exists():
+        if (home / "result.json").exists() or (home / "exit").exists():
             return FINISHED
         if not (home / "agent.json").exists():
             return UNKNOWN
@@ -328,7 +368,32 @@ class ProcessAgent:
             child.poll()
         if info.get("pid") is None:        # the engine was cut off between the process and its record: see `launching`
             return RUNNING if launching(info, self.clock()) else FINISHED
-        return RUNNING if alive(info) else FINISHED
+        if alive(info):
+            return RUNNING
+        return self.capture_lost(home, info) if info.get("capture") else FINISHED
+
+    def capture_lost(self, home, info):
+        """A capture that ended without `exit` while processes of the run remain: they get SIGTERM, SIGKILL after `daemon.stop_grace` from
+        the first, nothing is recorded and the run is running until none is left (then `result` fails it)."""
+        found = owned(info["run_token"], launch_start(info))
+        try:
+            if not found.certain:
+                LOG.warning("capture: cannot read the environment of every process: run %s (pid %s) may still run", info["run_token"], info.get("pid"))
+                return RUNNING
+            if not found.fds:
+                return FINISHED
+            now, marker = self.clock(), home / "capture_lost"
+            if not marker.exists():
+                write_json(marker, {"at": now})
+            sent = signal.SIGKILL if now - json.loads(marker.read_text())["at"] > self.stop_grace else signal.SIGTERM
+            for fd in found.fds:
+                try:
+                    signal.pidfd_send_signal(fd, sent)
+                except ProcessLookupError:
+                    pass
+            return RUNNING
+        finally:
+            found.close()
 
     def stop(self, handle, force=False):
         """`gone`, `signalled` or `unknown` (the port, singlepane/engine/agent.py); a handle never started has nothing to stop."""
@@ -352,7 +417,7 @@ class ProcessAgent:
         code = (home / "exit").read_text().strip() if (home / "exit").exists() else None
         if code != "0":
             tail = (home / "err.txt").read_text(errors="replace")[-200:].strip()
-            reason = "agent was killed or lost" if code is None else f"agent exited with code {code}"
+            reason = (LOST_CAPTURE if info.get("capture") else "agent was killed or lost") if code is None else f"agent exited with code {code}"
             verdict, data = FAILED, {"reason": reason + (f": {tail}" if tail else "")}
         done = {"verdict": verdict, "data": data, "session": session, "usage": usage}
         with tempfile.NamedTemporaryFile("w", dir=home, delete=False) as handle_out:
@@ -375,4 +440,5 @@ def from_settings(loaded, name, session_of, usage_of=lambda lines: None, state=N
                         read_args=loaded.value(f"{base}.read_args", ""),
                         writes_code=lambda role: bool(loaded.value(f"roles.{role}.writes_code", False)),
                         context=provider_words, launch_wait=loaded.value("daemon.launch_wait", LAUNCH_WAIT),
-                        launch_grace=loaded.value("daemon.launch_grace", LAUNCH_GRACE))
+                        launch_grace=loaded.value("daemon.launch_grace", LAUNCH_GRACE),
+                        stop_grace=loaded.value("daemon.stop_grace", STOP_GRACE))
