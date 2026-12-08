@@ -23,6 +23,7 @@ from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
 from .journal import NOTICES, Journal
 from .store import NOT_READ
 from .agent import FAILED
+from .scheme_flow import SchemeFlow
 
 
 SEEN = "seen"           # the one answer to a notice
@@ -364,9 +365,12 @@ def stale_fact(engine, ref, asked, entries):
     if "commit" not in asked:
         return None
     facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
+    if isinstance(workflow, SchemeFlow):        # the question was asked by the round's pinned scheme; a pin this engine cannot serve: the current one
+        pinned = run.flow_of(engine, ref, entries)
+        workflow = workflow if isinstance(pinned, run.Outcome) else pinned
     now = {"head": facts.head, "commit": run.approved_commit(workflow, engine, facts, asked["asked"])}
     now.update({fact: PER[fact](facts, workflow.round_of(facts, entries)[0]) for fact in (asked.get("per") or {})
-                if fact in workflow.per_facts() and PER[fact].answers_stale})
+                if fact not in now and fact in workflow.per_facts() and PER[fact].answers_stale})    # `commit` of `per` is not the approved one
     return next((fact for fact, value in now.items()
                  if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)
 
