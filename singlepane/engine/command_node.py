@@ -77,10 +77,9 @@ def run(ctx, node):
     ctx.journal.append({"started": node.id, "handle": handle, "runs": "command", "folder": str(folder), "head": ctx.facts.head,
                         "branch": ctx.branch, "source": "engine", **({"per": bound} if bound else {})})      # known before the process exists
     try:
-        runner.start_argv(handle, folder, argv, env)
+        runner.start_argv(handle, folder, argv, env, given)
     except (OSError, ValueError) as error:         # its text may quote a word of the command
         return Done("failed", {"exit": None, "tail": "", "reason": f"the command was not started: {error.__class__.__name__}"})
-    processes.write_hidden(runner.state / handle, given)
     return Pending(f"command {handle}", started=True)
 
 
@@ -92,15 +91,32 @@ def _tail(ctx, node, home, folder):
         given = _given(node, folder)
     except Unresolved:
         given = None
-    if given is None or (given and not ((home / processes.HIDDEN_FILE).exists() and processes.hidden_unchanged(home, given))):
+    if given is None or not ((home / processes.HIDDEN_FILE).exists() and processes.hidden_unchanged(home, given)):
         processes.scrub_file(out, None)
         return settings_view.MASK
     text = out.read_text(errors="replace") if out.exists() else ""
-    hidden = {form for value in {*_settings_secrets(ctx.loaded), *given.values()} for form in (value, value.strip()) if form.strip()}
+    return _mask(out, text, {*_settings_secrets(ctx.loaded), *given.values()})[-TAIL:]
+
+
+def _mask(out, text, values):
+    """`text` of the file `out` as it may be shown; the file is rewritten when it holds one of `values`."""
+    hidden = {form for value in values for form in (value, value.strip()) if form.strip()}
     shown = settings_view.redact(text, hidden)
     if shown != text:
         processes.scrub_file(out, list(hidden))
-    return shown[-TAIL:]
+    return shown
+
+
+def scrub_stopped(loaded, home):
+    """The output of a run the owner stopped, which no result reads: deleted when the process was given a secret, else masked. A folder
+    without `hidden.json` is not a run of a command node."""
+    if not (home / processes.HIDDEN_FILE).exists():
+        return
+    out = home / "out.txt"
+    if not processes.hidden_unchanged(home, {}):        # it lists a value
+        processes.scrub_file(out, None)
+    elif out.exists():
+        _mask(out, out.read_text(errors="replace"), _settings_secrets(loaded))
 
 
 def recover(ctx, node, started):
@@ -124,6 +140,7 @@ def recover(ctx, node, started):
     if (lost or found.get("timeout")) and runner.stop(handle, force=True) != "gone":
         return Pending(f"command {handle} is being killed")      # no result and no second run while a process of it runs
     if lost and not found.get("timeout"):
+        _tail(ctx, node, runner.state / handle, info["folder"])       # run again: nothing reads this output, so it is scrubbed now
         return None
     result = "ok" if found["exit"] == 0 else "timeout" if found.get("timeout") else "failed"
     data = {"exit": found["exit"], "tail": _tail(ctx, node, runner.state / handle, info["folder"])}

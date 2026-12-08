@@ -246,3 +246,60 @@ def test_an_unknown_word_is_a_load_error_naming_the_node(tmp_path, word, extra):
 def test_a_command_with_nothing_to_run_is_a_load_error(tmp_path):
     with pytest.raises(settings.SettingsError, match="nodes.run it run:"):
         load(tmp_path, [])
+
+
+GIVEN = "s3cret-value-91"
+PRINTS = "import os, sys\nprint(os.environ['API_TOKEN'], flush=True)\n"
+
+
+def kept(tmp_path):
+    """What the files of the runs hold."""
+    return "".join(p.read_text() for p in (tmp_path / "checks").glob("*/*") if p.is_file())
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_a_secret_variable_gone_at_recover_withholds_the_output(tmp_path, monkeypatch, crash):
+    monkeypatch.setenv("API_TOKEN", GIVEN)
+    world, engine = command(tmp_path, python(PRINTS), extra='env = ["API_TOKEN"]\n')
+    real = engine.command.start_argv
+
+    def start_then_die(*args):
+        real(*args)
+        raise Crash()
+
+    if crash:
+        monkeypatch.setattr(engine.command, "start_argv", start_then_die)
+        with pytest.raises(Crash):
+            run.step(engine, REF)
+    else:
+        run.step(engine, REF)
+    engine.command = CommandCheck(state=tmp_path / "checks")        # a restarted daemon, without the variable
+    wait_for(lambda: engine.command.poll(handles(engine)[0]) == "finished")
+    monkeypatch.delenv("API_TOKEN")
+    entry = finish(engine)
+    assert entry["data"] == {"exit": 0, "tail": "***"}
+    assert GIVEN not in json.dumps(journal(engine)) and GIVEN not in kept(tmp_path)
+
+
+def test_a_lost_run_that_is_started_again_leaves_no_secret_on_disk(tmp_path, monkeypatch):
+    monkeypatch.setenv("API_TOKEN", GIVEN)
+    code = PRINTS + COUNT + "\nimport signal\nif len(open('count').read()) == 1: os.kill(os.getppid(), signal.SIGKILL)"
+    world, engine = command(tmp_path, python(code), extra='env = ["API_TOKEN"]\n')
+    assert finish(engine)["result"] == "ok" and len(handles(engine)) == 2
+    assert GIVEN not in kept(tmp_path)
+
+
+@pytest.mark.parametrize("extra, other", [('env = ["API_TOKEN"]\n', ""),
+                                          ('env = ["PLAIN"]\n', f'[agents.codex.env]\nOTHER = "{GIVEN}"\n')])
+def test_a_stopped_run_leaves_no_secret_on_disk(tmp_path, monkeypatch, extra, other):
+    monkeypatch.setenv("API_TOKEN", GIVEN)
+    monkeypatch.setenv("PLAIN", GIVEN)
+    name = extra.split('"')[1]
+    code = f"import os, time\nprint(os.environ['{name}'], flush=True)\ntime.sleep(60)"
+    world, engine = command(tmp_path, python(code), extra=extra, other=other)
+    run.step(engine, REF)
+    wait_for(lambda: GIVEN in kept(tmp_path))
+    stopping = {"stopping": [{"step": NODE, "handle": handles(engine)[0]}]}
+    wait_for(lambda: run.stop_handles(engine, journal(engine), stopping, True) == ["gone"])
+    assert run.scrub_stopped(engine, journal(engine), stopping)
+    assert GIVEN not in kept(tmp_path)

@@ -41,11 +41,13 @@ class CommandCheck:
         self.launch_wait, self.launch_grace, self.clock = launch_wait, launch_grace, clock
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
-    def start_argv(self, handle, folder, argv, env):
+    def start_argv(self, handle, folder, argv, env, given=None):
         """As `start`, for a program and its arguments: no shell parses them and the process gets `env` and `RUN_DIR` only. `RUN_DIR`
-        is also what marks its processes (`stop`, `kill`). The words and `env` may hold secrets: `run.json` keeps neither."""
+        is also what marks its processes (`stop`, `kill`). The words and `env` may hold secrets: `run.json` keeps neither. `hidden.json`
+        records `given`, the values not to be shown, before there is a run to recover (processes.write_hidden)."""
         home = self.state / handle
         home.mkdir(parents=True)
+        processes.write_hidden(home, given or {})
         info = {"pid": None, "started": None, "folder": str(folder), **new_launch(self.launch_wait, self.launch_grace, self.clock),
                 "run_token": str(home), "token_env": "RUN_DIR"}
         write_json(home / "run.json", info)

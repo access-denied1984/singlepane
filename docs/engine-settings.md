@@ -49,7 +49,9 @@ so a key with one is quoted: `workflows.task.edges."reviewer: no_go".to = "@owne
 - A `command` node runs `run`, a program and its arguments, in the task's worktree; no shell parses them. The words `{folder}`, `{branch}`,
   `{head}`, `{ref}`, `{file:PATH}` (the file's content) and `{env:NAME}` are replaced; another `{word}`, or a `NAME` that `env` does not list,
   is a load error. The process gets the daemon's variables `env` names and `RUN_DIR`, nothing else (list `PATH` or `HOME` if it needs them).
-  The results are `ok` (exit 0), `failed` and `timeout` (it ran longer than `timeout` seconds; without the key there is no limit), with
+  The results are `ok` (exit 0), `failed` and `timeout` (killed because it was still running after `timeout` seconds when the engine next
+  looked, so one that ended before that look is `ok` or `failed`; without the key there is no limit; a child started without `RUN_DIR`
+  in its environment is not found and survives a timeout or a stop), with
   `data: {exit, tail}`; an output that holds a secret is `***`. The node needs `repeat = "safe"` or a `done_when`: a run that left no
   result is started again, and a true `done_when` is `ok` without a process.
 

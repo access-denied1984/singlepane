@@ -1599,13 +1599,18 @@ def stop_handles(engine, entries, stopping, force):
 
 
 def scrub_stopped(engine, entries, stopping):
-    """Whether the agent folders of the handles a stop lists are scrubbed (the live-check values read as the step's role would have them)."""
+    """Whether the agent folders of the handles a stop lists are scrubbed (the live-check values read as the step's role would have them);
+    the output of a command node's run is scrubbed here too."""
+    from . import command_node          # it imports this module
     scrub = getattr(engine.agent, "scrub", None)
-    if scrub is None:
-        return True
     found = True
     for item in stopping["stopping"]:
         if runs_of(entries, item["step"], item["handle"]) != "agent":
+            state = getattr(command_runner(engine), "state", None)
+            if state is not None:
+                command_node.scrub_stopped(engine.loaded, state / item["handle"])
+            continue
+        if scrub is None:
             continue
         try:
             values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine), item["step"])
