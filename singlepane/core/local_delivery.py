@@ -352,11 +352,6 @@ def author_of(project):
     return project.commit_author or project.identity
 
 
-def identity_args(project):
-    found = re.fullmatch(r"\s*(?P<name>.+?)\s*<(?P<email>[^>]+)>\s*", author_of(project) or "")
-    return ["-c", f"user.name={found['name']}", "-c", f"user.email={found['email']}"] if found else []
-
-
 def merged_in(repo, target, head):
     """The merge commit on the target's first-parent line that brought `head` in, or None. Read from Git only: what a
     crashed pass did is found, not remembered. A head that is merely an ancestor of the target (a card with no commit
@@ -417,10 +412,9 @@ def merge_locked(project, s, head, title, reference):
     if branch != target:
         return "wait", say("ld_wrong_branch", branch=branch or say("ld_detached"), target=target)
     before = git(repo, "rev-parse", target)
-    from . import group_delivery
-    env = group_delivery.env_of(author_of(project), project.utc)     # GIT_AUTHOR_* in the environment beat `-c user.*`
-    merge = subprocess.run(["git", "-C", str(repo), *identity_args(project), "merge", "--no-ff", "-m",
-                            f"Merge {reference}: {title}", head], capture_output=True, text=True, env=env)
+    from . import group_delivery        # the environment names the author: an inherited GIT_AUTHOR_* beats `-c user.*`
+    merge = subprocess.run(["git", "-C", str(repo), "merge", "--no-ff", "-m", f"Merge {reference}: {title}", head],
+                           capture_output=True, text=True, env=group_delivery.env_of(author_of(project), project.utc))
     if merge.returncode == 0:
         return "merged", git(repo, "rev-parse", target)
     files = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=U"], capture_output=True,

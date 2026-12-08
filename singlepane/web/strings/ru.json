@@ -54,6 +54,7 @@
   "report.owner_answers": "Ответов владельца: {count}",
   "report.gave_up": "Отказались",
   "report.none": "нет",
+  "report.failed": "Не удалось прочитать отчёт",
   "chat.placeholder": "сообщение агенту",
   "chat.failed": "не удалось",
   "settings.group.look": "Вид",

@@ -787,8 +787,8 @@ class Author(LocalCase):
         import dataclasses
         self.project = dataclasses.replace(self.project, commit_author="bot <bot@localhost>")
         self.finish_work()
-        names = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
-        with mock.patch.dict(os.environ, {name: "other@localhost" for name in names}):
+        inherited = {f"GIT_{who}_{what}": "other@localhost" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        with mock.patch.dict(os.environ, inherited):
             self.assertEqual(self.deliver(), "MERGED")
         self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", self.merges()[0]),
                          "bot <bot@localhost>|bot <bot@localhost>")

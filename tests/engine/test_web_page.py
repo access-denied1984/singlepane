@@ -399,6 +399,11 @@ def test_report_reads_this_week_and_keeps_the_old_sections(report_screen):
     assert "task one" in report_screen["done_row"] and "The epic" in report_screen["epic_row"]
 
 
+def test_report_page_shows_error_on_500(report_screen):
+    assert report_screen["failed"] == {"error": True, "title": True, "stale": False, "segments": 4}
+    assert report_screen["recovered"]
+
+
 def test_report_rows_open_the_task_page(report_screen):
     assert report_screen["row_opens"] == ["task", "o/r#1"]
 
