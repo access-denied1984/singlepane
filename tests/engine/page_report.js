@@ -155,6 +155,18 @@ const click = async (n) => { await n.listeners.click({ stopPropagation() {} }); 
   w = await start(none); root = await render(w);
   out.scope_without_fixes = text(root).includes(en["report.fixes_scope"]);
 
+  // --- a read that fails: the page shows the error, not what the tab before it left; the period can still be changed
+  let failing = true;
+  w = await start(() => { if (failing) throw new Error("internal error: boom"); return BASE(); });
+  root = node("main", {});
+  root.append(el("p", {}, "left by another tab"));
+  await w.PAGES.report.render(root); await settle();
+  out.failed = { error: text(root).includes("internal error: boom"), title: text(root).includes(en["report.failed"]), stale: text(root).includes("left by another tab"),
+                 segments: tagged(root, "ion-segment-button").length };
+  failing = false;
+  await choose(root, "day");
+  out.recovered = text(root).includes("task one") && !text(root).includes("internal error: boom");
+
   // --- Russian
   strings.setStrings(ru, en);
   w = await start(); root = await render(w);
