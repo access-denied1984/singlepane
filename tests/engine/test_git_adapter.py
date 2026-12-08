@@ -295,3 +295,13 @@ def test_checkout_commit_refuses_a_commit_the_ref_does_not_hold(world, tmp_path)
     with pytest.raises(ValueError, match="0{40}"):
         git.checkout_commit("pull/1/head", "0" * 40, str(tmp_path / "work" / "review-1"))
     assert not (tmp_path / "work" / "review-1").exists()
+
+
+def test_changed_paths_three_dot(world):
+    repo, origin, git = world
+    run(repo, "checkout", "-b", "feat")
+    (repo / "a").mkdir()
+    commit(repo, "a/x.js")
+    run(repo, "checkout", "master")
+    commit(repo, "later.txt")       # the base moved on: its own change is not the branch's
+    assert git.changed_paths("master", "feat") == ["a/x.js"]
