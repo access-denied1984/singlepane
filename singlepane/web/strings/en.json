@@ -49,6 +49,7 @@
   "report.owner_answers": "Owner answers: {count}",
   "report.gave_up": "Gave up",
   "report.none": "none",
+  "report.failed": "The report could not be read",
   "chat.placeholder": "message to the agent",
   "chat.failed": "failed",
   "settings.group.look": "Look",
