@@ -204,6 +204,7 @@ class Tracker(Protocol):
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
     def epic(self, id: str) -> Epic: ...                              # TrackerError when it cannot be read
     def epic_tasks(self, id: str) -> list[int]: ...                  # the numbers of the tasks an epic groups, open or closed; [] for an id that is no epic
+    def epic_members(self, id: str) -> list[Task]: ...               # the tasks an epic groups, open or closed, in the tracker's order, with the row counts it gives; [] for an id that is no epic; TrackerError on a failed read
     def epic_of(self, number: int) -> str | None: ...                # the id of the epic the task is a sub-task of; None for a task in none; TrackerError on a failed read
     def set_epic_status(self, id: str, event: str) -> bool: ...      # as `set_status`, for an epic
     def close_epic(self, id: str, reason: str) -> bool: ...          # as `close`, for an epic
