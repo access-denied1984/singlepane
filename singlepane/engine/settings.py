@@ -219,6 +219,7 @@ SPEC = Table({
     }),
     "report": Table({
         "reading_interval": Leaf("int", minimum=1),                          # seconds: a subscription's windows are written to providers.jsonl at most this often per provider
+        "reading_reuse": Leaf("int", minimum=0),                             # seconds: a recorded reading this young is used for a choice instead of running the reader; 0 reads every time
         "readings_keep": Leaf("int", minimum=1),                             # days of providers.jsonl kept
         "review_steps": Leaf("list", description="The role steps whose first result in a round counts as the first review (accepted when it is one of the role's `passes`)."),
         "fix_labels": Leaf("list", empty=True, description="The tracker labels that mark a task as a fix; the report counts the ones opened in its period."),
