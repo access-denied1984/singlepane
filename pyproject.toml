@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["gherkin-official>=43.1"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist", "jsonschema>=4", "pytest-bdd==9.0.1"]
+test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4", "pytest-bdd==9.0.1"]
 
 [project.scripts]
 singlepane = "singlepane.cli:main"
@@ -29,6 +29,8 @@ addopts = "-n auto"             # parallel by default; `-n 0` (or `-p no:xdist`)
 # the suite of tools/test-affected too: python3 -m unittest discover -s tools/test-affected-tests
 norecursedirs = ["extras", "test-affected-tests"]
 pythonpath = ["."]
+timeout = 120                    # seconds per test; a machine overrides it with PYTEST_TIMEOUT=<s>, a test with @pytest.mark.timeout(<s>)
+timeout_method = "signal"        # fails only that test; also stops a long regex, which `thread` cannot interrupt
 
 [tool.setuptools.package-data]
 singlepane = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.toml", "engine/*.json", "engine/roles/*.md", "web/*", "web/*/*", "web/vendor/*/*", "web/vendor/ionic/svg/*"]
