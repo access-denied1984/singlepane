@@ -213,13 +213,19 @@ REVIEW_CHECKOUT = "review checkout"
 CLOSE = "close task"        # closes the merged task in the tracker, with the reason of the setting `close_reason`
 
 
+def needs_of(item):
+    """The indices a part of a `split` verdict waits for: the integers of its `needs`."""
+    found = item.get("needs")
+    return [n for n in found if isinstance(n, int) and not isinstance(n, bool)] if isinstance(found, list) else []
+
+
 def split_tasks(entries):
     """The tasks the last `split` verdict listed: `[{title, body}]` (a plain string is a title); [] when it listed none."""
     for entry in reversed(entries):
         found = (entry.get("data") or {}).get("tasks") if entry.get("result") == "split" else None
         if isinstance(found, list):
-            tasks = [{"title": item, "body": ""} if isinstance(item, str) else
-                     {"title": item.get("title"), "body": item.get("body") or ""} for item in found
+            tasks = [{"title": item, "body": "", "needs": []} if isinstance(item, str) else
+                     {"title": item.get("title"), "body": item.get("body") or "", "needs": needs_of(item)} for item in found
                      if isinstance(item, str) or isinstance(item, dict)]
             return [task for task in tasks if isinstance(task["title"], str) and task["title"].strip()]
     return []
@@ -267,11 +273,40 @@ def write_members(ctx, what):
     return Done("partial", {"failed": failed}, note=f"{len(failed)} of the epic's tasks were not written") if failed else Done("ok")
 
 
+PART_QUEUED = "queue"      # the event of the settings' status of a part: the queue itself holds a task back while a blocker is open, so a part that needs others is queued too
+
+
 def run_split(ctx, node):
+    """The parts enter the queue in order: a blocker for each of a part's `needs`, every task the split task blocks blocked by every part, every part queued (one with `needs` waits on its blockers there), then the split task closed. Each write is read back; the ones that failed make the result `partial` (written
+    again at the next step: what is already as wanted is skipped), and the split task stays open until every write stands."""
     tasks = split_tasks(ctx.entries)
     if not tasks:
         return Aborted("the split lists no tasks: data.tasks of the role's verdict is empty")
-    return Done("ok", {"tasks": ctx.tracker.split(ctx.task.number, tasks)})
+    parts = ctx.tracker.split(ctx.task.number, tasks)
+    edges = [(parts[i], parts[need]) for i, task in enumerate(tasks) for need in task["needs"] if 0 <= need < len(parts) and need != i]
+    edges += [(dependent, part) for dependent in ctx.tracker.blocking(ctx.task.number) for part in parts]
+    failed = []
+
+    def attempt(what, write, stands):
+        try:
+            write()
+            if not stands():
+                raise RuntimeError(f"{what} was not read back")
+        except guard.Forbidden:
+            raise
+        except Exception as error:      # a tracker write or read failed: the others still go, this one is tried again
+            failed.append({"task": what, "reason": str(error)})
+
+    for number, blocker in edges:
+        attempt(f"#{number} blocked by #{blocker}", lambda: ctx.tracker.add_blocker(number, blocker), lambda: blocker in ctx.tracker.blockers(number))
+    for part in parts:
+        attempt(f"#{part} status", lambda part=part: ctx.tracker.set_status(part, PART_QUEUED),
+                lambda part=part: ctx.tracker.task(part).status == ctx.tracker.statuses[PART_QUEUED])
+    if failed:
+        return Done("partial", {"tasks": parts, "failed": failed}, note=f"{len(failed)} writes of the split were not made")
+    reason = "split into " + ", ".join(f"#{part}" for part in parts)
+    attempt("the split task closed", lambda: ctx.tracker.close(ctx.task.number, reason), lambda: ctx.tracker.task(ctx.task.number).state == "closed")
+    return Done("partial", {"tasks": parts, "failed": failed}, note="the split task was not closed") if failed else Done("ok", {"tasks": parts})
 
 
 def run_close(ctx, node):      # a task the code host closed with the merge is left as it is
@@ -1023,8 +1058,9 @@ WORKS = "Commit your work in the folder; do not push it and do not touch the tra
 READS = "Change nothing: the change is the commits of the branch against the base (git diff {base_ref}...HEAD)."
 
 
-SPLIT_NOTE = (' With the verdict "split" the data is {{"tasks": [{{"title": "...", "body": "..."}}, ...]}}: the parts, each a '
-              "task of its own; the owner is asked, and on yes they are created as sub-tasks of this one.")
+SPLIT_NOTE = (' With the verdict "split" the data is {{"tasks": [{{"title": "...", "body": "...", "needs": [0]}}, ...]}}: the parts, each a '
+              "task of its own (\"needs\" is optional: the 0-based indices in this list of the parts it waits for; a part without it can run at once); the owner is asked, "
+              "and on yes they are created as sub-tasks of this one.")
 
 
 REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for the owner) and "replies": {"<thread id>": "<your reply>"}, one text '

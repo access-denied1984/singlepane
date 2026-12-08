@@ -261,7 +261,7 @@ def _replay(workflow, journal):
             continue
         if step == SPLIT_TASK:                  # the engine's own: the split is made, so the task ends
             if result == "ok":
-                state.end, state.effect = "split into sub-tasks", None
+                state.end, state.effect = SPLIT_END, None
                 break
             continue
         if step not in steps:
@@ -332,6 +332,9 @@ def _fresh(workflow, step, entry, facts, journal):
                for fact, listed in workflow.per.items() if step in listed)
 
 
+SPLIT_END = "split into sub-tasks"      # the end of a task whose split was made (`split task` closes it)
+
+
 def waiting(workflow, decision):
     return isinstance(decision, Wait) and decision.step in {f"{step}: {fact}" for step, named in workflow.waits.items() for fact in fact_list(named)}
 
@@ -343,7 +346,7 @@ def decide(workflow, facts, journal):
     state = _replay(workflow, entries)
     finals = [step for step in workflow.steps if workflow.spec(step).final]
     merged = any(step in state.done and (state.done[step][1] or _unanswered(workflow, facts, state, entries, step)) for step in finals)      # a delivery nobody could vouch for (`unchecked`) is a question, not a closed task
-    if facts.closed and not merged:        # closed by hand; closed by its own PR's merge, the end steps still run
+    if facts.closed and not merged and state.end != SPLIT_END:        # closed by hand; closed by its own PR's merge, the end steps still run; closed by the split itself, the split is the end
         return End("task closed")
     if stopped:
         return stopped

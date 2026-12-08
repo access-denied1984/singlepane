@@ -58,6 +58,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Host.threads` — existing fake of tests/engine/test_run.py; a thread is a `Thread` of tests/engine/test_pr_comments.py
 
 ## Tracker
+- `Tracker.blocking` — fake of tests/engine/golden/world.py (no open task waits on the task under test)
 - `Tracker.blockers` — existing fake of tests/engine/test_stack.py (the open blockers)
 - `Tracker.close` — existing fake of tests/engine/test_run.py
 - `Tracker.close_epic` — existing fake of tests/engine/numbered.py (closes the epic as a task)

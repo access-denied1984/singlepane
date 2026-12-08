@@ -53,7 +53,7 @@ class Tracker(Numbered):
     def __init__(self, w): self.w = w
 
     def task(self, number):
-        return Task(number, f"task {number}", self.w.states[number], "queue", f"https://t/{number}", "body")
+        return Task(number, f"task {number}", self.w.states.get(number, "open"), "queue", f"https://t/{number}", "body")
 
     def queue_candidates(self):
         if self.w.queued is not None:
@@ -65,9 +65,17 @@ class Tracker(Numbered):
             raise RuntimeError(self.w.unreadable)
         return [b for b in self.w.blockers[number] if self.w.states[b] == "open"]
 
+    def blocking(self, number): return []
     def epic_tasks(self, number): return self.w.members.get(number, [])
     def mentions(self, me, since): return []
+    statuses = {"queue": "queue"}
+
     def set_status(self, number, event): return True
+    def add_blocker(self, number, blocker):
+        self.w.blockers.setdefault(number, []).append(blocker)
+        self.w.states.setdefault(number, "open")
+        return True
+
     def closing_reference(self, number): return f"Closes #{number}"
 
     def close(self, number, reason):
