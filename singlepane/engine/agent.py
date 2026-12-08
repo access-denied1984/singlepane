@@ -10,6 +10,10 @@ FAILED = "failed"
 RUNNING, FINISHED, UNKNOWN = "running", "finished", "unknown"
 
 
+class AgentError(Exception):
+    """An agent adapter cannot do what was asked (`env` it does not support): the role is not started."""
+
+
 Stopped = Literal["gone", "signalled", "unknown"]
 
 
@@ -21,8 +25,10 @@ class AgentResult(TypedDict):
 
 
 class Agent(Protocol):
-    def start(self, role: str, model: str, folder: str, prompt: str, effort: str = "medium", handle: str | None = None) -> str:
-        """Starts `role` on `model` (`provider:model`) with `effort` in `folder`; returns the handle. The engine may choose the
+    def start(self, role: str, model: str, folder: str, prompt: str, effort: str = "medium", handle: str | None = None,
+              env: dict[str, str] | None = None) -> str:
+        """Starts `role` on `model` (`provider:model`) with `effort` in `folder`, `env` added to its environment (an adapter that cannot
+        raises `AgentError("env not supported")`); returns the handle. The engine may choose the
         handle (and journal it before it starts): the agent then runs under it, and a handle already used is refused."""
         ...
 
