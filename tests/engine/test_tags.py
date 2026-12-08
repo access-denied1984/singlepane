@@ -5,6 +5,7 @@ from singlepane.engine import flow as flow_module
 from singlepane.engine import run, scheme_check, tags, works_on
 from singlepane.engine.decide import Workflow
 from tests.engine.golden import oracle
+from tests.engine.test_run import LOADED
 
 UNTAGGED = SimpleNamespace(tags=lambda node: frozenset())
 TASK = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
@@ -47,6 +48,53 @@ def test_journalled_target_reads_the_target_journal_tag():
 def test_an_unlisted_tag_is_a_scheme_check_warning(monkeypatch):
     assert set(tags.TAGS) >= {"target_journal", "publishes", "head_made", "delivers", "final", "pr_summary", "pr_checks", "pr_review", "code_host"}
     assert scheme_check._tags() is tags.TAGS
+
+
+# ---- the report and the PR body read tags (25b)
+
+AT = "2026-12-02T10:00:00+00:00"
+
+
+def weekly(by_ref, tags_of):
+    from datetime import timedelta, timezone
+    from singlepane.engine import report
+    return report.week(by_ref, "2026-W49", timezone(timedelta(hours=1)), roles=["worker", "reviewer"], tags_of=tags_of)
+
+
+def test_report_counts_merged_by_the_delivers_tag():
+    local = {"at": AT, "step": "merge locally", "result": "ok"}
+    renamed = {"at": AT, "step": "land it", "result": "ok"}
+    tags = lambda node: frozenset({"delivers"}) if node in ("merge locally", "land it") else frozenset()
+    found = weekly({"a/b#1": [local], "a/b#2": [renamed], "a/b#3": [{**local, "step": "merge"}]}, lambda ref: tags)
+    assert [m["ref"] for m in found["merged"]] == ["a/b#1", "a/b#2"]
+    shipped = lambda ref: run.flow_of_settings(LOADED, "task").tags
+    assert [m["ref"] for m in weekly({"a/b#1": [{**local, "step": "merge"}]}, shipped)["merged"]] == ["a/b#1"]
+
+
+def test_the_report_figures_are_unchanged_on_the_synthetic_task_journals():
+    from tests.engine.golden import corpus
+    by_ref = {f"a/b#{j.name}": [{**e, "at": AT} if e.get("at") == "<at>" else e for e in j.entries]
+              for j in corpus.synthetic_journals() if j.workflow == "task"}
+    found = weekly(by_ref, lambda ref: run.flow_of_settings(LOADED, "task").tags)
+    assert [m["ref"] for m in found["merged"]] == [f"a/b#{n}" for n in (
+        "checks-failed", "crash-merge-started", "epic-member-skips-statuses", "merge-behind", "owner-no", "push-moved", "review-no-go-twice",
+        "reviewer-limit-accept", "reviewer-limit-more", "threads-hold-merge", "usual")]
+    assert len(found["ended"]) == 16 and found["rounds"] == {"reviewer": 5, "worker": 7}
+    assert found["owner_answers"] == 32 and found["gave_up"] == []
+
+
+def test_pr_body_reads_by_tag():
+    from singlepane.engine import pr_body
+    task = SimpleNamespace(url="https://t/7", title="t")
+    entries = [entry("build", "done", summary="added power()"), entry("verify", "passed", command="pytest", exit=0, tail="ok"),
+               {**entry("critic", "go"), "head": "h"}, {**entry("verify", "passed", command="pytest", exit=0, tail="ok"), "head": "h"}]
+    renamed = {"build": {"pr_summary"}, "verify": {"pr_checks"}, "critic": {"pr_review"}}
+    flow = SimpleNamespace(tags=lambda node: frozenset(renamed.get(node, ())))
+    body = pr_body.render("{summary}|{checks}|{review}", entries, "h", task, "", 20, "/w", "/h", flow)
+    assert body == "added power()|`pytest`: passed (exit 0)\n```\nok\n```|go\n"
+    same = [{**e, "step": {"build": "worker", "verify": "checks", "critic": "reviewer"}[e["step"]]} for e in entries]
+    assert pr_body.render("{summary}|{checks}|{review}", same, "h", task, "", 20, "/w", "/h", TASK) == body
+    assert pr_body.render("{summary}", same, "h", task, "", 20, "/w", "/h", UNTAGGED) == "none\n"
 
 
 def tagged_flow(**by_node):
