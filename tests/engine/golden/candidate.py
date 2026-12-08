@@ -7,7 +7,8 @@ from singlepane.engine import interpret, scheme, scheme_check
 from singlepane.engine.ports import Facts
 from tests.engine.golden import compare, oracle
 
-SCHEMES = {name: Path(__file__).parent / "schemes" / f"{name}.toml" for name in ("mention", "pr review", "pr comments", "task local", "epic local", "epic")}
+SCHEMES = {name: Path(__file__).parent / "schemes" / f"{name}.toml" for name in ("mention", "pr review", "pr comments", "task local", "epic local", "epic", "task")}
+NOT_COMPARED = ("task",)      # no comparison with the old engine (decision 2026-12-08): staged, never a golden candidate
 
 
 class OracleLive:
@@ -65,7 +66,8 @@ def register(workflow, path):
 
 def register_staged():
     for workflow, path in SCHEMES.items():
-        register(workflow, path)
+        if workflow not in NOT_COMPARED:
+            register(workflow, path)
 
 
 register_staged()

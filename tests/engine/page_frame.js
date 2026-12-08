@@ -133,6 +133,11 @@ async function world(failing) {
   await w.press("settings");
   out.reread = { page: w.page(), busy: w.busy() };
   await release();
+  await w.press("report");
+  release = w.hold("/api/settings");
+  await w.press("settings");
+  out.returned = w.page();
+  await release();
 
   // a screen's own re-render (a segment) is a render of the frame: it takes a token, and its failure is the error state
   w = await world();

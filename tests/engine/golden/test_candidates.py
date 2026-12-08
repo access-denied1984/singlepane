@@ -1,15 +1,16 @@
-"""The staged schemes `mention`, `pr review`, `pr comments` (task 18), `task local` and `epic local` (task 20), `epic` (task 21) as candidates against the old engine."""
+"""The staged schemes `mention`, `pr review`, `pr comments` (task 18), `task local` and `epic local` (task 20), `epic` (task 21) as candidates against the old engine; `task` (task 22) is staged only."""
 import tomllib
 
 from singlepane.engine import scheme, scheme_check
 from tests.engine.golden import candidate, compare, corpus
 from tests.engine.golden.candidate import SCHEMES, SchemeCandidate, live
 
-WORKFLOWS = ("mention", "pr review", "pr comments", "task local", "epic local", "epic")
+WORKFLOWS = ("mention", "pr review", "pr comments", "task local", "epic local", "epic")      # compared with the old engine
+STAGED = (*WORKFLOWS, "task")
 
 
 def test_the_staged_schemes_pass_scheme_check():
-    for name in WORKFLOWS:
+    for name in STAGED:
         table = tomllib.loads(SCHEMES[name].read_text(encoding="utf-8"))["workflows"][name]
         problems = scheme_check.check(scheme.parse(name, table), live())
         assert [p for p in problems if p.level == "error"] == []
@@ -65,6 +66,12 @@ def test_the_local_schemes_set_status_by_action_arguments():
     assert (epic["tasks status: done"]["args"], epic["close tasks"]["args"]) == ({"what": "done"}, {"what": "closed"})
 
 
+def test_task_is_staged_and_not_compared_with_the_old_engine():
+    assert SCHEMES["task"].name == "task.toml"
+    candidate.register_staged()
+    assert "task" not in compare.CANDIDATES
+
+
 def after_gates(loaded, gate):
     """The first node behind `gate` that is not a gate itself."""
     node = gate.id
@@ -76,13 +83,13 @@ def after_gates(loaded, gate):
 def test_a_gate_before_a_delivering_step_is_interruptible_only_for_checks_and_checkout():
     """D3: the merge gate holds the run (a question or an interrupt waits behind it); only the checkout gate lets an interrupt through."""
     seen = 0
-    for name in WORKFLOWS:
+    for name in STAGED:
         loaded = scheme.parse(name, tomllib.loads(SCHEMES[name].read_text(encoding="utf-8"))["workflows"][name])
         for gate in (n for n in loaded.nodes.values() if n.kind == "wait"):
             if "delivers" in loaded.nodes[after_gates(loaded, gate)].tags:
                 seen += 1
                 assert gate.interruptible == ("checkout_busy" in gate.until), f"{name}: {gate.id}"
-    assert seen == 5
+    assert seen == 6
 
 
 def test_epic_pushes_per_commit_and_opens_a_pull_request_behind_a_gate():

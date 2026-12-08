@@ -51,7 +51,7 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
 
   async function queue(list) {
     const found = await SP.get("/api/queue");
-    const settings = await SP.get("/api/settings");
+    const settings = await SP.get("/api/settings?section=queue");
     const queued = list.filter((task) => task.kind === "queued");
     const windows = (settings.sections.find((section) => section.path === "queue.schedule") || {}).value || [];
     const edit = (change) => guard(async () => { await SP.put("/api/queue", change); await refresh(); });
