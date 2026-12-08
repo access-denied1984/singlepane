@@ -22,7 +22,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import agents, api_json, events, inbox
+from . import agents, api_json, events, inbox, processes
 from .journal import Journal, state_root
 
 QUEUED, SENDING, REPLIED, FAILED = "queued", "sending", "replied", "failed"
@@ -129,8 +129,8 @@ def flushing(box):
 def run_command(engine, model, session, folder, text):
     """`(reply, error)` of one message sent through the chosen adapter's `chat_send`."""
     argv = agents.chat_argv(engine.loaded, model, session, text)
-    env = {**os.environ, **agents.agent_env(engine.loaded, model)}
     cwd = folder if folder and Path(folder).is_dir() else None
+    env = {**os.environ, **(processes.task_tmpdir(cwd) if cwd else {}), **agents.agent_env(engine.loaded, model)}
     try:
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, cwd=cwd)
     except OSError as error:
