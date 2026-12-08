@@ -175,6 +175,23 @@ or `daemon.setup_timeout` seconds (shipped 600; the process group is killed) rec
 then the inbox says `setup: gave up`. A Stop during `setup` stops its process group before anything is cleaned up. The
 public listener shows `setup` and does not write it.
 
+## `qa`: what the QA roles walk
+
+`[qa]` (shipped values below; every layer may set any key, and `repositories.<r>.qa.<key>` wins for one repository):
+
+- `roles` (`["qa"]`): the roles whose prompt gets the `{qa}` part. A role not listed gets nothing.
+- `subject_tags.task` (`"@task-{number}"`), `subject_tags.epic` (`"@epic-{number}"`): the tag of the subject's scenarios; the
+  key is the workflow's `works_on`. A workflow that works on neither reads no feature file.
+- `live_tag` (`"@live"`): a scenario of a feature file is walked when its tags hold both this and the subject's tag.
+- `feature_paths` (`["product/**/*.feature"]`): globs relative to the role's worktree; a path that leaves it is an error.
+- `preview_url` (`""`): a template with `{pr}`, `{branch}`, `{head}`. Empty, or a field with no value yet: "no preview".
+
+The `{qa}` part holds the scenarios (every one under `## QA` in the task's or epic's text, and the tagged ones of the
+feature files) as Gherkin, the last checks result of the head (for a command check also its command and the last 40 lines
+of its output), the preview address and the shape of the verdict's `data`: the result of every `Then` step with its
+evidence, and a finding for each one that is `fail` or `not run`. When there is no scenario, or any source cannot be read or parsed, the role is not
+started and its step ends `no scenario`, with the reasons in `data.errors`.
+
 ## `live_check`: instructions and environment for the roles that make the live check
 
 `repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's

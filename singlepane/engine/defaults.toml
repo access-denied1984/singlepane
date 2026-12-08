@@ -516,6 +516,14 @@ steps = ["inbox entry"]
 [workflows.mention.passes]
 "inbox entry" = ["seen"]
 
+# What QA walks (`repositories.<name>.qa` overrides any of them for one repository).
+[qa]
+roles = ["qa"]                                  # the roles whose prompt has the `{qa}` part and that do not start without a scenario
+subject_tags = { task = "@task-{number}", epic = "@epic-{number}" }   # the tag of the subject's scenarios in the feature files
+live_tag = "@live"                              # the tag a scenario of a feature file also needs
+feature_paths = ["product/**/*.feature"]        # globs of the feature files, relative to the worktree
+preview_url = ""                                # the preview's address: {pr}, {branch}, {head}; "" = no preview
+
 # The knobs of an adapter run as a process (`[adapters.<name>]` in the machine's engine.toml sets any of them for one adapter).
 [adapter_defaults]
 timeout = 60            # seconds a call may take before the process is killed and the call fails as transient
