@@ -1775,10 +1775,21 @@ def test_a_failed_node_read_keeps_the_tree(machine):
 
 # ---- the queue stands still
 
+def resting(engine, number):
+    Journal(engine.repository, number, engine.state).append({"step": "worker", "result": "done", "head": "h1", "source": "role"})
+    return Outcome(Wait("owner"), None, "")
+
+
 def stalled(machine, queue=""):
-    """A repository whose one task is stepped once and then rests with no question and no running agent: nothing starts again."""
+    """A repository whose tasks, once stepped, rest on an event (no question, no running agent); `lost` makes a task that never starts."""
     machine.set(f"[queue]\nparallel = 1\n{queue}[daemon]\nidle_notice = 900\n")
-    machine.behaviour = lambda engine, number: Outcome(Wait("owner"), None, "")
+    machine.behaviour = resting
+
+
+def lost(found):
+    """The daemon forgets to wake what it finds: a task that never began and is never stepped, with a free slot."""
+    found.wake = lambda *args: None
+    return found
 
 
 def idle_entries(machine):
@@ -1788,9 +1799,9 @@ def idle_entries(machine):
 def test_stall_posts_one_notice(machine):
     stalled(machine)
     machine.tracker.add(1)
-    found = machine.daemon()
+    found = lost(machine.daemon())
     found.tick()
-    assert machine.calls == [1]
+    assert machine.calls == []
     machine.time += 899
     found.tick()
     assert idle_entries(machine) == []              # not yet idle_notice seconds
@@ -1806,15 +1817,16 @@ def test_stall_posts_one_notice(machine):
 def test_start_clears_the_notice(machine):
     stalled(machine)
     machine.tracker.add(1)
-    found = machine.daemon()
+    found = lost(machine.daemon())
     found.tick()
     machine.time += 1000
     found.tick()
     assert len(idle_entries(machine)) == 1
+    del found.wake
     machine.tracker.add(2)
     machine.time += 100
     found.tick()
-    assert machine.calls == [1, 2]
+    assert machine.calls == [2]
     notices = Journal(REPOSITORY, 0, machine.state).read()
     assert notices[-1] == {**notices[-1], "step": "daemon", "result": "moving", "source": "daemon"}
     assert inbox.open_ask(notices) is None
@@ -1823,11 +1835,11 @@ def test_start_clears_the_notice(machine):
 def test_a_restarted_daemon_neither_repeats_nor_leaves_the_notice(machine):
     stalled(machine)
     machine.tracker.add(1)
-    found = machine.daemon()
+    found = lost(machine.daemon())
     found.tick()
     machine.time += 1000
     found.tick()
-    again = machine.daemon()
+    again = lost(machine.daemon())
     again.tick()
     machine.time += 1000
     again.tick()
@@ -1839,7 +1851,7 @@ def asking(engine, number):
     return Outcome(Wait("owner"), None, "")
 
 
-@pytest.mark.parametrize("case", ["blocker", "answer", "slot", "pause"])
+@pytest.mark.parametrize("case", ["blocker", "answer", "slot", "pause", "resting"])
 def test_busy_or_waiting_is_no_stall(machine, case):
     stalled(machine, "mode = \"pause\"\n" if case == "pause" else "")
     machine.tracker.add(1)

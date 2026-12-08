@@ -1073,8 +1073,8 @@ class Daemon:
                     self.inbox_changed = True
 
     def could_start(self, repository, engine):
-        """Whether the last find of the repository gave a task `dispatch` could start: not ended, not given up, not asking the owner,
-        not held back by blockers, and no step of it running."""
+        """Whether the last find of the repository gave a task `dispatch` could start: woken, or never begun (a begun task rests on an
+        event the poll reports, not on a slot); not ended, not given up, not asking the owner, not held back by blockers, no step running."""
         for reference in self.found.get(repository, ()):
             known = self.known.get(reference)
             if known is None or known.ended or reference in self.busy or reference in self.flying or known.held:
@@ -1082,7 +1082,7 @@ class Daemon:
             if self.waits_in_tree(repository, engine, known):
                 continue
             entries = self.journal(engine, known.ref).read()
-            if not gave_up(entries) and not inbox.held(inbox.open_ask(entries)):
+            if (reference in self.woken or not entries) and not gave_up(entries) and not inbox.held(inbox.open_ask(entries)):
                 return True
         return False
 
