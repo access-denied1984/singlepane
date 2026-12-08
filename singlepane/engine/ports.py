@@ -213,6 +213,7 @@ class Tracker(Protocol):
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
+    def find_marked(self, marker: str) -> list[int]: ...              # the numbers of the open or closed issues whose body holds `marker`, created by the engine's account; TrackerError on a failed read
 
 
 class CodeHost(Protocol):
