@@ -23,7 +23,7 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
   const item = (task, extra) => el("ion-item", { "data-ref": task.ref, button: "", detail: "false", onclick: () => show("task", task.ref) },
     el("ion-label", {},
       el("h3", {}, task.title),
-      el("p", {}, task.ref + " · " + task.step + (task.since ? " · " + t("tasks.since", { since: task.since }) : "")),
+      el("p", {}, task.ref + (task.step ? " · " + task.step : "") + (task.since ? " · " + t("tasks.since", { since: task.since }) : "")),
       task.last_output ? el("p", {}, task.last_output) : null),
     el("ion-note", { slot: "end" }, el("span", {}, task.position ? "#" + task.position + " · " + task.state : task.state)),
     extra);
