@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, report, run, store
+from singlepane.engine import api, providers, report, run, store
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr
 
@@ -462,3 +462,29 @@ def test_by_task_row_has_title(tmp_path):
     journals = {"a/b#1": [run_of(2, 10, 300)]}
     row = get(world(tmp_path, journals, readings), week="2026-W49")["limits"]["by_task"][0]
     assert row["ref"] == "a/b#1" and row["title"] == "1"
+
+
+# ---- a daemon on the default state folder (its `state` is None)
+
+def default_state(tmp_path, monkeypatch, **given):
+    """`world` over the default state folder, as a served daemon is: nothing hands it a `state`."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    server = world(tmp_path / "singlepane", **given)
+    server.daemon.state = None
+    return server
+
+
+def test_api_report_on_the_default_state(tmp_path, monkeypatch):
+    server = default_state(tmp_path, monkeypatch, journals={"a/b#1": [merge(2)]}, readings=[reading(2, 9, 12.0)])
+    found = get(server, week="2026-W49")
+    assert [m["ref"] for m in found["merged"]] == ["a/b#1"] and [p["week"] for p in found["limits"]["providers"]] == [12.0]
+
+
+def test_api_report_on_an_empty_default_state(tmp_path, monkeypatch):
+    assert get(default_state(tmp_path, monkeypatch))["limits"]["providers"] == []
+
+
+def test_latest_readings_of_the_default_state(tmp_path, monkeypatch):
+    default_state(tmp_path, monkeypatch, readings=[reading(2, 9, 12.0), reading(2, 11, 15.0)])
+    assert providers.latest_readings(None)["claude"]["week"] == 15.0
+
