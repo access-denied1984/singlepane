@@ -37,6 +37,7 @@ Replay rules:
 """
 from dataclasses import dataclass, field
 
+from . import tags as tags_module
 from .decisions import Ask, End, Step, Wait
 from .per import PER, Per, entry_value, new_work, recorded_value, work_digest
 from .ports import Facts, blocked_reason
@@ -121,7 +122,7 @@ class Workflow:
         return getattr(self._known(node), "auto_yes", "")
 
     def tags(self, node):
-        return frozenset()
+        return tags_module.OLD_TAGS.get(node, frozenset())
 
     def own_options(self, node, asked):
         """What the question itself offers: the recorded ask's options, else the step's passes and routes of the settings."""

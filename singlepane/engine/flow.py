@@ -38,3 +38,8 @@ class Flow(Protocol):
     def waits_on_fact(self, decision: Decision) -> bool: ...    # a hold on a live fact (a notice, the branch is released)
     def replies(self) -> bool: ...                              # lists an action that posts per-thread replies
     def active_tokens(self, facts: Facts, entries: list[dict]) -> list[str]: ...
+
+
+def tagged(flow: Flow, entries: list[dict], tag: str, result: str | None = None) -> list[dict]:
+    """The `step` entries whose node carries `tag` (and `result`, when given), oldest first."""
+    return [e for e in entries if "step" in e and tag in flow.tags(e["step"]) and (result is None or e.get("result") == result)]
