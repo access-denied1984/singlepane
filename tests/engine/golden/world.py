@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from singlepane.engine import providers, run, settings
-from singlepane.engine.ports import Pr, Task
+from singlepane.engine.ports import MergePlan, Pr, Task
 from tests.engine import test_run as existing
 from tests.engine.test_run import Crash, NUMBER, REPOSITORY, TASK
 
@@ -17,6 +17,7 @@ EPIC = 9                                    # the epic of the task under test, w
 EPIC_BRANCH = "epic/9"
 DEFAULT = {"worker": ("done", {}), "reviewer": ("go", {})}
 BASE = '[skills]\nadapter = "none"\n'
+LOCAL_BASE = BASE + '[repository_defaults]\nworkflows = ["task local"]\n[repositories.demo]\nbase = "master"\ncheck = "true"\n'     # no code host: the checks are the command; a scenario's settings are more keys of the repository
 
 
 def fake_world(fake):
@@ -50,6 +51,7 @@ class World(existing.World):
         self.pr_base, self.ahead = "main", 0
         self.blockers, self.blocker_pr = [], None           # open blockers; the state of the blocker's PR ("open" | "merged" | None)
         self.epic_members, self.epic_reads = (), None
+        self.busy, self.behind, self.target_old = False, 0, "m0"        # a local merge: the main checkout is busy; the target moves under the plan this many times; its head
 
     def pr(self, branch):
         found = super().pr(branch)
@@ -113,11 +115,36 @@ class Git(Recorded, existing.Git):
             self.w.ahead, self.w.local = 0, f"{self.w.local}+"
         return found
 
+    def branch_head(self, branch, source="remote"):
+        if source == "local":
+            return self.w.local if branch == self.w.branch else self.w.target_old
+        return self.w.remote.get(branch)
+
+    # a local merge
+    def main_checkout(self): return str(self.w.tmp / "main")
+    def checkout_busy(self, target, checkout): return self.w.busy
+    def checkout_state(self, target, checkout): return True
+    def worktree(self, branch, folder, start, fetch=True): return str(self.w.tmp / "epic")
+
+    def prepare_merge(self, target, head, message, up_to_date, checkout):
+        if self.w.busy:
+            return MergePlan(self.w.target_old, None, "busy")
+        if self.w.behind:
+            self.w.behind -= 1
+            self.w.ahead = 1                                # the target moved on: the base is ahead of the branch now
+            return MergePlan(self.w.target_old, None, "behind")
+        return MergePlan(self.w.target_old, f"m{self.w.merges + 1}", "ready")
+
+    def apply_merge(self, target, old, new, checkout):
+        self.w.merges, self.w.target_old = self.w.merges + 1, new
+        return "applied"
+
+    def recover_merge(self, target, old, new, checkout): return "applied"
+
     # the epic's branch
     @contextmanager
     def integration_lock(self, wait): yield
     def ensure_branch(self, name, start, publish): self.w.remote.setdefault(name, "e0")
-    def branch_head(self, branch, source="remote"): return self.w.remote.get(branch)
     def worktree_of(self, branch): return None
 
 
@@ -125,35 +152,52 @@ class Agent(Recorded, existing.Agent):
     kind = "Agent"
 
     def start(self, role, model, folder, prompt, effort="medium", handle=None):
+        if role == "worker":
+            (self.w.tmp / "sp-7" / "left.txt").unlink(missing_ok=True)      # the worker commits what an earlier run left in the worktree
         queued = self.w.script.get(role)
         self.script = {role: [queued.pop(0) if queued else DEFAULT[role]]}
         return super().start(role, model, folder, prompt, effort, handle)
 
 
-class Fakes:
-    """One world with its tracker, code host, git and agent, and the engine over them."""
+class Command(Recorded):
+    """The command check: a run ends at once and exits 0 when the world's checks pass, else 1."""
+    kind = "Command"
 
-    def __init__(self, tmp_path):
+    def __init__(self, world):
+        self.w = world
+
+    def start(self, handle, folder, command): pass
+    def poll(self, handle): return "finished"
+    def result(self, handle): return {"exit": 0 if self.w.checks_result == "passed" else 1, "head": "", "tail": ""}
+
+
+class Fakes:
+    """One world with its tracker, code host, git and agent, and the engine over them (`workflow` `task local`: no code host, the checks are a command)."""
+
+    def __init__(self, tmp_path, workflow="task"):
         self.world = World(tmp_path)
-        self.tmp, self.ref, self.repository, self.name, self.Crash = tmp_path, TASK, REPOSITORY, str(NUMBER), Crash
+        self.workflow = workflow
+        self.tmp, self.ref, self.repository, self.name, self.Crash = tmp_path, replace(TASK, workflow=workflow), REPOSITORY, str(NUMBER), Crash
         self.agent = Agent(self.world, {})
-        self.engine = run.Engine(load(tmp_path, ""), REPOSITORY, Tracker(self.world), Host(self.world), Git(self.world),
+        self.engine = run.Engine(load(tmp_path, "", workflow), REPOSITORY, Tracker(self.world), Host(self.world), Git(self.world),
                                  self.agent, state=tmp_path / "state", choose=lambda role, loaded, now: providers.Pick("claude:sonnet"))
+        if workflow == "task local":
+            self.engine.command = Command(self.world)
 
     def settings(self, text):
-        self.engine.loaded = load(self.tmp, text)
+        self.engine.loaded = load(self.tmp, text, self.workflow)
 
 
-def load(tmp_path, text):
+def load(tmp_path, text, workflow="task"):
     """The settings with the machine file's `engine.toml` holding `text` (skills off: a scenario does not depend on what the machine has installed)."""
-    (tmp_path / "engine.toml").write_text(BASE + text)
+    (tmp_path / "engine.toml").write_text((LOCAL_BASE if workflow == "task local" else BASE) + text)
     return settings.load(None, machine_file=tmp_path / "machine.toml")
 
 
 def build(tmp_path, workflow="task"):
-    """The fakes of a scenario of `workflow`: the world of `task` here, the worlds of the other workflows in `world_pr.py`."""
-    if workflow == "task":
-        return Fakes(tmp_path)
+    """The fakes of a scenario of `workflow`: the world of `task` and `task local` here, the worlds of the other workflows in `world_pr.py`."""
+    if workflow in ("task", "task local"):
+        return Fakes(tmp_path, workflow)
     from tests.engine.golden import world_pr
     return world_pr.build(tmp_path, workflow)
 
