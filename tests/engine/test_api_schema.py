@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import jsonschema
 import pytest
 
-from singlepane.engine import api, chat, daemon, events, settings, watch
+from singlepane.engine import api, chat, daemon, events, machine_file, settings, watch
 from singlepane.engine.journal import Journal
 from tests.engine.conftest import problems, schema, validator
 
@@ -90,6 +90,26 @@ def test_renamed_field_fails(server, api_contract, monkeypatch):
     api_contract.clear()
 
 
+def test_direct_calls_are_checked(server, api_contract, monkeypatch):
+    """Tests also call the module's functions themselves, past `ROUTES` and `route`."""
+    with monkeypatch.context() as patched:
+        patched.setattr(api, "look", lambda *args: {"colours": {}})
+        api.get_look(server, {}, {}, b"")
+    assert api_contract and all("GET /api/look 200" in one for one in api_contract)
+    api_contract.clear()
+    with monkeypatch.context() as patched:
+        patched.setattr(api, "version", lambda: 5)
+        api.health(server)
+    assert api_contract and all("GET /health 200" in one for one in api_contract)
+    api_contract.clear()
+    real = api.reply
+    monkeypatch.setattr(api, "reply", lambda status, body, headers=None: real(status, {**body, "extra": 1}))
+    for function, key in ((api.public, "GET /api/look 401"), (api.dispatch, "GET /api/look 200")):
+        function(server, "GET", "/api/look", {}, {}, b"")
+        assert api_contract and all(key in one for one in api_contract)
+        api_contract.clear()
+
+
 def test_an_unlisted_status_fails():
     assert problems("GET /api/look", 418, {"error": "x"}) == ["GET /api/look 418: no schema"]
 
@@ -127,8 +147,11 @@ def test_events_validate(loaded, tmp_path):
     watcher.publish(log)
     chat.record(engine, ref, chat.outbox(engine, ref), {"id": "m1", "text": "hello", "state": chat.SENDING})
     daemon.Daemon.record_wake(SimpleNamespace(event_log=log), "a/b", None, "push", None, "poll")
-    log.append("queue", {"queue": api.api_json.queue(loaded, [])})
-    log.append("settings", {"version": "abc"})
+    machine = tmp_path / "machine.toml"
+    host = SimpleNamespace(loaded=loaded, events=log, daemon=SimpleNamespace(
+        machine_file=machine, state=tmp_path, engines=dict, facts=dict, reload=lambda force=False: None))
+    assert api.put_queue(host, {}, {}, b'{"parallel": 2}')[0] == 200
+    api.commit(host, {}, machine_file.read(settings.engine_file(machine))[1], {}, [], lambda text: text)
     found = log.after(0)
     assert {one["kind"] for one in found} == set(schema()["events"]) - {events.RESET}
     for one in found:

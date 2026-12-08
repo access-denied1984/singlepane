@@ -182,7 +182,7 @@
         "position": {"type": ["integer", "null"]}, "kind": {"enum": ["now", "queued", "done"]}
       }
     },
-    "entry": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+    "entry": {"description": "A journal entry, a map by design: its keys differ from step to step.", "type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
     "question": {
       "type": "object", "additionalProperties": false, "required": ["text", "done", "not_done", "options"],
       "properties": {
@@ -230,7 +230,7 @@
         "step": {"type": ["string", "null"]},
         "history": {
           "type": "array",
-          "items": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}, "required": ["index"]}
+          "items": {"description": "A journal entry (see $defs.entry) with its index.", "type": "object", "additionalProperties": false, "patternProperties": {"^": {}}, "required": ["index"]}
         },
         "row": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/task"}]}
       }

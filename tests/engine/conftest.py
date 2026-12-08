@@ -1,6 +1,7 @@
-"""Every reply an engine test receives from the HTTP API is checked against `singlepane/engine/api.schema.json` (C5): the
-handlers of `api.ROUTES` (tests call them directly) and `api.route` (the server's requests, `/health`, `/api/session` and
-the listener's own refusals). A route a test registers for itself, and the event stream, have no schema and are not checked."""
+"""Every reply an engine test receives from the HTTP API is checked against `singlepane/engine/api.schema.json` (C5), however
+it is asked for: a handler through `api.ROUTES` or by its name in the module, `api.health`, `api.open_session`, and
+`api.public`, `api.dispatch` and `api.route` (with the listeners' own refusals). A route a test registers for itself, and
+the event stream, have no schema and are not checked."""
 import functools
 import json
 
@@ -41,24 +42,44 @@ def api_contract(monkeypatch):
     covered = {f"{method} {path}" for method, path in api.ROUTES if path != "/api/events"} | {"GET /health", "POST /api/session"}
 
     def checked(key, handler):
+        @functools.wraps(handler)
         def wrapped(server, query, headers, body):
             status, answer = handler(server, query, headers, body)
             found.extend(problems(key, status, json.loads(json.dumps(answer))))
             return status, answer
         return wrapped
 
+    installed = {}
+
+    def own(key):
+        """False when the test put a handler of its own in the route's place: that answer is the test's, not the API's."""
+        return key not in installed or api.ROUTES.get(tuple(key.split(" ", 1))) is installed[key]
+
     for (method, path), handler in list(api.ROUTES.items()):
-        if f"{method} {path}" in covered:
-            monkeypatch.setitem(api.ROUTES, (method, path), checked(f"{method} {path}", handler))
-    real = api.route
-
-    def route(listener, method, path, query, headers, body):
-        status, out, content = real(listener, method, path, query, headers, body)
-        key = f"{method} {'/api/roles/{name}/instruction' if api.NAMED.fullmatch(path) else path}"
+        key = f"{method} {path}"
         if key in covered:
-            found.extend(problems(key, status, json.loads(content)))
-        return status, out, content
+            wrapper = installed[key] = checked(key, handler)
+            monkeypatch.setitem(api.ROUTES, (method, path), wrapper)
+            monkeypatch.setattr(api, handler.__name__, wrapper)
 
-    monkeypatch.setattr(api, "route", route)
+    def replying(function, key_of):
+        """`function` returns (status, headers, body); `key_of` names the route its arguments ask for."""
+        def wrapped(*args):
+            status, out, content = function(*args)
+            key = key_of(*args)
+            if key in covered and own(key) and isinstance(content, bytes):
+                found.extend(problems(key, status, json.loads(content)))
+            return status, out, content
+        return wrapped
+
+    def asked(method, path):
+        return f"{method} {'/api/roles/{name}/instruction' if api.NAMED.fullmatch(path) else path}"
+
+    for name, key_of in (("health", lambda server: "GET /health"),
+                         ("open_session", lambda server, headers: "POST /api/session"),
+                         ("public", lambda server, method, path, *rest: asked(method, path)),
+                         ("dispatch", lambda server, method, path, *rest: asked(method, path)),
+                         ("route", lambda listener, method, path, *rest: asked(method, path))):
+        monkeypatch.setattr(api, name, replying(getattr(api, name), key_of))
     yield found
     assert not found, "\n".join(found)
