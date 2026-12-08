@@ -174,7 +174,11 @@ class GitHubTracker:
         rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": self.prefix + status})
         found = [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
         self.listed.rows = {task.number: task for task in found}
-        return [QueueEntry("epic", epic=epic_of_task(task)) if self.epic_tasks(str(task.number)) else QueueEntry("task", task=task) for task in found]
+        return [QueueEntry("epic", epic=epic_of_task(task)) if self._is_epic(task) else QueueEntry("task", task=task) for task in found]
+
+    def _is_epic(self, task):
+        """From the row's sub-issue count; a row without one asks for the members."""
+        return task.subtasks > 0 if task.subtasks is not None else bool(self.epic_tasks(str(task.number)))
 
     def blockers(self, number):
         rows = self.http.get(f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by")
