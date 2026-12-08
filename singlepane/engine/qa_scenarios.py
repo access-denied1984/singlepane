@@ -3,6 +3,9 @@
 Two sources: the `## QA` section of the task body (every scenario in it) and the project's feature files (a scenario
 only when its effective tags hold both the subject tag and the live tag). The parsing is `gherkin-official`'s: pickles
 give the expanded outlines, the prepended Background steps, the inherited tags and the `And`/`But` resolution.
+
+`Step.keyword` is the resolved kind in English in every dialect (`Given`, `When`, `Then`; `*` when the step has none),
+so a consumer finds each Then step by it. A data table or doc string follows the step's text on its own lines.
 """
 import re
 from dataclasses import dataclass, field
@@ -18,6 +21,8 @@ _NEXT_HEADING = re.compile(r"^##[ \t]")
 _LANGUAGE = re.compile(r"^\s*#\s*language\s*:\s*(\S+)")
 _ERROR_LINE = re.compile(r"^\((\d+):\d+\):\s*(.*)", re.S)
 _OUTCOME = "Outcome"
+_KEYWORDS = {"Context": "Given", "Action": "When", _OUTCOME: "Then"}  # pickle step type -> Step.keyword
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*(gherkin|cucumber)?[ \t]*$")
 
 
 @dataclass(frozen=True)
@@ -60,21 +65,37 @@ def _qa_section(body: str) -> tuple[str | None, int]:
     for i, line in enumerate(lines):
         if _HEADING.match(line):
             end = next((j for j in range(i + 1, len(lines)) if _NEXT_HEADING.match(lines[j])), len(lines))
-            return "\n".join(lines[i + 1:end]) + "\n", i + 1
+            return "\n".join(_unfence(lines[i + 1:end])) + "\n", i + 1
     return None, 0
+
+
+def _unfence(lines: list[str]) -> list[str]:
+    """Blanks the markdown fences around Gherkin, keeping the line numbers. A bare fence counts only when it opens the
+    section: further down it is a Gherkin doc string."""
+    out, closing = list(lines), None
+    first = next((i for i, line in enumerate(lines) if line.strip()), None)
+    for i, line in enumerate(lines):
+        if closing:
+            if closing.match(line):
+                out[i], closing = "", None
+        elif (m := _FENCE.match(line)) and (m.group(2) or i == first):
+            out[i], closing = "", re.compile(rf"^ {{0,3}}{m.group(1)}[`~]*[ \t]*$")
+    return out
 
 
 def _wrap(text: str) -> tuple[str, int]:
     """Section text without a Feature line gets one, so bare scenarios parse; returns the text and the line it took."""
     lines = text.split("\n")
-    language = next((m.group(1) for m in map(_LANGUAGE.match, lines) if m), "en")
+    at = next((i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith("#")), len(lines))
+    # the parser reads the language only above everything else, and the Feature line only above the first keyword
+    language = next((m.group(1) for m in map(_LANGUAGE.match, lines[:at]) if m), "en")
     dialect = Dialect.for_name(language)
     if dialect is None:  # unknown language: let the parser name it
         return text, 0
     feature_words = dialect.feature_keywords
-    if any(line.strip().startswith(w + ":") for line in lines for w in feature_words):
+    first = next((line.strip() for line in lines[at:] if line.strip() and not line.strip().startswith(("#", "@"))), "")
+    if first.startswith(tuple(w + ":" for w in feature_words)):
         return text, 0
-    at = next((i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith("#")), len(lines))
     lines.insert(at, feature_words[0] + ": QA")
     return "\n".join(lines), at + 1
 
@@ -89,12 +110,10 @@ def _read(sel: Selection, source: str, text: str, offset: int, wanted: set[str] 
         sel.errors.extend(_parse_errors(source, e, offset, inserted))
         return
     document["uri"] = source
-    keywords = {}
-    _keywords(document.get("feature") or {}, keywords)
     for pickle in Compiler().compile(document):
         if wanted is not None and not wanted <= {t["name"] for t in pickle["tags"]}:
             continue
-        steps = [Step(keywords.get(p["astNodeIds"][0], ""), p["text"]) for p in pickle["steps"]]
+        steps = [Step(_KEYWORDS.get(p["type"], "*"), _step_text(p)) for p in pickle["steps"]]
         if not any(p["type"] == _OUTCOME for p in pickle["steps"]):
             line = pickle["location"]["line"] - (1 if inserted and pickle["location"]["line"] > inserted else 0)
             sel.errors.append(f"{source}:{line + offset}: scenario '{pickle['name']}' has no Then step")
@@ -102,16 +121,19 @@ def _read(sel: Selection, source: str, text: str, offset: int, wanted: set[str] 
         sel.scenarios.append(Scenario(pickle["name"], source, steps))
 
 
-def _keywords(node, out: dict[str, str]) -> None:
-    """Step id -> the keyword as written (`Тогда`, `And`), from the document tree."""
-    if isinstance(node, dict):
-        if "keywordType" in node and "id" in node:
-            out[node["id"]] = node["keyword"].strip()
-        for value in node.values():
-            _keywords(value, out)
-    elif isinstance(node, list):
-        for item in node:
-            _keywords(item, out)
+def _step_text(step: dict) -> str:
+    """The step's text, then its data table or doc string as Gherkin writes them: they hold the expected values."""
+    argument = step.get("argument") or {}
+    lines = [step["text"]]
+    if table := argument.get("dataTable"):
+        lines += ["| " + " | ".join(_cell(c["value"]) for c in row["cells"]) + " |" for row in table["rows"]]
+    if doc := argument.get("docString"):
+        lines += ['"""' + doc.get("mediaType", ""), doc["content"], '"""']
+    return "\n".join(lines)
+
+
+def _cell(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "\\n")
 
 
 def _parse_errors(source: str, error: ParserError, offset: int, inserted: int) -> list[str]:

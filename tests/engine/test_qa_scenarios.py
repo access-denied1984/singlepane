@@ -1,4 +1,6 @@
 """The scenario reader (singlepane/engine/qa_scenarios.py): which Gherkin scenarios a task's QA walks."""
+import pytest
+
 from singlepane.engine.qa_scenarios import Scenario, Selection, Step, select
 
 SUBJECT = "@subj"
@@ -90,13 +92,20 @@ def test_background_prepended():
     assert [(s.keyword, s.text) for s in sel.scenarios[0].steps] == [("Given", "base"), ("Given", "g"), ("Then", "t")]
 
 
+def kinds(sel):
+    return [(s.keyword, s.text) for s in sel.scenarios[0].steps]
+
+
 def test_and_after_then_is_then():
-    text = feature(body="Scenario: s\n    When w\n    And more\n    Then t\n    And also\n")
+    text = feature(body="Scenario: s\n    When w\n    And more\n    Then t\n    And also\n    But not\n")
     sel = select("", {"a.feature": text}, SUBJECT, LIVE)
     assert sel.errors == []
-    assert [s.keyword for s in sel.scenarios[0].steps] == ["When", "And", "Then", "And"]
-    onlyand = feature(body="Scenario: s\n    Then t\n    But not\n")
-    assert select("", {"a.feature": onlyand}, SUBJECT, LIVE).errors == []
+    assert kinds(sel) == [("When", "w"), ("When", "more"), ("Then", "t"), ("Then", "also"), ("Then", "not")]
+
+
+def test_step_without_a_kind_is_a_star():
+    text = feature(body="Scenario: s\n    * first\n    Then t\n")
+    assert kinds(select("", {"a.feature": text}, SUBJECT, LIVE)) == [("*", "first"), ("Then", "t")]
 
 
 def test_scenario_without_then_is_error():
@@ -118,9 +127,56 @@ def test_parse_error_names_source_and_line():
 
 
 def test_language_comment_keywords():
-    text = "# language: ru\n@subj @live\nФункция: Ф\n  Сценарий: с\n    Дано д\n    Тогда т\n"
+    text = "# language: ru\n@subj @live\nФункция: Ф\n  Сценарий: с\n    Дано д\n    Тогда т\n    И ещё\n"
     sel = select("", {"ru.feature": text}, SUBJECT, LIVE)
     assert sel.errors == []
-    assert [(s.keyword, s.text) for s in sel.scenarios[0].steps] == [("Дано", "д"), ("Тогда", "т")]
+    assert kinds(sel) == [("Given", "д"), ("Then", "т"), ("Then", "ещё")]
     body = "## QA\n# language: ru\nСценарий: с\n  Тогда т\n"
     assert select(body, {}, SUBJECT, LIVE).errors == []
+
+
+def test_data_table_kept_with_outline_values():
+    text = feature(body="Scenario Outline: o\n    Then the list shows:\n      | name | note |\n      | <n>  | a\\|b |\n"
+                        "    Examples:\n      | n   |\n      | one |\n")
+    sel = select("", {"a.feature": text}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert kinds(sel) == [("Then", "the list shows:\n| name | note |\n| one | a\\|b |")]
+
+
+def test_doc_string_kept_with_outline_values():
+    text = feature(body='Scenario Outline: o\n    Then the reply is:\n      """json\n      {"v": <v>}\n\n      end\n      """\n'
+                        "    Examples:\n      | v |\n      | 7 |\n")
+    sel = select("", {"a.feature": text}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert kinds(sel) == [("Then", 'the reply is:\n"""json\n{"v": 7}\n\nend\n"""')]
+
+
+@pytest.mark.parametrize("opening, closing", [("```gherkin", "```"), ("```", "```"), ("~~~cucumber", "~~~")])
+def test_fenced_section_is_read(opening, closing):
+    sel = select(f"## QA\n\n{opening}\nScenario: s\n  Then t\n{closing}\n", {}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert kinds(sel) == [("Then", "t")]
+
+
+def test_fenced_section_keeps_line_numbers():
+    sel = select("## QA\n```gherkin\nScenario: s\n  Given g\n  Bogus line\n```\n", {}, SUBJECT, LIVE)
+    assert any(e.startswith("body:5:") for e in sel.errors), sel.errors
+
+
+def test_backtick_doc_string_is_not_a_fence():
+    sel = select("## QA\nScenario: s\n  Then t\n  ```\n  x\n  ```\n", {}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert kinds(sel) == [("Then", 't\n"""\nx\n"""')]
+
+
+def test_later_language_comment_and_feature_line_do_not_steer_the_wrap():
+    body = ('## QA\nScenario: s\n  # language: ru\n  Then t\n    """\n    Feature: quoted\n    # language: xx\n    """\n')
+    sel = select(body, {}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert names(sel) == ["s"]
+
+
+def test_section_with_its_own_tagged_feature_line():
+    sel = select("## QA\n# note\n@x\nFeature: mine\n  Scenario: s\n    Then t\n", {}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert names(sel) == ["s"]
