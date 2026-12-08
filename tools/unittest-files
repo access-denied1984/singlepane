@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""unittest-files <folder> [file ...] — run the named test files of a folder, as `unittest discover -s <folder>` would.
+
+Without names every test_*.py of the folder runs. Names are relative to the folder. Exit code: 0 green, 1 red,
+2 the first argument is not a folder.
+"""
+import os
+import sys
+import unittest
+
+
+def main(argv):
+    if not argv or not os.path.isdir(argv[0]):
+        print("unittest-files: not a folder: %r" % (argv[0] if argv else ""), file=sys.stderr)
+        return 2
+    folder = os.path.abspath(argv[0])
+    loader = unittest.TestLoader()
+    sys.path[0:0] = [folder, os.getcwd()]  # discover under `python -m` imports from both
+    if argv[1:]:
+        names = [os.path.splitext(name)[0].replace(os.sep, ".") for name in argv[1:]]
+        suite = loader.loadTestsFromNames(names)
+    else:
+        suite = loader.discover(folder)
+    return 0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
