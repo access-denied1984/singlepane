@@ -51,11 +51,13 @@ class Env:
         if found is None or len(parts) != 1:
             return None
         if found.kind == "live":
-            return found.read(self.facts)
+            return None if found.args else found.read(self.facts)
         return self.call(head, ())
 
     def call(self, name, args):
         found = fact(name)
+        if found is not None and found.kind == "live" and found.args:
+            return found.read(self.facts, *args) if len(args) == len(found.args) else None
         if found is None or found.kind != "journal" or self.replay is None:
             return None
         if name == "waiting":
