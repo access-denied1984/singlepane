@@ -17,7 +17,7 @@ from singlepane.engine.refs import Ref
 from tests.engine.test_api_server import ask, loaded, server  # noqa: F401  (fixtures)
 
 WEB = Path(api.__file__).resolve().parent.parent / "web"
-SECTIONS = ("tasks", "inbox", "queue", "history", "report", "chat")
+SECTIONS = ("tasks", "inbox", "report")
 
 
 class Ids(HTMLParser):
@@ -70,7 +70,7 @@ def shapes(tmp_path, monkeypatch):
     message = {"id": "m1", "text": "hi", "state": "queued", "reply": None, "session": None, "error": None}
     return {"TaskJson": api_json.task(row),
             "ItemJson": api_json.item(Item("a/b#5", "5", "t", "owner yes on merge", ["yes"], None, "", "abc"), "a/b#5@1"),
-            "DetailJson": api_json.detail(engine, Ref("a/b", "task", "5", ""), journal.read(), "worker", None),
+            "DetailJson": {**api_json.detail(engine, Ref("a/b", "task", "5", ""), journal.read(), "worker", None), "row": api_json.task(row)},
             "QueueJson": api_json.queue(loaded_, [row]),
             "ChatJson": chat.chat_json(engine, Ref("a/b", "task", "5", ""), message)}
 
@@ -320,3 +320,55 @@ def test_mini_app_link(tmp_path):
     found = json.loads(done.stdout.strip().splitlines()[-1])
     assert found["session"] == ["init=1"] and (found["qid"], found["choice"]) == ("a/b#5@1", "a:worker-runs") and found["cleared"] == 1
     assert found["confirm_for_choice"] and found["confirm_for_old_option"] and not found["confirm_for_qid_only"]
+
+
+@pytest.fixture(scope="module")
+def tasks_screen():
+    return node_json("page_tasks.js", WEB)
+
+
+def test_now_groups_by_epic_with_the_asking_rows_first(tasks_screen):
+    assert tasks_screen["now_titles"] == ["task 2", "task 1", "task 3"]
+    assert len(tasks_screen["now_headers"]) == 2 and "The epic" in tasks_screen["now_headers"][0] and "2" in tasks_screen["now_headers"][0]
+    assert not tasks_screen["now_has_queued_or_done"] and tasks_screen["segments"] == ["now", "queue", "done"]
+    assert tasks_screen["tap_opens"] == ["task", "o/r#3"]
+
+
+def test_done_lists_the_delivered(tasks_screen):
+    assert tasks_screen["done_titles"] == ["task 7"]
+
+
+def test_queue_mode_and_parallel(tasks_screen):
+    assert tasks_screen["queue_titles"] == ["task 4", "task 5", "task 6"]
+    assert tasks_screen["mode_options"] == ["Always", "Schedule", "Pause", "Cancel"]
+    assert tasks_screen["mode_put"] == ["/api/queue", {"mode": "pause"}]
+    assert tasks_screen["parallel_put"] == ["/api/queue", {"parallel": 3}]
+    assert tasks_screen["parallel_zero_put"] == ["/api/queue", {"parallel": 0}]
+    assert tasks_screen["parallel_zero_notice"] == ["parallel must be an integer of at least 1"]
+    assert "22:00-07:00" in tasks_screen["queue_text"]
+
+
+def test_queue_drag_swipe_and_add_send_the_queue_calls(tasks_screen):
+    refs = ["o/r#1", "o/r#2", "o/r#3", "o/r#5", "o/r#4", "o/r#6"]       # the begun first, then the queued with the first two swapped
+    assert tasks_screen["reorder_put"] == ["/api/queue", {"order": refs}] and tasks_screen["reorder_completed"] == 1
+    assert tasks_screen["remove_call"] == ["DELETE", "/api/queue/tasks?ref=o%2Fr%235"]
+    assert tasks_screen["add_call"] == ["POST", "/api/queue/tasks", {"ref": "o/r#9"}]
+
+
+def test_the_task_page_footer_follows_the_state(tasks_screen):
+    assert tasks_screen["footer"] == {"asks the owner": ["Answer"], "running": ["Stop"], "waiting": ["Stop"], "queued": ["Move to top"], "done": None}
+    assert tasks_screen["answer_shows"] == ["inbox", None]
+
+
+def test_stop_asks_first_then_posts(tasks_screen):
+    assert tasks_screen["stop_sheet_opened"] and not tasks_screen["stop_posted_before_confirm"] and not tasks_screen["stop_posted_after_cancel"]
+    assert tasks_screen["stop_call"] == ["POST", "/api/task/stop", {"ref": "o/r#1"}]
+
+
+def test_move_to_top_sends_the_order_with_the_ref_first(tasks_screen):
+    assert tasks_screen["top_put"] == ["/api/queue", {"order": ["o/r#5", "o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#6"]}]
+
+
+def test_log_marks_failures_and_chat_keeps_send_and_poll(tasks_screen):
+    assert tasks_screen["log_entries"] == 3 and tasks_screen["log_failed"] == ["2"]
+    assert tasks_screen["chat_polled"] and tasks_screen["chat_post"] == ["POST", "/api/chat", {"ref": "o/r#1", "text": "hello agent"}]

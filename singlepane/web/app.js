@@ -4,10 +4,7 @@ import { t, language, loadStrings } from "./strings.js";
 import * as look from "./look.js";
 import * as tasks from "./screens/tasks.js";
 import * as inbox from "./screens/inbox.js";
-import * as queue from "./screens/queue.js";
-import * as history from "./screens/history.js";
 import * as report from "./screens/report.js";
-import * as chat from "./screens/chat.js";
 import * as settings from "./screens/settings.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -137,8 +134,15 @@ async function reread() {
   refresh();
 }
 
-const ctx = { el, button, guard, notice, show, back, refresh, state, count, look: { apply: reread, lang: () => lang } };
-for (const screen of [tasks, inbox, queue, history, report, chat, settings]) screen.register(PAGES, ctx);
+// A page's footer: its action buttons above the tab bar (none hides it); a pushed page sets it on each render.
+function footer(content) {
+  const node = $("#footer");
+  node.replaceChildren(...(content ? [content] : []));
+  show_(node, !!content);
+}
+
+const ctx = { el, button, guard, notice, show, back, refresh, state, count, footer, look: { apply: reread, lang: () => lang } };
+for (const screen of [tasks, inbox, report, settings]) screen.register(PAGES, ctx);
 
 function offlineCheck() {
   SP.health().then((found) => {
@@ -182,5 +186,5 @@ SP.health().then((found) => { if (found && found.list_refresh > 0) listSeconds =
 ready.then(() => SP.start()).then(() => guard(() => look.load(SP, telegram))).then(() => {
   label();
   const first = state.pending ? "inbox" : "tasks";
-  return show(first).then(() => params.get("ref") && !state.pending ? show("history", params.get("ref")) : null);
+  return show(first).then(() => params.get("ref") && !state.pending ? show("task", params.get("ref")) : null);
 }, (error) => { notice(error.message); show("tasks"); });
