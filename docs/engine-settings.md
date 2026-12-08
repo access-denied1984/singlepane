@@ -56,6 +56,26 @@ environment that ran the install does not break the unit or the hooks. A value w
 unit also sets `Environment=PYTHONPATH=<clone>`: the engine needs no third-party package, so any Python of the supported
 version imports it. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
 
+## `queue.take`: which cards make the queue
+
+`queue.take` (shipped `status`; machine and settings layers) and `repositories.<r>.queue_take`, which wins for its repository.
+
+- `status`: every card in the repository's queue status (`statuses.queue`); those `queue.order` names go first, the others follow
+  as the tracker lists them.
+- `order`: only the cards `queue.order` names. A name is `<repository>#<number>`: a task, or an epic, which stands for its open
+  tasks in dependency order (an epic workflow's own reference, `<repository>#epic-<number>`, names the same epic). A named card
+  is taken while it is open, whatever its status; nothing else is taken. Cards in the queue status that are not named are not
+  started; the queue lists them as "not in the order". The sources that are not the queue (pull requests, mentions) are not
+  affected.
+
+A run already under way finishes whatever the setting becomes; a change applies to the next pick. `GET /api/queue` has `take`
+(the value per repository), `not_in_order` (`ref`, `title`) and `unresolved` (`ref`, `reason`: `closed`, `unknown`,
+`no open task`); `singlepane engine queue` prints the same.
+
+Under `order` the queue screen's "add" and "remove" still change only a card's status, so they move it into or out of "not in
+the order", not into or out of the queue. Dragging a row (or "move to top") writes `queue.order` from the rows shown: an epic
+named by its number is then written as the rows of its tasks, and names that resolve to nothing are dropped.
+
 ## `daemon.queue_refresh`
 
 Seconds between two full rebuilds of the queue tree from the tracker (shipped 1800; machine and settings layers). It replaces

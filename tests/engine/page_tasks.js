@@ -51,7 +51,7 @@ function world(options) {
     get: async (p) => {
       calls.push(["GET", p]);
       if (p === "/api/tasks") return JSON.parse(JSON.stringify(state.tasks));
-      if (p === "/api/queue") return { mode: "schedule", parallel: 2, order: state.tasks.filter((t) => t.kind !== "done").map((t) => t.ref), tasks: [] };
+      if (p === "/api/queue") return { mode: "schedule", parallel: 2, order: state.tasks.filter((t) => t.kind !== "done").map((t) => t.ref), tasks: [], ...(options.picked || {}) };
       if (p.startsWith("/api/settings")) return { sections: [{ path: "queue.schedule", value: ["22:00-07:00"] }] };
       if (p.startsWith("/api/task?")) return state.detail;
       if (p.startsWith("/api/chat")) return { id: "m1", ref: "x", text: "hi", state: "replied", reply: "hello", session: null, error: null };
@@ -133,6 +133,12 @@ const DETAIL = (state, over) => Object.assign({ ref: `${R}#1`, title: "task 1", 
   add.value = " o/r#9 ";
   await withText(root, "button", en["button.add"])[0].listeners.click(); await settle();
   out.add_call = w.calls.filter((c) => c[0] === "POST")[0];
+
+  // --- Queue by order: the take, the cards not in the order, the names that resolve to nothing
+  w = await start({ picked: { take: { "o/r": "order" }, not_in_order: [{ ref: `${R}#20`, title: "left out" }], unresolved: [{ ref: `${R}#21`, reason: "no open task" }] } });
+  const picked = await render(w, "tasks");
+  await choose(picked, "queue");
+  out.picked_text = text(picked);
 
   // --- Done
   w = await start();

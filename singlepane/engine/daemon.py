@@ -32,6 +32,9 @@ An epic in the tracker's queue (a queue entry of kind `epic`: `Tracker.queue`) i
 ties by number); the epic itself is no task of the queue, and `queue.order` naming it places its tasks. A task waits while a blocker
 has no open PR to stack on (`decide`), so the order of an epic is kept by the facts, not by the order of the steps.
 
+Which cards make the queue is `queue.take` (`take.py`): every card in the queue status, or only those `queue.order` names. A
+reference that has not begun starts only while the settings as they are pick it; a begun one goes on.
+
 The daemon runs the code of its own checkout (`daemon.code_repository`: the repository whose base it runs from; unset = off).
 It reads the checkout's commit at start, and at each poll the base head of that repository through the code host. When the
 head differs and `daemon.restart_on_update` is on, no new step starts; once the running steps have ended (agents are not
@@ -61,7 +64,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from ..core import pathinstall, versions
-from . import api, api_json, bridge, chat, events, funnel, inbox, notify, queue_tree, refs, run, settings, store, watch, webhooks
+from . import api, api_json, bridge, chat, events, funnel, inbox, notify, queue_tree, refs, run, settings, store, take, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decide import Workflow, decide
 from .decisions import Ask, End, Step, Wait
@@ -333,6 +336,8 @@ class Daemon:
         self.queue_rows = {}            # repository -> the entries of its last queue read, None when that read failed
         self.trees = dict(self.stored.queues)       # repository -> `store.QueueTree`: the queue as last read, kept across restarts
         self.found = {}                 # repository -> the references its last find gave
+        self.selected = {}              # repository -> `take.selection` its last find was made by
+        self.by_order = set()           # the references last found because `queue.order` named them
         self.started = {}               # repository -> when a step of it last started (or when the daemon first saw it): the idle notice counts from there
         self.idle_open = set()          # the repositories whose journal 0 holds an open `IDLE` notice
         self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry` as last shown: kept for `first_read` and `first_seen`, and until the tree holds the epic
@@ -364,6 +369,10 @@ class Daemon:
         telegram = lambda found: {key: value for key, value in found.values.items() if key.startswith("telegram.")}
         changed = telegram(loaded) != telegram(self.loaded)
         self.loaded, self.cache = loaded, {}
+        for repository, picked_by in list(self.selected.items()):
+            if take.selection(self.loaded_of(repository), repository) != picked_by:     # which cards are taken changed: read before the next pick
+                self.polled_at.pop(repository, None)
+                self.next_poll = self.clock()
         bridge.stop_changed(loaded)     # an adapter program whose `[adapters.<name>]` changed is started again by its next call
         if changed and self.notifier is not None and not self.keep_notifier:
             self.drop_notifier()
@@ -431,8 +440,18 @@ class Daemon:
         return sorted(live, key=place.get)
 
     def owner_order(self):
-        """`queue.order` with each epic replaced by its tasks."""
-        return [member for reference in self.value("queue.order") for member in self.epics.get(reference, [reference])]
+        """`queue.order` with each epic replaced by its tasks (an epic named by its own workflow's reference stays after them)."""
+        found = []
+        for reference in self.value("queue.order"):
+            repository, _, name = reference.rpartition("#")
+            if reference in self.epics or name.isdigit():
+                found += self.epics.get(reference, [reference])
+                continue
+            card = take.card_of(self.loaded_of(repository), repository, reference) if repository in self.served() else None
+            if card is not None and card[1]:
+                found += self.epics.get(take.text_of(self.loaded_of(repository), repository, card[0]), [])
+            found.append(reference)
+        return found
 
     # the changes
 
@@ -593,6 +612,7 @@ class Daemon:
     def discover(self, repository, engine):
         """What the sources of the repository find: new references are known and woken, a changed version is noted. `(news, marked)`:
         reference -> whether its version changed, and the references that have a version."""
+        picked_by = take.selection(engine.loaded, repository)
         found = find(engine, create=True, queue=self.read_poll_queue(engine, repository))
         self.epics.update(found.groups)
         for reference, (id, _) in found.marks.items():
@@ -613,6 +633,11 @@ class Daemon:
             known.version = version
         found_refs = {ref for ref, _ in found}
         self.found[repository] = {ref.text() for ref in found_refs}
+        self.selected[repository] = picked_by
+        if picked_by[0] == take.ORDER:
+            self.by_order |= self.found[repository]
+        else:
+            self.by_order -= self.found[repository]
         for name, journal_name in Journal.all(self.state):
             if name != repository:
                 continue
@@ -661,8 +686,16 @@ class Daemon:
         node due, one `task` per outside blocker. A failed list or members read keeps the tree and logs; a failed `blockers` read keeps the
         node's old blockers. The whole tree is built again when `daemon.queue_refresh` seconds have passed."""
         tracker, now, old = engine.tracker, self.clock(), self.trees.get(repository)
+        loaded, unnamed, unresolved = engine.loaded, [], []
         try:
-            entries, members = self.queue_entries(engine, tracker.queue(), old)
+            rows = tracker.queue()
+            if take.mode(loaded, repository) == take.ORDER:
+                named, unresolved = take.named(loaded, repository, tracker)
+                entries, members = self.queue_entries(engine, named, old)
+                unresolved += take.without_tasks(loaded, repository, entries, members)
+                unnamed = take.not_named(loaded, repository, rows, members)
+            else:
+                entries, members = self.queue_entries(engine, rows, old)
         except Exception as error:      # a tracker may fail in any way: the tree stays
             self.log(f"engine: {repository}: the queue was not read: {error}")
             self.queue_rows[repository] = None
@@ -685,6 +718,7 @@ class Daemon:
                 tree = queue_tree.with_outside(tree, tracker.task(number))
             except Exception as error:
                 self.log(f"engine: {repository}#{number}: the blocker was not read: {error}")
+        tree = replace(tree, unnamed=tuple(unnamed), unresolved=tuple(unresolved))
         self.trees[repository] = tree
         self.queue_rows[repository] = entries
         return tree
@@ -1051,6 +1085,18 @@ class Daemon:
         named = reference in self.owner_order()
         return (not begun, not named, 0 if named else order.index(workflow) if workflow in order else len(order), place[reference])
 
+    def passed_over(self, known):
+        """Whether a reference that has not begun is a card `queue.take` does not pick now: the next pick follows the settings as they are,
+        so a card picked by other settings (or not read since they changed) does not start."""
+        repository, reference = known.repository, known.ref.text()
+        loaded = self.loaded_of(repository)
+        if not take.from_queue(loaded, repository, known.ref.workflow):
+            return False
+        now, picked_by = take.selection(loaded, repository), self.selected.get(repository)
+        if picked_by is not None and now != picked_by:
+            return True
+        return reference not in self.found.get(repository, ()) and (now[0] == take.ORDER or reference in self.by_order)
+
     def dispatch(self):
         """Start the steps the queue lets start now; how many were started."""
         slots = self.value("queue.parallel") - sum(1 for r in set(self.busy) | self.flying if self.takes_slot(r))
@@ -1073,6 +1119,8 @@ class Daemon:
             if known.ended or gave_up(entries[reference]):
                 del self.woken[reference]
             elif reference not in self.busy and (slots > 0 or not needs_slot) and (allowed or run.unfinished(entries[reference])):
+                if not entries[reference] and self.passed_over(known):
+                    continue                        # stays woken: a later pick may take it
                 if not entries[reference] and self.blocked(known):
                     del self.woken[reference]       # held back by its blockers: no slot; the poll wakes it when they change
                     continue
@@ -1525,8 +1573,12 @@ def task_rows(loaded, engines, state, facts):
                 continue
             if ref not in wanted:
                 wanted.append(ref)
+        by_order = take.mode(engine.loaded, repository) == take.ORDER
+        taken = take.taken_ids(engine.loaded, repository, stored.queues.get(repository)) if by_order else set()
         for ref in wanted:
             entries = Journal(repository, ref.name(), engine.state).read()
+            if by_order and not entries and ref.id not in taken and take.from_queue(engine.loaded, repository, ref.workflow):
+                continue            # not picked: it is no task of the queue (a card in the queue status shows as "not in the order")
             entry = facts.get(ref.text())
             known = entry.facts if entry is not None else None
             if known is not None and known.closed or work_ended(ref, entries, run.workflow_of(engine, ref).on_end(), known, stored):
@@ -1612,7 +1664,15 @@ def render_tasks(rows):
     return lines or ["no tasks"]
 
 
-def render_queue(loaded, rows):
+def render_queue(loaded, rows, picked=None):
+    """`picked` is `take.report` (or the queue the API answered): the take, the cards not in the order and the names that are nothing."""
+    picked = picked or {}
     head = (f"mode: {loaded.value('queue.mode')}  parallel: {loaded.value('queue.parallel')}  "
             f"running: {sum(row.state == 'running' for row in rows)}")
-    return [head] + [f"{index}. {row.reference}  {row.title}  {row.state}" for index, row in enumerate(rows, 1)]
+    values = picked.get("take") or {}
+    if values:
+        one = set(values.values())
+        head += "  take: " + (one.pop() if len(one) == 1 else ", ".join(f"{name}={value}" for name, value in values.items()))
+    return ([head] + [f"{index}. {row.reference}  {row.title}  {row.state}" for index, row in enumerate(rows, 1)]
+            + [f"not in the order: {one['ref']}  {one['title']}" for one in picked.get("not_in_order", ())]
+            + [f"resolves to nothing: {one['ref']}  {one['reason']}" for one in picked.get("unresolved", ())])

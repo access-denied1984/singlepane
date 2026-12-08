@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, telegram_auth, webhooks
+from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, take, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -157,7 +157,8 @@ def get_inbox(server, query, headers, body):
 def get_queue(server, query, headers, body):
     from . import daemon
     rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state, server.daemon.facts())
-    return 200, api_json.queue(server.loaded, rows)
+    engines = server.daemon.engines()
+    return 200, api_json.queue(server.loaded, rows, take.report(server.loaded, engines, getattr(server.daemon, "trees", {})))
 
 
 def post_answer(server, query, headers, body):

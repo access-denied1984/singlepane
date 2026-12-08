@@ -72,6 +72,9 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
       event.stopPropagation();
       return guard(async () => { await SP.del("/api/queue/tasks" + SP.ref(task.ref)); await refresh(); });
     };
+    const reasons = { closed: t("queue.unresolved.closed"), unknown: t("queue.unresolved.unknown"), no_open_task: t("queue.unresolved.no_open_task") };
+    const aside = (heading, rows) => ((rows || []).length ? el("ion-list", {}, el("ion-list-header", {}, el("ion-label", {}, el("span", {}, t(heading)))),
+      rows.map(([ref, note]) => el("ion-item", {}, el("ion-label", {}, el("span", {}, ref), el("div", { class: "desc" }, note))))) : null);
     return [
       el("ion-list", {},
         el("ion-item", { "data-mode": "", button: "", onclick: pick },
@@ -85,7 +88,9 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
           item(task, el("ion-reorder", { slot: "end" })),
           el("ion-item-options", { side: "end" }, el("ion-item-option", { color: "danger", "data-ref": task.ref, onclick: remove(task) }, el("span", {}, t("button.remove"))))))))
         : el("p", { class: "muted" }, t("queue.empty")),
-    ];
+      aside("queue.not_in_order", (found.not_in_order || []).map((one) => [one.ref, one.title])),
+      aside("queue.unresolved", (found.unresolved || []).map((one) => [one.ref, reasons[one.reason.replaceAll(" ", "_")] || one.reason])),
+    ].filter(Boolean);
   }
 
   PAGES.tasks = {

@@ -335,6 +335,13 @@ def test_now_groups_by_epic_with_the_asking_rows_first(tasks_screen):
     assert tasks_screen["tap_opens"] == ["task", "o/r#3"]
 
 
+def test_the_queue_names_what_the_order_leaves_out(tasks_screen):
+    shown = tasks_screen["picked_text"]
+    assert "Not in the order" in shown and "o/r#20" in shown and "left out" in shown
+    assert "o/r#21" in shown and "no open task" in shown
+    assert "Not in the order" not in tasks_screen["queue_text"]
+
+
 def test_done_lists_the_delivered(tasks_screen):
     assert tasks_screen["done_titles"] == ["task 7"]
 
