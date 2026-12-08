@@ -893,7 +893,7 @@ class Daemon:
         """Whether the facts of the task differ from the last poll's; the first read changes nothing."""
         entries = self.journal(engine, known.ref).read()
         facts = run.read(engine, known.ref, entries)
-        fingerprint = run.works_on_of(engine, known.ref).fingerprint(facts)
+        fingerprint = (run.works_on_of(engine, known.ref).fingerprint(facts), run.workflow_of(engine, known.ref).wakes(facts))
         before, known.fingerprint = known.fingerprint, fingerprint
         known.read_at = self.clock()
         known.facts, known.pr = facts, self.pr_of(engine, known, facts)
@@ -1440,7 +1440,10 @@ def step_of(engine, ref, entries, facts=None):
     if inbox.held(asked):
         return f"asks: {asked['asked']}"
     facts = facts or run.read(engine, ref, entries)
-    decision = run.workflow_of(engine, ref).decisions(facts, entries)[0]
+    flow = run.flow_of(engine, ref, entries)
+    if isinstance(flow, run.Outcome):
+        return f"waits: {flow.decision.step}"
+    decision = flow.decisions(facts, entries)[0]
     if isinstance(decision, Step):
         return decision.name
     if isinstance(decision, End):
