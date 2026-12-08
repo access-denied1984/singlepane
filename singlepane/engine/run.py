@@ -43,12 +43,12 @@ import string
 import types
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, epics, guard, probe, processes, providers, qa_scenarios, refs, settings, settings_view, skills, targets
+from . import agents, epics, guard, probe, processes, providers, qa_scenarios, qa_verdict, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import flow as flow_module
@@ -1198,6 +1198,17 @@ def gherkin_text(scenario):
     return "\n".join([f"# from {scenario.source}", f"Scenario: {scenario.name}", *steps])
 
 
+def walk_of(selection):
+    """The scenarios a role is started with, as its start journals them: its report is checked against these."""
+    return {"scenarios": [asdict(scenario) for scenario in selection.scenarios]}
+
+
+def walked(walk):
+    """The scenarios of a journalled `walk_of`."""
+    return [qa_scenarios.Scenario(s["name"], s["source"], [qa_scenarios.Step(**step) for step in s["steps"]])
+            for s in walk["scenarios"]]
+
+
 def preview_address(ctx):
     """`qa.preview_url` filled in, or "no preview": it is empty, or a field it names has no value yet."""
     template = qa_value(ctx, "preview_url")
@@ -1304,6 +1315,7 @@ def role_run(ctx, step):
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **untouched_start(ctx, step, folder),
                         **({"snapshot": snapshot} if snapshot else {}),
+                        **({"walk": redacted(ctx, step, walk_of(selection))} if selection else {}),
                         **({"per": bound} if bound else {})})        # known before the agent exists
     try:
         ctx.agent.start(step, ctx.model, folder, prompt,
@@ -1378,6 +1390,7 @@ def role_recover(ctx, step, started):
     if values and not scrub_folder(ctx, info["handle"], values):        # the raw files and result.json: the result is journalled after
         return Pending(f"agent {info['handle']} is being scrubbed")
     verdict, data, head = found["verdict"], found["data"], info.get("head")
+    moved = {}
     if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
     elif "local" in info:
@@ -1386,6 +1399,8 @@ def role_recover(ctx, step, started):
             verdict, data = "changed", moved
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
+    if "walk" in info and not moved and (wrong := qa_verdict.problems(verdict, data, walked(info["walk"]))):
+        verdict, data = qa_verdict.INVALID, {"problems": wrong}
     return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))
 
 

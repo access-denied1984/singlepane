@@ -192,6 +192,10 @@ of its output), the preview address and the shape of the verdict's `data`: the r
 evidence, and a finding for each one that is `fail` or `not run`. When there is no scenario, or any source cannot be read or parsed, the role is not
 started and its step ends `no scenario`, with the reasons in `data.errors`.
 
+The answer of a listed role is checked against the scenarios it was started with, whatever its verdict. Its step ends
+`invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
+result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
+
 ## `live_check`: instructions and environment for the roles that make the live check
 
 `repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's
