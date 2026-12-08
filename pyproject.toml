@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist", "jsonschema>=4"]
+test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4"]
 
 [project.scripts]
 singlepane = "singlepane.cli:main"
@@ -27,6 +27,8 @@ testpaths = ["tests"]
 addopts = "-n auto"             # parallel by default; `-n 0` (or `-p no:xdist`) runs in one process
 norecursedirs = ["extras"]       # the extras suites run on their own: PYTHONPATH=extras/<name> pytest extras/<name>/tests
 pythonpath = ["."]
+timeout = 120                    # seconds per test; a machine overrides it with PYTEST_TIMEOUT=<s>, a test with @pytest.mark.timeout(<s>)
+timeout_method = "thread"        # also stops a loop in Python code; prints every thread's stack and ends the process
 
 [tool.setuptools.package-data]
 singlepane = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.toml", "engine/*.json", "engine/roles/*.md", "web/*", "web/*/*", "web/vendor/*/*", "web/vendor/ionic/svg/*"]

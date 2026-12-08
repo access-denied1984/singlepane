@@ -574,6 +574,11 @@ GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs 
 (read-only, one corkboard pin dismissed at once). Run it after a change at a boundary and before Start after an
 update of Hermes; a failing contract means the matching fakes are wrong too.
 
+A test that runs longer than 120 s fails with the stack of every thread (`pytest-timeout`, in the `test` extra:
+reinstall it in an older environment). `PYTEST_TIMEOUT=<seconds>` or `--timeout=<seconds>` changes the limit on a
+machine (0 turns it off); a test that needs longer marks itself with `@pytest.mark.timeout(<seconds>)`. Without
+`-n` the timeout ends the whole run; under `-n` only that worker, and the others go on.
+
 The list of private names (`tests/test_deny_terms.py`) is not in the repository: it is the file `deny_terms.txt` in
 the machine folder (`~/.config/singlepane/`), one term per line,
 compared case-insensitively as substrings. `SINGLEPANE_DENY_TERMS=<file>` points to another file. A machine without
