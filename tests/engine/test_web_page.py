@@ -204,6 +204,11 @@ def node_json(script, *args):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+def test_frame_exports():
+    found = node_json("page_frame.js", WEB)
+    assert found == {name: "function" for name in ("el", "button", "guard", "notice", "footer", "makePages")}
+
+
 def test_api_texts_follow_the_language_table():
     ru = json.loads((WEB / "strings" / "ru.json").read_text())
     found = node_json("page_strings.js", WEB)

@@ -2,6 +2,7 @@
 // in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
 import { t, language, loadStrings } from "./strings.js";
 import * as look from "./look.js";
+import { el, button, guard, notice, footer, makePages, show_ } from "./frame.js";
 import * as tasks from "./screens/tasks.js";
 import * as inbox from "./screens/inbox.js";
 import * as report from "./screens/report.js";
@@ -9,35 +10,11 @@ import * as settings from "./screens/settings.js";
 
 const $ = (selector) => document.querySelector(selector);
 const TABS = ["inbox", "tasks", "report", "settings"];
-const PAGES = {};      // name -> { tab, title(arg), render(root, arg), footer?(arg), lists?, live? }
+const PAGES = makePages();
 const stacks = {};     // tab -> [{ name, arg }]: the pages pushed on it, the tab's own page first
 for (const tab of TABS) stacks[tab] = [];
 let tab = "tasks";
 const state = { pending: null, messages: {} };    // pending: {qid, choice} from a notification link, shown selected; messages: ref -> [ChatJson], this tab only
-
-function el(tag, attrs, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (key === "class") node.className = value;
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-    else node.setAttribute(key, value);
-  }
-  for (const child of children.flat()) if (child != null) node.append(child);
-  return node;
-}
-const button = (text, onclick, extra) => el("button", Object.assign({ type: "button", onclick }, extra), text);
-const show_ = (node, on) => { node.style.display = on ? "" : "none"; };
-
-function notice(text) {
-  const node = $("#notice");
-  node.textContent = text || "";
-  show_(node, !!text);
-}
-async function guard(work) {
-  try { notice(""); return await work(); } catch (error) {
-    notice(error.body && error.body.options ? t("error.options", { message: error.message, options: error.body.options.join(", ") }) : error.message);
-  }
-}
 
 function top() {
   const stack = stacks[tab];
@@ -132,13 +109,6 @@ async function reread() {
   label();
   draw();
   refresh();
-}
-
-// A page's footer: its action buttons above the tab bar (none hides it); a pushed page sets it on each render.
-function footer(content) {
-  const node = $("#footer");
-  node.replaceChildren(...(content ? [content] : []));
-  show_(node, !!content);
 }
 
 const ctx = { el, button, guard, notice, show, back, refresh, state, count, footer, look: { apply: reread, lang: () => lang } };
