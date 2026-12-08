@@ -1439,7 +1439,7 @@ def run_daemon(machine_file, log=print):
 class Row:
     reference: str
     title: str
-    step: str                   # queued | what the workflow is at
+    step: str                   # queued | what the workflow is at | "" (no stored facts, a stored title)
     state: str                  # running | asks the owner | waiting | queued
     since: str                  # when the task's journal last changed ("" before it has one)
     last_output: str
