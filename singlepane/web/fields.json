@@ -4,6 +4,6 @@
   "DetailJson": ["ref", "title", "closed", "pr", "step", "history", "row"],
   "QueueJson": ["mode", "parallel", "order", "tasks"],
   "ChatJson": ["id", "ref", "text", "state", "reply", "session", "error"],
-  "ReportJson": ["week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up"],
+  "ReportJson": ["week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up", "done", "limits", "stuck"],
   "ProviderJson": ["name", "kind", "state", "reason", "reopens", "reading"]
 }

@@ -579,3 +579,15 @@ def test_setup_settings_ship_a_value_and_are_machine_only(home):
     home.repository_layer('[repositories.demo]\nsetup = "ln -s ../.venv .venv"\n')
     with pytest.raises(settings.SettingsError, match="allowed only in the machine"):
         home.load()
+
+
+@pytest.mark.parametrize("text,key", [
+    ('[report]\nreview_steps = ["checks"]\n', "report.review_steps"),
+    ('[report.causes]\nodd = {step = "x"}\n', "report.causes.odd"),
+    ('[report.causes]\nodd = {aborted = "x", result = "y"}\n', "report.causes.odd"),
+])
+def test_report_classification_is_checked(home, text, key):
+    home.repository_layer(text)
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert key in str(error.value)

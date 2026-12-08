@@ -82,7 +82,7 @@ def test_fields_are_a_subset_of_the_api_shapes(tmp_path, monkeypatch):
         if name in produced:        # ReportJson has no serializer yet: C2 alone fixes it
             assert set(names) <= set(produced[name]), name
     assert set(produced) <= set(fields)
-    assert set(fields["ReportJson"]) <= {"week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up"}
+    assert set(fields["ReportJson"]) <= {"week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up", "done", "limits", "stuck"}
 
 
 def test_offline_text_in_api_js():
@@ -372,3 +372,44 @@ def test_move_to_top_sends_the_order_with_the_ref_first(tasks_screen):
 def test_log_marks_failures_and_chat_keeps_send_and_poll(tasks_screen):
     assert tasks_screen["log_entries"] == 3 and tasks_screen["log_failed"] == ["2"]
     assert tasks_screen["chat_polled"] and tasks_screen["chat_post"] == ["POST", "/api/chat", {"ref": "o/r#1", "text": "hello agent"}]
+
+
+@pytest.fixture(scope="module")
+def report_screen():
+    return node_json("page_report.js", WEB)
+
+
+def test_report_reads_this_week_and_keeps_the_old_sections(report_screen):
+    assert set(report_screen["first_query"]) == {"from", "to"} and len(report_screen["segments"]) == 4
+    assert report_screen["segments"] == ["day", "week", "month", "custom"] and report_screen["more_after_blocks"]
+    assert report_screen["more"] == {"ended": True, "rounds": True, "answers": True}
+    assert "task one" in report_screen["done_row"] and "The epic" in report_screen["epic_row"]
+
+
+def test_report_rows_open_the_task_page(report_screen):
+    assert report_screen["row_opens"] == ["task", "o/r#1"]
+
+
+def test_report_periods_set_from_and_to(report_screen):
+    for name in ("day", "week", "month"):
+        assert [report_screen[name]["from"], report_screen[name]["to"]] == report_screen[name + "_expected"]
+    assert [report_screen["day_prev"]["from"], report_screen["day_prev"]["to"]] == report_screen["day_prev_expected"]
+    assert [report_screen["month_prev"]["from"], report_screen["month_prev"]["to"]] == report_screen["month_prev_expected"]
+    assert report_screen["next_disabled_now"] and report_screen["next_enabled_after_prev"]
+    assert report_screen["day_next_back"] == report_screen["day"]
+
+
+def test_report_custom_opens_the_date_sheet(report_screen):
+    assert report_screen["custom_sheet"] and report_screen["custom"] == {"from": "2026-12-01", "to": "2026-12-04"}
+    assert report_screen["custom_arrows_off"]
+
+
+def test_report_limits_not_recorded_and_caveat(report_screen):
+    assert report_screen["percent_shown"] and report_screen["caveat"] and report_screen["ru_caveat"]
+    for state in ("none", "no_readings"):
+        assert report_screen["state_" + state] == {"not_recorded": True, "no_percent": True}
+
+
+def test_report_fixes_scope_label(report_screen):
+    assert report_screen["fixes_scope"] and report_screen["scope_without_fixes"]
+    assert report_screen["since_shown"] and report_screen["since_hidden"] and report_screen["cause_rows"]

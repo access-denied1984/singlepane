@@ -67,6 +67,11 @@ def record_reading(state, provider, reading, at, interval=300, keep=120):
     os.replace(temporary, path)
 
 
+def readings(state):
+    """Every line of `<state>/providers.jsonl`, oldest first."""
+    return sorted(_lines(Path(state) / READINGS), key=lambda line: line.get("at", ""))
+
+
 def latest_readings(state):
     """`{provider: its latest line of providers.jsonl}`."""
     found = {}
