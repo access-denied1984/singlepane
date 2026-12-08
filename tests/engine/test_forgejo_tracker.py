@@ -374,3 +374,12 @@ def test_task_labels_and_created():
     assert task.labels == ("status/ready", "bug") and task.created == "2026-11-01T10:00:00Z"
     bare = forgejo.task_of({"number": 5, "state": "open", "labels": []}, "status/")
     assert bare.labels == () and bare.created == ""
+
+
+def test_forgejo_epic_members_from_all():
+    tracker, replay = make()
+    tasks = tracker.epic_members("1")
+    assert sorted(t.number for t in tasks) == [4, 5, 6, 7]
+    assert all((t.open_blockers, t.blockers_total, t.subtasks) == (None, None, None) for t in tasks)
+    assert {url for _, url in replay.seen} <= {url for _, url in replay.seen if "state=all" in url}
+    assert tracker.epic_members("2") == []

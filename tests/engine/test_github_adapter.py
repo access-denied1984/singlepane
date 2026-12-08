@@ -955,3 +955,26 @@ def test_task_of_without_summaries_gives_none():
     row = {k: v for k, v in fixture("rows_with_summaries")[-1].items() if k not in ("issue_dependencies_summary", "sub_issues_summary", "pull_request")}
     task = github.task_of(row, row["number"], "status/")
     assert (task.open_blockers, task.blockers_total, task.subtasks) == (None, None, None)
+
+
+# ---- epic_members (answer of GET /issues/37/sub_issues, recorded on the sandbox repository)
+
+
+def test_github_epic_members_one_request():
+    members = fixture("sub_issues_of_37")
+    tracker, _, replay = make({("GET", url("/issues/37/sub_issues?per_page=100")): (200, members)})
+    tasks = tracker.epic_members("37")
+    assert [(t.number, t.state) for t in tasks] == [(38, "closed"), (39, "closed"), (40, "closed")]
+    assert [(t.open_blockers, t.blockers_total, t.subtasks) for t in tasks] == [(0, 0, 0)] * 3
+    assert replay.seen == [("GET", url("/issues/37/sub_issues?per_page=100"))]
+
+
+def test_github_epic_members_of_no_epic():
+    tracker, _, _ = make({("GET", url("/issues/7/sub_issues?per_page=100")): (200, [])})
+    assert tracker.epic_members("7") == []
+
+
+def test_github_epic_members_failed_read_is_an_error():
+    tracker, _, _ = make({("GET", url("/issues/7/sub_issues?per_page=100")): (500, {})})
+    with pytest.raises(github.GitHubError):
+        tracker.epic_members("7")
