@@ -44,6 +44,7 @@ CONFLICT, LIMIT = tuple(EVENTS)
 MERGE_BASE = "merge base"      # the engine step whose aborted run is a base conflict
 
 CHECKOUT_BUSY = "checkout_busy"      # the Facts attribute a local merge waits on while the checkout it updates is not on the target or has changes
+TOUCHED = "touched"      # the live fact (a call with a glob) that reads the paths the head changes: `Facts.changed_paths` is filled only for a flow that reads it
 THREADS_FACT = "needs_work"      # the Facts attribute `merge_waits_for_threads` switches: a `waits` entry naming it holds a step back for comment threads
 FACT_NEEDS = {THREADS_FACT: ("threads",)}      # a Facts attribute a workflow's `waits` names -> the `CodeHost` methods reading it needs
 

@@ -257,3 +257,32 @@ def test_the_inbox_and_the_api_list_a_reference_by_the_title_of_its_facts(tmp_pa
     inbox.answer_qid(engine, "demo#x-3@0", "yes")
     assert journal_of(engine, other).read()[-1]["result"] == "yes"
     assert inbox.listing(engine.state, lambda repository: engine) == []
+
+
+class CountingGit(base.Git):
+    """The task's Git that answers `changed_paths` with what the real one printed for a branch changing a/x.js, and counts the calls."""
+
+    def changed_paths(self, base, head):
+        self.w.diffs.append((base, head))
+        return ["a/x.js"]
+
+
+def read_with(tmp_path, monkeypatch, reads):
+    from singlepane.engine import run
+    world, agent, engine = base.build(tmp_path, SCRIPT)
+    world.diffs = []
+    engine.git = CountingGit(world)
+    real = run.workflow_of
+    monkeypatch.setattr(run, "workflow_of", lambda e, r: type("F", (), {"__getattr__": lambda s, n: getattr(real(e, r), n),
+                                                                          "reads": lambda s, fact: fact in reads})())
+    return world, WORKS_ON["task"].facts(engine, TASK, [])
+
+
+def test_not_read_when_no_expression_names_touched(tmp_path, monkeypatch):
+    world, found = read_with(tmp_path, monkeypatch, ())
+    assert world.diffs == [] and found.changed_paths == ()
+
+
+def test_read_when_flow_reads_touched(tmp_path, monkeypatch):
+    world, found = read_with(tmp_path, monkeypatch, ("touched",))
+    assert len(world.diffs) == 1 and found.changed_paths == ("a/x.js",)

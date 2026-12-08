@@ -57,6 +57,7 @@ class Tracker(Numbered):
 class Git:
     def branch(self, task): return f"feat/sp-{task.number}/x"
     def commit(self, branch): return "c0"
+    def status_outside(self, folder, keep): return []
     def base_ahead(self, branch, base=None, *_): return 0
     def conflict(self, branch): return False
 

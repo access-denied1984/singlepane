@@ -422,3 +422,44 @@ def test_forgejo_blocking():
 def test_forgejo_blocking_of_a_child_leaves_out_its_parent():
     tracker, _ = served()
     assert tracker.blocking(N["c1"]) == []        # the edge (1, 4) is "the epic depends on its child", not a block
+
+
+# ---- find_marked: recorded in anon/harness-sandbox (fixtures/forgejo/issues_by_creator.json)
+
+LISTED = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "issues_by_creator.json").read_text())
+LIST_CALL = LISTED["calls"][0]
+
+
+def marked(extra=None, size=50):
+    """A tracker over the recorded issue list of the creator; `/user` answers the account that recorded it."""
+    login = LIST_CALL["body"][0]["user"]["login"]
+    answers = {("GET", f"{API}/user"): (200, {"login": login}, {}),
+               ("GET", LIST_CALL["url"]): (LIST_CALL["status"], LIST_CALL["body"], LIST_CALL["headers"])}
+    return make({**answers, **(extra or {})}, size)
+
+
+def test_find_marked_matches_body():
+    tracker, replay = marked()
+    assert tracker.find_marked(LISTED["marker"]) == [LISTED["marker_issue"]]
+    assert ("GET", LIST_CALL["url"]) in replay.seen
+
+
+def test_all_pages_read():
+    rows = LIST_CALL["body"]
+    second = {**rows[2], "number": 900, "body": f"again {LISTED['marker']}"}
+    nxt = LIST_CALL["url"] + "&page=2"
+    tracker, replay = marked({("GET", LIST_CALL["url"]): (200, rows[:2], {"link": f'<{nxt}>; rel="next"'}),
+                              ("GET", nxt): (200, [second], {})})
+    assert tracker.find_marked(LISTED["marker"]) == [LISTED["marker_issue"], 900]
+    assert ("GET", nxt) in replay.seen
+
+
+def test_failed_page_raises():
+    from singlepane.ports.tracker import TrackerError
+    rows = LIST_CALL["body"]
+    first_url = LIST_CALL["url"]
+    nxt = first_url + "&page=2"
+    tracker, _ = marked({("GET", first_url): (200, rows[:2], {"link": f'<{nxt}>; rel="next"'}),
+                         ("GET", nxt): (502, {"message": "Bad Gateway"}, {})})
+    with pytest.raises(TrackerError):
+        tracker.find_marked(LISTED["marker"])
