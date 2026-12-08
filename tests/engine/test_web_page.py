@@ -347,6 +347,10 @@ def test_moving_rows_under_the_order_sends_the_rows_moved(tasks_screen):
     assert tasks_screen["picked_top_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#6"]}]
 
 
+def test_a_row_without_a_step_leaves_no_empty_part(tasks_screen):
+    assert tasks_screen["no_step_line"].startswith("o/r#3 · ") and "·  ·" not in tasks_screen["no_step_line"]
+
+
 def test_done_lists_the_delivered(tasks_screen):
     assert tasks_screen["done_titles"] == ["task 7"]
 

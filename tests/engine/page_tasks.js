@@ -37,7 +37,7 @@ const row = (n, over) => Object.assign({ ref: `${R}#${n}`, title: `task ${n}`, s
   workflow: "task", id: String(n), number: n, epic: null, position: null, kind: "now" }, over);
 const EPIC = { ref: `${R}#10`, title: "The epic", done: 2, all: 5, read: true };
 const TASKS = [
-  row(1, { epic: EPIC, position: 3 }), row(2, { epic: EPIC, position: 4, state: "asks the owner" }), row(3),
+  row(1, { epic: EPIC, position: 3 }), row(2, { epic: EPIC, position: 4, state: "asks the owner" }), row(3, { step: "" }),
   row(4, { kind: "queued", state: "queued", step: "none" }), row(5, { kind: "queued", state: "queued" }), row(6, { kind: "queued", state: "queued", epic: { ref: `${R}#11`, read: false } }),
   row(7, { kind: "done", state: "done", pr: "https://pr/7" }),
 ];
@@ -98,6 +98,7 @@ const DETAIL = (state, over) => Object.assign({ ref: `${R}#1`, title: "task 1", 
   out.now_titles = all(root, (n) => n.tag === "h3").map(text);
   out.now_headers = tagged(root, "ion-list-header").map(text);
   out.now_has_queued_or_done = out.now_titles.some((x) => /task [4567]/.test(x));
+  out.no_step_line = text(tagged(all(root, (n) => n.tag === "ion-item" && n.attrs["data-ref"] === `${R}#3`)[0], "p")[0]);
   out.segments = tagged(root, "ion-segment-button").map((n) => n.attrs.value);
   out.tap_opens = (() => { const item = all(root, (n) => n.tag === "ion-item" && n.attrs["data-ref"] === `${R}#3`)[0]; item.listeners.click({ target: {} }); return w.shown.pop(); })();
 
