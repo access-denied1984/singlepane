@@ -487,4 +487,3 @@ def test_api_report_on_an_empty_default_state(tmp_path, monkeypatch):
 def test_latest_readings_of_the_default_state(tmp_path, monkeypatch):
     default_state(tmp_path, monkeypatch, readings=[reading(2, 9, 12.0), reading(2, 11, 15.0)])
     assert providers.latest_readings(None)["claude"]["week"] == 15.0
-
