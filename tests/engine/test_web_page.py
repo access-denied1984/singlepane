@@ -497,3 +497,57 @@ def test_epic_line_follows_the_epic(inbox_screen):
     assert inbox_screen["epic_line"] == ["The epic · 2 of 5 · #3"]
     assert len(inbox_screen["epic_unread"]) == 1 and "not read yet" in inbox_screen["epic_unread"][0]
     assert inbox_screen["epic_none"] == 0 and inbox_screen["epic_none_task"] == 0
+
+
+@pytest.fixture(scope="module")
+def frame():
+    return node_json("page_frame.js", WEB)
+
+
+def test_stale_render_does_not_write(frame):
+    assert "the task row" in frame["stale"]["page"] and "the task page" not in frame["stale"]["page"]
+    assert frame["stale"]["footer"] == ""
+    assert "the task row" in frame["stale_failure"]["page"] and "late boom" not in frame["stale_failure"]["page"]
+    assert frame["stale_failure"]["notice"] == ""
+    assert "Parallel" not in frame["segment_stale"]
+
+
+@pytest.mark.parametrize("case", ["stale_question", "stale_notice"])
+def test_stale_question_render_does_not_change_what_send_posts(frame, case):
+    assert "question B" in frame[case]["page"]
+    assert frame[case]["posts"] == [{"qid": "B", "option": "retry"}]
+
+
+def test_stale_render_does_not_write_the_inbox_badge(frame):
+    assert frame["badge_inbox"] == "1" and frame["badge_question"] == "1"
+
+
+def test_report_failed_read_names_the_status_once(frame):
+    assert frame["report_bare"].count("HTTP 502") == 1
+    assert "report is broken" in frame["report_text"] and frame["report_text"].count("HTTP 502") == 1
+
+
+def test_tab_press_shows_its_page_after_slow_earlier_read(frame):
+    for moment in ("before", "after"):
+        assert "the task row" in frame["tab"][moment] and "Notifications" not in frame["tab"][moment]
+
+
+def test_failed_render_shows_error_state(frame):
+    failed = frame["failed"]
+    assert "the task page" in failed["shown"]["page"] and "Stop" in failed["shown"]["footer"]
+    assert "internal error: boom" in failed["page"] and "HTTP 500" in failed["page"]
+    assert "the task page" not in failed["page"] and failed["footer"] == "" and not failed["busy"]
+    assert "the task page" in frame["recovered"] and "boom" not in frame["recovered"]
+    assert "queue is broken" in frame["segment_failed"] and "HTTP 503" in frame["segment_failed"]
+    assert "the task row" in frame["segment_back"] and "queue is broken" not in frame["segment_back"]
+
+
+def test_background_count_does_not_clear_error(frame):
+    assert frame["notice"] == {"first": "look is broken", "after": "look is broken", "cleared": ""}
+    assert frame["count_error"]["notice"] == "count is broken" and "the task row" in frame["count_error"]["page"]
+
+
+def test_loading_state_shown_while_reading(frame):
+    assert "Loading" in frame["loading"]["page"] and "the task row" not in frame["loading"]["page"] and frame["loading"]["busy"]
+    assert "Notifications" in frame["loaded"]["page"] and not frame["loaded"]["busy"]
+    assert "Notifications" in frame["reread"]["page"] and "Loading" not in frame["reread"]["page"] and frame["reread"]["busy"]
