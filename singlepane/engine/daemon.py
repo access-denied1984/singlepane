@@ -51,6 +51,7 @@ import signal
 import sys
 import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
@@ -404,8 +405,9 @@ class Daemon:
                 self.known[reference].facts, self.known[reference].pr, self.known[reference].read_at = before.facts, before.pr, before.read_at
                 self.known[reference].held = before.facts.blocked
                 if (task := before.facts.task) is not None:
-                    self.known[reference].version = f"{task.updated}|{task.state}|{task.status}"    # the mark `tracker_queue` gives its row: an unchanged row is no news
-                    self.known[reference].confirmed_at = self.clock()
+                    self.known[reference].version = works_on.row_mark(task)    # the mark `tracker_queue` gives its row: an unchanged row is no news
+                    # confirmed at a staggered moment of the last quiet interval, so the restored tasks do not all fall due in one tick
+                    self.known[reference].confirmed_at = self.clock() - self.value("daemon.quiet_poll_interval") * (zlib.crc32(reference.encode()) % 1000) / 1000
             self.sequence[reference] = next(self.discovered)
             self.wake(reference, why)
         return self.known[reference]

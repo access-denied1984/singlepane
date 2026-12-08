@@ -1951,3 +1951,12 @@ def test_restart_reads_tasks_waiting_on_checks(machine):
     again.stored.references[reference] = replace(stored, facts=replace(stored.facts, checks="pending"))
     again.tick()
     assert {call[1] for call in task_reads(tracker)} == {2}
+
+
+def test_restart_does_not_read_every_task_in_one_later_tick(machine):
+    tracker, again = restarted_world(machine, count=40)
+    again.tick()
+    machine.time += 150                                     # half way through the quiet interval after the restart
+    again.tick()
+    read = {call[1] for call in task_reads(tracker)}
+    assert 0 < len(read) < 40
