@@ -189,7 +189,7 @@ def test_a_task_whose_round_ended_and_was_cleaned_up_is_no_row(machine):
     machine.journal(7).append({"step": "cleanup", "result": "ok"})
     found = machine.daemon()
     assert rows_of(found, machine) == []
-    assert api.ROUTES[("GET", "/api/tasks")](server_of(found), {}, {}, b"")[1] == []
+    assert [t["ref"] for t in api.ROUTES[("GET", "/api/tasks")](server_of(found), {}, {}, b"")[1]] == [f"{REPOSITORY}#7"]     # it is delivered: a done row
     assert api.ROUTES[("GET", "/api/queue")](server_of(found), {}, {}, b"")[1]["tasks"] == []
 
 
@@ -207,3 +207,89 @@ def test_an_ended_task_with_a_new_round_shows_again(machine):
     machine.journal(7).append({"started": "worker", "handle": "b", "source": "engine"})
     found = machine.daemon()
     assert [row.reference for row in rows_of(found, machine)] == [f"{REPOSITORY}#7"]
+
+
+# ---- the Tasks screen: epic, position, kind and the done rows
+
+def delivered(machine, number, **extra):
+    machine.journal(number).append({"step": "merge", "result": "ok", "data": {"pr_url": f"https://pr/{number}"}, **extra})
+    machine.journal(number).append({"ended": "merged"})
+    machine.journal(number).append({"step": "cleanup", "result": "ok"})
+
+
+def a_week_ago():
+    from datetime import datetime, timedelta, timezone
+    return datetime.now(timezone.utc) - timedelta(days=7)
+
+
+def test_done_rows_this_week(machine):
+    delivered(machine, 5)
+    machine.journal(6).append({"step": "worker", "result": "done"})        # begun, not delivered
+    found = machine.daemon()
+    rows = daemon.done_rows(found.loaded, machine.state, found.facts(), a_week_ago())
+    assert [(row.reference, row.kind, row.state, row.pr) for row in rows] == [(f"{REPOSITORY}#5", "done", "done", "https://pr/5")]
+    from datetime import datetime, timedelta, timezone
+    assert daemon.done_rows(found.loaded, machine.state, found.facts(), datetime.now(timezone.utc) + timedelta(days=1)) == []
+
+
+def test_queue_api_unchanged_with_done_tasks(machine):
+    found, calls = seeded(machine)
+    delivered(machine, 5)
+    server = server_of(found)
+    tasks = api.ROUTES[("GET", "/api/tasks")](server, {}, {}, b"")[1]
+    assert {(t["ref"], t["kind"]) for t in tasks} == {(f"{REPOSITORY}#1", "now"), (f"{REPOSITORY}#5", "done")}
+    queue = api.ROUTES[("GET", "/api/queue")](server, {}, {}, b"")[1]
+    assert queue["order"] == [f"{REPOSITORY}#1"] and [t["ref"] for t in queue["tasks"]] == [f"{REPOSITORY}#1"]
+    assert calls == []
+
+
+def test_a_queued_reference_has_kind_queued(machine):
+    machine.tracker.add(1)
+    machine.tracker.add(8)
+    found = machine.daemon()
+    found.tick()
+    kinds = {t["ref"]: t["kind"] for t in api.ROUTES[("GET", "/api/tasks")](server_of(found), {}, {}, b"")[1]}
+    assert sorted(kinds.values()) == ["now", "queued"]          # parallel 1: one begun, one waiting
+
+
+def epic_rows(found, machine):
+    return {t["ref"]: t for t in api.ROUTES[("GET", "/api/tasks")](server_of(found), {}, {}, b"")[1]}
+
+
+def test_rows_carry_epic_and_position(machine):
+    from tests.engine.test_daemon import with_epic
+    found = with_epic(machine)
+    found.tick()
+    rows = epic_rows(found, machine)
+    row = rows[f"{REPOSITORY}#13"]
+    assert row["epic"] == {"ref": f"{REPOSITORY}#10", "title": found.epics_stored()[f"{REPOSITORY}#10"].title, "done": 2, "all": 7, "read": True}
+    assert row["position"] == found.epics_stored()[f"{REPOSITORY}#10"].order.index(13) + 1
+
+
+def test_row_epic_not_read(machine):
+    from tests.engine.test_daemon import with_epic
+    found = with_epic(machine)
+    found.tick()
+    found.epic_snap.clear()                                 # the epic is known, its first snapshot is not read yet
+    row = epic_rows(found, machine)[f"{REPOSITORY}#13"]
+    assert row["epic"] == {"ref": f"{REPOSITORY}#10", "read": False} and row["position"] is None
+
+
+def test_row_no_epic(machine):
+    found, calls = seeded(machine)
+    row = epic_rows(found, machine)[f"{REPOSITORY}#1"]
+    assert row["epic"] is None and row["position"] is None
+
+
+def test_a_task_answer_carries_its_row(machine):
+    machine.tracker.add(5)
+    found, calls = seeded(machine)
+    delivered(machine, 5)
+    server = server_of(found)
+    one = api.ROUTES[("GET", "/api/task")](server, {"ref": f"{REPOSITORY}#1"}, {}, b"")[1]
+    assert one["row"]["ref"] == f"{REPOSITORY}#1" and one["row"]["kind"] == "now" and one["history"]
+    gone = api.ROUTES[("GET", "/api/task")](server, {"ref": f"{REPOSITORY}#5"}, {}, b"")[1]
+    assert gone["row"]["kind"] == "done"
+    machine.tracker.add(6)
+    unlisted = api.ROUTES[("GET", "/api/task")](server, {"ref": f"{REPOSITORY}#6"}, {}, b"")[1]
+    assert unlisted["row"] is None
