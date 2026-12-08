@@ -142,6 +142,40 @@ def test_forward_uses_endpoint(tmp_path, monkeypatch):
     assert "import singlepane.engine" not in (PLUGIN / "__init__.py").read_text()
 
 
+def fake_endpoint(tmp_path, monkeypatch, extra=None):
+    (tmp_path / "api.token").write_text(SECRET + "\n")
+    payload = {"api": "http://127.0.0.1:9", "token_file": str(tmp_path / "api.token"), **(extra or {})}
+    script = tmp_path / "singlepane"
+    script.write_text("#!/bin/sh\n" + f"echo '{json.dumps(payload)}'\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+
+def test_forward_waits_twice_the_answer_wait(tmp_path, monkeypatch):
+    fake_endpoint(tmp_path, monkeypatch, {"answer_wait": 100})
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(timeout)
+        raise OSError("stop")
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(OSError):
+        plugin().forward("abc", 1, 42)
+    assert seen == [200]
+
+
+def test_forward_cli_timeout_is_an_oserror(monkeypatch):
+    import subprocess
+
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 10)
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    with pytest.raises(OSError):
+        plugin().forward("abc", 1, 42)
+
+
 def real_telegram():
     try:
         import telegram.ext  # noqa: F401

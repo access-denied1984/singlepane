@@ -192,9 +192,12 @@ def query(harness, *args, timeout=30):
 
 
 def endpoint(harness):
-    """`(api, token)` from `<harness> engine endpoint --json` and the token file it names; RuntimeError says why not.
+    """`(api, token, answer_wait)` from `<harness> engine endpoint --json` and the token file it names; RuntimeError says why not.
     A fresh CLI process each time: the plugin holds no settings schema, so a key added by a merge does not break it."""
-    done = subprocess.run([harness, "engine", "endpoint", "--json"], capture_output=True, text=True, env=_env(), timeout=10)
+    try:
+        done = subprocess.run([harness, "engine", "endpoint", "--json"], capture_output=True, text=True, env=_env(), timeout=10)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("engine endpoint timed out")
     try:
         data = json.loads(done.stdout)
     except ValueError:
@@ -202,7 +205,7 @@ def endpoint(harness):
     if done.returncode or "error" in data:
         raise RuntimeError(str(data.get("error", f"exit {done.returncode}")))
     try:
-        return data["api"], Path(data["token_file"]).expanduser().read_text().strip()
+        return data["api"], Path(data["token_file"]).expanduser().read_text().strip(), data.get("answer_wait", 30)
     except (KeyError, OSError) as error:
         raise RuntimeError(f"endpoint: {error}")
 

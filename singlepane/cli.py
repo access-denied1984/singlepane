@@ -2207,7 +2207,8 @@ def run_engine_endpoint(args):
     try:
         loaded = settings.load(None, args.config)
         print(json.dumps({"api": f"http://127.0.0.1:{loaded.value('api.port')}",
-                          "token_file": str(Path(loaded.value("api.token_file")).expanduser())}))
+                          "token_file": str(Path(loaded.value("api.token_file")).expanduser()),
+                          "answer_wait": loaded.value("inbox.answer_wait")}))      # how long the API may hold an answer
     except (settings.SettingsError, OSError) as error:
         print(json.dumps({"error": str(error)}))
         return 1

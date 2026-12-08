@@ -186,7 +186,7 @@ async def limits_refresh():
 async def page():
     """Where the engine serves its page on this machine; the token goes in the fragment, which is never sent anywhere."""
     try:
-        api, token = await run_in_threadpool(core.endpoint, HARNESS)
+        api, token, _ = await run_in_threadpool(core.endpoint, HARNESS)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         return {"url": None, "error": str(error)}
     return {"url": f"{api}/#auth={token}"}

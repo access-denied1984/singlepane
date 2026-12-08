@@ -14,10 +14,10 @@ def write_config(tmp_path, monkeypatch, text):
 def test_endpoint_json_has_no_token(tmp_path, monkeypatch, capsys):
     token = tmp_path / "api.token"
     token.write_text("s3cret\n")
-    write_config(tmp_path, monkeypatch, f'[api]\nport = 9123\ntoken_file = "{token}"\n')
+    write_config(tmp_path, monkeypatch, f'[api]\nport = 9123\ntoken_file = "{token}"\n[inbox]\nanswer_wait = 45\n')
     assert cli.run(["engine", "endpoint", "--json"]) == 0
     out = capsys.readouterr()
-    assert json.loads(out.out) == {"api": "http://127.0.0.1:9123", "token_file": str(token)}
+    assert json.loads(out.out) == {"api": "http://127.0.0.1:9123", "token_file": str(token), "answer_wait": 45}
     assert "s3cret" not in out.out + out.err
 
 
