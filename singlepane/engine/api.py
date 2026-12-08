@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, report, run, settings, settings_view, telegram_auth, webhooks
+from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -308,6 +308,14 @@ def weekly(loaded, state, facts, week=None, since=None, until=None, epics=None, 
         title = getattr(entry.facts, "title", "") if entry is not None and entry.facts is not None else ""
         return title or reference.rpartition("#")[2]
 
+    def tags_of(reference):
+        """The node -> tags function of the flow of `reference`; no tags for a journal of no workflow of the settings."""
+        try:
+            found = refs.parse(loaded, reference)
+            return run.flow_of_settings(loaded, found.workflow, found.repository).tags
+        except ValueError:
+            return lambda node: frozenset()
+
     try:
         if since or until:
             if not (since and until):
@@ -320,7 +328,7 @@ def weekly(loaded, state, facts, week=None, since=None, until=None, epics=None, 
         if end <= start:
             raise ValueError("`to` must be after `from`")
         return 200, report.period(by_ref, start, end, tz, pr_of, roles=list(loaded.names("roles")), loaded=loaded, steps=run.STEPS, titles=title_of,
-                                  epics=epics, tasks=tasks, readings=providers.readings(state))
+                                  epics=epics, tasks=tasks, readings=providers.readings(state), tags_of=tags_of)
     except ValueError as error:
         return 400, {"error": str(error)}
 

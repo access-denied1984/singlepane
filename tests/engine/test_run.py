@@ -714,7 +714,7 @@ def test_the_open_pr_body_is_the_template_filled_from_the_journal(tmp_path):
 def test_a_field_with_nothing_to_say_reads_none_and_leaves_no_placeholder():
     from singlepane.engine import pr_body
     task = Task(7, "t", "open", "queue", "https://t/7", "")
-    body = pr_body.render(LOADED.value("repository_defaults.pr_body"), [], "h", task, "", 20, "/w", "/h")
+    body = pr_body.render(LOADED.value("repository_defaults.pr_body"), [], "h", task, "", 20, "/w", "/h", run.flow_of_settings(LOADED, "task"))
     assert body == "none\n\n## Checks\nnone\n\n## Review\nnone\n\nTask: https://t/7\n"
     assert "{" not in body
 
@@ -723,7 +723,7 @@ def test_the_checks_field_carries_the_command_and_only_the_last_lines_of_its_tai
     from singlepane.engine import pr_body
     entries = [{"step": "checks", "result": "failed", "head": "h",
                 "data": {"command": "pytest", "exit": 1, "tail": "\n".join(f"line {i}" for i in range(10))}}]
-    text = pr_body.checks_of(entries, "h", 3)
+    text = pr_body.checks_of(run.flow_of_settings(LOADED, "task"), entries, "h", 3)
     assert text == "`pytest`: failed (exit 1)\n```\nline 7\nline 8\nline 9\n```"
 
 
@@ -752,7 +752,7 @@ def test_a_forbidden_word_in_the_body_refuses_the_write(tmp_path):
 def _body_of(entries):
     from singlepane.engine import pr_body
     task = Task(7, "t", "open", "queue", "https://t/7", "")
-    return pr_body.render("{summary}|{checks}|{review}", entries, "h", task, "", 20, "/home/u/projects/x-wt/sp-1", "/home/u")
+    return pr_body.render("{summary}|{checks}|{review}", entries, "h", task, "", 20, "/home/u/projects/x-wt/sp-1", "/home/u", run.flow_of_settings(LOADED, "task"))
 
 
 def test_a_checks_tail_has_the_worktree_path_made_relative():
