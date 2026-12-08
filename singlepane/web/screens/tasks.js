@@ -95,11 +95,17 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
     ].filter(Boolean);
   }
 
+  // A failed Queue read keeps the segment above it: `view` stays "queue", so without it Now and Done could not be reached.
+  const unread = (error) => {
+    const status = error.status ? t("api.http_error", { status: error.status }) : null;
+    return [el("p", { class: "err" }, error.message), status && status !== error.message ? el("p", { class: "muted" }, status) : null].filter(Boolean);
+  };
+
   PAGES.tasks = {
     tab: "tasks", lists: true, title: () => t("page.tasks"),
     async render(root) {
       const list = await SP.get("/api/tasks");
-      const body = view === "queue" ? await queue(list) : view === "done" ? done(list) : now(list);
+      const body = view === "queue" ? await queue(list).catch(unread) : view === "done" ? done(list) : now(list);
       root.replaceChildren(segment(view, { now: t("segment.now"), queue: t("segment.queue"), done: t("segment.done") }, (value) => { view = value; guard(() => PAGES.tasks.render(root)); }), ...body);
     },
   };

@@ -145,6 +145,8 @@ async function world(failing) {
   w.broken["/api/queue"] = failure("queue is broken", 503);
   await w.segment("queue");
   out.segment_failed = w.page();
+  await w.segment("now");
+  out.segment_back = w.page();
 
   // a question read that ends after another question is shown changes neither what that one has selected nor what Send posts
   const asked = (qid, option) => ({ qid, ref: "o/r#1", step: "worker", title: "question " + qid, kind: "question", options: [option] ,

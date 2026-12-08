@@ -539,6 +539,7 @@ def test_failed_render_shows_error_state(frame):
     assert "the task page" not in failed["page"] and failed["footer"] == "" and not failed["busy"]
     assert "the task page" in frame["recovered"] and "boom" not in frame["recovered"]
     assert "queue is broken" in frame["segment_failed"] and "HTTP 503" in frame["segment_failed"]
+    assert "the task row" in frame["segment_back"] and "queue is broken" not in frame["segment_back"]
 
 
 def test_background_count_does_not_clear_error(frame):
