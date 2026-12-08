@@ -83,6 +83,46 @@ def test_target_without_task_tag_fails(loader):
     result.assert_outcomes(errors=1)
 
 
+def outline(scenario_tags, examples_tags):
+    return (f"Feature: o\n  {scenario_tags}\n  Scenario Outline: rows\n    Given a bound step\n"
+            f"  {examples_tags}\n    Examples:\n      | n |\n      | 1 |\n"
+            "    Examples:\n      | n |\n      | 2 |\n")
+
+
+def test_target_examples_block_without_task_tag_fails(loader):
+    loader.feature("n.feature", outline("", "@target"))
+    result = loader.run_loader()
+    result.assert_outcomes(errors=1)
+    assert "@task-<n>" in result.stdout.str()
+
+
+@pytest.mark.parametrize("scenario_tags, examples_tags, passed, deselected", [
+    ("", "@target @task-1", 1, 1),
+    ("@target", "@task-1", 0, None),            # the second block has no task: the collection fails
+    ("@task-1", "@target", 1, 1),
+])
+def test_target_and_task_tags_are_read_per_row(loader, scenario_tags, examples_tags, passed, deselected):
+    loader.feature("n.feature", outline(scenario_tags, examples_tags))
+    result = loader.run_loader()
+    if deselected is None:
+        result.assert_outcomes(errors=1)
+    else:
+        result.assert_outcomes(passed=passed, deselected=deselected)
+
+
+def test_task_tag_on_every_examples_block_serves_a_target_scenario(loader):
+    loader.feature("n.feature", outline("@target", "@task-1").replace("    Examples:\n      | n |\n      | 2 |", "  @task-2\n    Examples:\n      | n |\n      | 2 |"))
+    result = loader.run_loader()
+    result.assert_outcomes(deselected=2)
+
+
+def test_explicit_marker_expression_keeps_the_deselection(loader):
+    loader.feature("m.feature", "Feature: m\n  @live\n  Scenario: outside\n    Given a bound step\n"
+                                "  @mine\n  Scenario: chosen\n    Given a bound step\n"
+                                "  Scenario: other\n    Given a bound step\n")
+    loader.run_loader("-m", "mine or live").assert_outcomes(passed=1, deselected=2)
+
+
 def test_loader_runs_in_normal_command():
     paths = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
     assert any(p == "tests" or p == "tests/product" for p in paths)
