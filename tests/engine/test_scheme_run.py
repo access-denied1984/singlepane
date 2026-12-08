@@ -114,6 +114,15 @@ def test_a_review_is_posted_by_a_node_of_any_name():
     assert run.ACTIONS["post review"].run(ctx, "send").result == "ok" and posted == [{"body": "b"}]
 
 
+@pytest.mark.parametrize("node, do, data", [("checkout", "branch", {"target": "main"}), ("branch", "pr branch", {})])
+def test_the_target_is_journalled_by_the_action_of_the_node_not_by_its_name(monkeypatch, node, do, data):
+    monkeypatch.setattr(run, "workspace", lambda ctx, base=None: None)
+    flow = SchemeFlow(scheme.parse("w", {"start": node, "nodes": {node: {"kind": "action", "do": do}}}), None, False)
+    ctx = SimpleNamespace(flow=flow, task=object(), facts=SimpleNamespace(epic=None, target="main", wanted=None))
+    done = run.executor(ctx, node).run(ctx, node)
+    assert done.result == "ok" and (done.data or {}) == data
+
+
 # ---- the end
 
 def stop_at_the_merge_ask(engine):
@@ -170,6 +179,13 @@ def test_a_scheme_without_on_end_runs_nothing_at_its_end(tmp_path):
     stop_at_the_merge_ask(engine)
     assert run.step(engine, REF).decision == End(f"{MERGE_ASK}: stop")
     assert world.cleanups == 0 and not [e for e in journal(engine) if e.get("started") == ""]
+
+
+def test_an_on_end_that_names_no_action_is_refused_by_name(tmp_path):
+    world, agent, engine = probe(tmp_path, PROBE.replace('on_end = "cleanup"\n', 'on_end = "sweep"\n'))
+    stop_at_the_merge_ask(engine)
+    with pytest.raises(ValueError, match="no step kind for 'sweep'"):
+        run.step(engine, REF)
 
 
 # ---- the owner's yes

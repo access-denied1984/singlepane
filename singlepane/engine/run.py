@@ -353,7 +353,7 @@ def workspace(ctx, base=None):
 def git_branch(ctx, step):
     """The worktree of the branch; for a task, first its target: the journalled one, else the repository's `base` resolved now, and
     recorded in the result as `data.target` so that a newer release branch never moves a task under way."""
-    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else step == "branch"
+    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else ctx.do == "branch"
     if not journal or ctx.task is None:
         workspace(ctx)
         return Done("ok")
@@ -1662,7 +1662,7 @@ def action_of(flow, node):
         return None
     found = flow.scheme.nodes.get(node)
     if found is None:
-        return (node, {}) if node == flow.on_end() else None
+        return (node, {}) if node == flow.on_end() and node in ACTIONS else None
     return (found.do or found.id, found.args) if found.kind == "action" else None
 
 
