@@ -28,6 +28,21 @@ def connect(settings, repository, host=None):
                       settings.repository_value(repository, "branch"), settings.repository_value(repository, "folder"))
 
 
+def status_outside(folder, keep):
+    """The paths `git status --porcelain --untracked-files=all` lists in `folder` outside the directory `keep` (tracked changes too)."""
+    out = subprocess.run(["git", "-C", str(folder), "status", "--porcelain", "-z", "--untracked-files=all"],
+                         check=True, capture_output=True, text=True).stdout
+    entries, paths = out.split("\0"), []
+    while entries:
+        entry = entries.pop(0)
+        if len(entry) < 4:
+            continue
+        if entry[0] in "RC":        # a rename or copy is followed by the path it came from
+            entries.pop(0)
+        paths.append(entry[3:])
+    return [path for path in paths if path != keep.rstrip("/") and not path.startswith(keep.rstrip("/") + "/")]
+
+
 class GitAdapter:
     def __init__(self, repo, base, root, remote, branch, folder):
         self.repo, self.base, self.root, self.remote = Path(repo), base, Path(root), remote
@@ -165,6 +180,9 @@ class GitAdapter:
         if not folder or not Path(folder).is_dir():
             return None
         return run_git(folder, "rev-parse", "HEAD").strip()
+
+    def status_outside(self, folder, keep):
+        return status_outside(folder, keep)
 
     def base_ahead(self, branch, base=None, base_from="remote", fetch=True):
         if not self._exists(f"refs/heads/{branch}"):      # no branch yet: nothing to be behind
