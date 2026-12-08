@@ -67,10 +67,25 @@ class CommandCheck:
             return "gone"
         return stop_run(info, force, self.clock())
 
+    def age(self, handle):
+        """Seconds since the run was started (0 when it is not known)."""
+        try:
+            return self.clock() - json.loads((self.state / handle / "run.json").read_text())["created"]
+        except (OSError, ValueError, KeyError):
+            return 0
+
+    def kill(self, handle):
+        """Every process of the run gets SIGKILL (the timeout of a step): the run's `timeout` file records why, so its result says so. `gone`, `signalled` or `unknown` as `stop`."""
+        home = self.state / handle
+        if home.is_dir():
+            (home / "timeout").touch()
+        return self.stop(handle, force=True)
+
     def result(self, handle):
-        """`{exit, head, tail}` of a finished run: `exit` is None when the process was lost before it wrote its code."""
+        """`{exit, head, tail}` of a finished run: `exit` is None when the process was lost before it wrote its code; `timeout` is true when `kill` ended it."""
         home = self.state / handle
         code = (home / "exit").read_text().strip() if (home / "exit").exists() else None
         text = (home / "out.txt").read_text(errors="replace") if (home / "out.txt").exists() else ""
-        return {"exit": int(code) if code and code.lstrip("-").isdigit() else None,
-                "head": text[:HEAD] if len(text) > TAIL else "", "tail": text[-TAIL:]}
+        found = {"exit": int(code) if code and code.lstrip("-").isdigit() else None,
+                 "head": text[:HEAD] if len(text) > TAIL else "", "tail": text[-TAIL:]}
+        return {**found, "timeout": True} if (home / "timeout").exists() else found

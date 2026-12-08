@@ -4,13 +4,13 @@
 def test_the_shared_helpers_live_in_their_modules():
     from singlepane.engine import decide, decisions, per, rounds
     from singlepane.engine.decisions import Ask, End, Step, Wait
-    from singlepane.engine.per import PER, RECORDED, entry_value, new_work, recorded_value, work_digest
+    from singlepane.engine.per import PER, entry_value, new_work, recorded_value, work_digest
     from singlepane.engine.ports import blocked_reason
     from singlepane.engine.rounds import NOTHING, begun, last_ended
 
     assert decide.Step is decisions.Step is Step
     assert decide.Wait is Wait and decide.Ask is Ask and decide.End is End
-    assert decide.PER is per.PER is PER and decide.RECORDED is RECORDED
+    assert decide.PER is per.PER is PER
     assert decide.work_digest is work_digest and decide.new_work is new_work
     assert decide.entry_value is entry_value and decide.recorded_value is recorded_value
     assert decide.begun is rounds.begun is begun and decide.last_ended is last_ended and decide.NOTHING == NOTHING
@@ -37,7 +37,7 @@ def test_begun_ignores_the_given_on_end_entries():
     assert begun([{"step": own(CLEANUP)}]) is False
 
 
-MOVED = {"Step", "Wait", "Ask", "End", "Decision", "PER", "RECORDED", "work_digest", "new_work", "entry_value",
+MOVED = {"Step", "Wait", "Ask", "End", "Decision", "PER", "work_digest", "new_work", "entry_value",
          "recorded_value", "NOTHING", "last_ended", "begun", "blocked_reason"}
 
 
