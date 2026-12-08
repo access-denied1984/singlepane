@@ -57,5 +57,5 @@ def test_pages_build_copies_vendor(tmp_path):
     for _, name in lock_lines(VENDOR):
         assert (tmp_path / "_site" / "vendor" / name).read_bytes() == (VENDOR / name).read_bytes(), name
     assert (tmp_path / "_site" / "vendor" / "LOCK").read_bytes() == (VENDOR / "LOCK").read_bytes()
-    for name in ("strings.js", "strings/en.json", "strings/ru.json", "screens/tasks.js", "screens/chat.js"):
+    for name in ("strings.js", "strings/en.json", "strings/ru.json", "screens/tasks.js", "screens/inbox.js"):
         assert (tmp_path / "_site" / name).read_bytes() == (WEB / name).read_bytes(), name
