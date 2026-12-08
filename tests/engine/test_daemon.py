@@ -1656,3 +1656,71 @@ def test_a_blocker_closed_by_hand_wakes_the_freed_task_at_the_poll(machine):
     machine.time += 120
     found.tick()
     assert (f"{REPOSITORY}#2", "unblocked in the queue") in woken
+
+
+# ---- the hooks that name a node (handle_hook reads that node, not the sources)
+
+def hook(found, event, **payload):
+    found.receive(event, f"d-{len(found.hooks)}-{event}", {"repository": {"full_name": "acme/demo"}, **payload})
+    found.read_hooks()
+
+
+def test_issue_hook_rereads_one_node(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    tracker.add(1, 1, 1, updated="later")
+    tracker.blocked[1] = [3]
+    hook(found, "issues", issue={"number": 1})
+    assert tracker.calls == [("task", 1), ("blockers", 1)]
+    assert found.trees[REPOSITORY].nodes[1].blockers == (3,) and found.trees[REPOSITORY].nodes[1].updated == "later"
+
+
+def test_issue_hook_for_a_closed_task_frees_its_dependents(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    tracker.rows[3] = replace(tracker.rows[3], state="closed")
+    hook(found, "issues", issue={"number": 3})
+    assert tracker.calls == [("task", 3)] and queue_tree.free(found.trees[REPOSITORY], 2)
+
+
+def test_label_hook_reads_list(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    tracker.add(4)
+    tracker.queued.append(4)
+    hook(found, "issues", issue={"number": 4})                  # no node for 4: the (conditional) list is read once
+    assert tracker.count("queue") == 1 and tracker.count("task") == 0 and 4 in found.trees[REPOSITORY].nodes
+
+
+def test_sub_issues_hook_reads_members(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    tracker.add(13)
+    tracker.members[10] = [11, 12, 13]
+    hook(found, "sub_issues", parent_issue={"number": 10}, sub_issue={"number": 13})
+    assert tracker.calls == [("epic_members", "10")]
+    assert found.trees[REPOSITORY].nodes[10].members == (11, 12, 13) and 13 in found.trees[REPOSITORY].nodes
+
+
+def test_issue_dependencies_hook_rereads_blockers(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    tracker.blocked[2] = [3, 1]
+    hook(found, "issue_dependencies", blocked_issue={"number": 2}, blocking_issue={"number": 1})
+    assert tracker.calls == [("blockers", 2)]
+    assert found.trees[REPOSITORY].nodes[2].blockers == (3, 1)
+
+
+def test_a_failed_node_read_keeps_the_tree(machine):
+    tracker, found, engine = tree_world(machine)
+    kept = found.read_queue(engine, REPOSITORY)
+    tracker.down = {"task", "blockers", "epic_members"}
+    for event, payload in (("issues", {"issue": {"number": 1}}), ("issue_dependencies", {"blocked_issue": {"number": 2}}),
+                           ("sub_issues", {"parent_issue": {"number": 10}})):
+        hook(found, event, **payload)
+    assert found.trees[REPOSITORY] == kept
