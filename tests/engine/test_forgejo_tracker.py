@@ -468,3 +468,78 @@ def test_failed_page_raises():
                          ("GET", nxt): (502, {"message": "Bad Gateway"}, {})})
     with pytest.raises(TrackerError):
         tracker.find_marked(LISTED["marker"])
+
+
+# ---- create_task and attach (the writes `split` makes, on the stateful Forgejo)
+
+def test_create_task_same_title_makes_new():
+    tracker, server = served()
+    title = server.issues[N["c1"]]["title"]
+    assert (1, N["c1"]) in server.edges
+    number = tracker.create_task(title, "again")
+    assert number != N["c1"] and titled(server, title) == [N["c1"], number]
+    assert server.writes == [("POST", "/issues", {"title": title, "body": "again"})]
+
+
+def test_attach_existing():
+    tracker, server = served()
+    number = tracker.create_task("new part", "text")
+    assert tracker.attach(N["epic"], number) is True
+    assert server.issues[number]["body"] == "Part of #1\n\ntext" and (1, number) in server.edges
+    assert tracker.epic_of(number) == "1"
+
+
+def test_attach_twice_false():
+    tracker, server = served()
+    number = tracker.create_task("new part", "")
+    tracker.attach(N["epic"], number)
+    server.writes.clear()
+    assert tracker.attach(N["epic"], number) is False
+    assert server.writes == []
+
+
+@pytest.mark.parametrize("lost", [("PATCH", r"/issues/\d+"), ("POST", r"/issues/1/dependencies")])
+def test_attach_cut_off_is_completed_by_the_next_call(lost):
+    tracker, server = served()
+    number = tracker.create_task("new part", "text")
+    server.lose.append(lost)
+    with pytest.raises(forgejo.TrackerError):
+        tracker.attach(N["epic"], number)
+    tracker.attach(N["epic"], number)
+    assert server.issues[number]["body"] == "Part of #1\n\ntext" and (1, number) in server.edges
+
+
+@pytest.mark.parametrize("parent, child", [(9999, N["plain"]), (N["epic"], 9999), (N["plain"], N["c1"]), (N["plain"], N["plain"])],
+                         ids=["no parent", "no child", "another parent", "itself"])
+def test_attach_failure_raises(parent, child):
+    tracker, server = served()
+    with pytest.raises(forgejo.TrackerError):
+        tracker.attach(parent, child)
+    assert server.writes == []
+
+
+# ---- create_task and attach: recorded in anon/harness-sandbox (fixtures/forgejo/create_attach.json)
+
+ATTACH = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "create_attach.json").read_text())
+
+
+def test_create_task_and_attach_on_the_recorded_answers():
+    """Each call is the next recorded one, with its body: create, attach, attach again, a same-title create, the read-back."""
+    left = list(ATTACH["calls"])
+
+    def fetch(method, url, headers, body):
+        call = left.pop(0)
+        assert (method, url, json.loads(body) if body else None) == (call["method"], call["url"], call["request"])
+        return call["status"], dict(call["headers"]), json.dumps(call["body"]).encode()
+
+    tracker = forgejo.ForgejoTracker(ATTACH["repository"], forgejo.Transport(lambda: "t0ken", fetch, API), STATUSES, "status/",
+                                     "Part of #{number}")
+    parent, child, twin = (ATTACH["numbers"][key] for key in ("parent", "child", "twin"))
+    assert tracker.create_task("q7b recorded parent", "The parent of the recording.") == parent
+    assert tracker.create_task("q7b recorded child", "The child of the recording.") == child
+    assert tracker.attach(parent, child) is True
+    assert tracker.attach(parent, child) is False
+    assert tracker.create_task("q7b recorded child", "The child of the recording.") == twin != child
+    assert tracker.epic_of(child) == str(parent) and tracker.epic_tasks(parent) == [child]
+    with pytest.raises(forgejo.TrackerError):
+        tracker.attach(parent, 999999)

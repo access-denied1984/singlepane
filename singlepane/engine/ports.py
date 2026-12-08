@@ -145,6 +145,7 @@ class Facts:
     earlier_members_pending: bool = False   # an earlier member of the task's epic (blockers first, ties by number) is open and not in the epic branch
     members_open: tuple = ()        # an epic: the numbers of its open tasks
     members_in: tuple = ()          # an epic: the numbers of the tasks delivered into its branch (read from their journals), open or not
+    members_set: str = ""           # an epic: `<number>:<state>,…` of all its tasks, open or closed, sorted by number
     wait_note: str = ""             # why a wait on a fact of `waits` is held, for the row that shows it (an epic: the tasks it waits for)
     no_setup: bool = True           # the repository has no `setup` command (or the workflow lists no step `setup`): the step counts done
     setup_mark: str = ""            # the sha256 of the current `setup` command when the worktree's marker holds exactly that, else ""
@@ -213,6 +214,8 @@ class Tracker(Protocol):
     def set_epic_status(self, id: str, event: str) -> bool: ...      # as `set_status`, for an epic
     def close_epic(self, id: str, reason: str) -> bool: ...          # as `close`, for an epic
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
+    def create_task(self, title: str, body: str) -> int: ...         # create a task, whatever tasks have this title; its number; TrackerError on failure
+    def attach(self, parent: int, child: int) -> bool: ...           # make `child` a sub-task of `parent`; False when it is one already; TrackerError on failure
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
     def find_marked(self, marker: str) -> list[int]: ...              # the numbers of the open or closed issues whose body holds `marker`, created by the engine's account; TrackerError on a failed read
