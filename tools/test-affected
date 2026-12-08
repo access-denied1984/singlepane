@@ -322,6 +322,7 @@ COUNTS = (
     (re.compile(r"^\s*Tests\s+(?:(\d+) failed \| )?(\d+) passed", re.M), "vitest"),
     (re.compile(r"total: (\d+) tests", re.M), None),
     (re.compile(r"^ℹ tests (\d+)$", re.M), None),
+    (re.compile(r"^(?:=+ )?(?=\d+ (?:passed|failed))(?:(\d+) failed(?:, )?)?(?:(\d+) passed)?.* in [\d.]+s", re.M), "pytest"),
 )
 
 
@@ -1032,6 +1033,8 @@ def count_tests(text):
         last = found[-1]
         if kind in ("jest", "vitest"):
             total = int(last[1]) + (int(last[0]) if last[0] else 0)
+        elif kind == "pytest":
+            total = sum(int(part or 0) for part in last)
         else:
             total = int(last if isinstance(last, str) else last[0])
         break
@@ -1063,6 +1066,7 @@ def stop_group(child):
 def failing_names(text):
     names = re.findall(r"^(?:FAIL|ERROR): (\S+)", text, re.M)
     names += re.findall(r"^FAIL\s+(\S+)", text, re.M)
+    names += re.findall(r"^(?:FAILED|ERROR) (\S+\.py\S*)", text, re.M)
     names += re.findall(r"^\s*✖ (.+?) \([\d.]+ms\)$", text, re.M)
     return sorted(set(names))[:8]
 

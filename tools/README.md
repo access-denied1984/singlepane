@@ -12,10 +12,13 @@ in a fresh copy of the checked commit, and their results are reused for the same
 Further options: `--all`, `--merge`, `--rerun`, `--retry-red`, `--config`. The module docstring at the top of
 `tools/test-affected` is the reference for the options and the config format.
 
-The repository has no `tools/test-affected.json` yet, so a run needs `--config`.
+The suites and rules are in `tools/test-affected.json`. The suites run `python3` of the caller's `PATH`: it needs the
+`test` extra of `pyproject.toml`.
 
 - `tools/unittest-files <folder> [file ...]` runs the named test files of a folder (all `test_*.py` without names).
-- `tools/coverage/python/` collects the per-file coverage map of Python suites.
+- `tools/coverage/python/` collects the per-file coverage map of Python suites, run by unittest or pytest
+  (`--dist loadfile` with workers).
+- A test file that another test imports is listed twice in its suite: in `partial.except` and in `partial.cmd`.
 - The tool has no TypeScript parser here (`tools/coverage/units.mjs`): a change of a TypeScript source runs every test
   file of its suite, and the two tests of that map are skipped.
 - `--dry-run` prints limits for `tools/run-until`, which is not part of this repository.
