@@ -78,6 +78,7 @@ class FakeCheckout:
 class FakeAgent:
     def __init__(self):
         self.state, self.stops, self.answers = {}, [], {}
+        self.scrubs, self.scrubbing, self.pending = [], True, []
 
     def poll(self, handle):
         return self.state.get(handle, UNKNOWN)
@@ -87,6 +88,14 @@ class FakeAgent:
         self.stops.append((handle, force))
         answers = self.answers.get(handle, ["gone"])
         return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def scrub(self, handle, hidden=None):
+        """True when the folder of `handle` is scrubbed: `scrubbing` is False until the test lets it; every call is kept."""
+        self.scrubs.append((handle, hidden))
+        return self.scrubbing
+
+    def pending_scrubs(self):
+        return list(self.pending)
 
 
 class FakeTracker(Numbered):
@@ -1351,6 +1360,30 @@ def test_stop_intent_first(machine):
     assert entry["stopping"] == [{"step": "worker", "handle": "agent-1"}, {"step": "reviewer", "handle": "agent-2"}] and entry["source"] == "owner"
     found.watch_agents()
     assert [h for h, _ in machine.agent.stops] == ["agent-1", "agent-2"]
+
+
+def test_scrub_on_stop(machine):
+    found, engine = stopping_machine(machine, ("agent-1", "agent-2"))
+    machine.agent.scrubbing = False
+    inbox.stop_task(engine, REF1)
+    found.watch_agents()
+    assert [h for h, _ in machine.agent.scrubs] == ["agent-1", "agent-2"]
+    assert [e for e in machine.journal(1).read() if e.get("action") == "stop"] == []        # no terminal entry before every folder is scrubbed
+    machine.agent.scrubbing = True
+    found.watch_agents()
+    assert [e for e in machine.journal(1).read() if e.get("action") == "stop"][-1]["aborted"] == ["worker", "reviewer"]
+
+
+def test_scrub_after_crash(machine):
+    machine.tracker.add(1)
+    machine.daemon().tick()                                       # the worker is started under agent-1 and journalled; this daemon "dies"
+    machine.agent.state["agent-1"] = RUNNING
+    machine.agent.pending = ["left-over", "agent-1"]
+    found = machine.daemon()
+    found.tick()
+    assert [h for h, _ in machine.agent.scrubs] == ["left-over"]       # agent-1's step is unfinished: its read scrubs it
+    found.tick()
+    assert [h for h, _ in machine.agent.scrubs] == ["left-over"]       # once, at start
 
 
 def test_stop_entry_is_single_line(machine):

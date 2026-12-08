@@ -38,6 +38,7 @@ When the task ends (any `End`), the engine's own work on it is cleaned up once (
 import fcntl
 import hashlib
 import json
+import types
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -1225,6 +1226,13 @@ def answered(data, snapshot):
 WITHHELD_REASON = "the live-check values changed before the result was read; the output is withheld"
 
 
+def scrub_folder(ctx, handle, values):
+    """Whether the agent folder of `handle` is scrubbed of the live-check `values` (a dict of name -> value, None when they cannot be
+    read: the files are deleted); an agent without `scrub` has nothing to do."""
+    scrub = getattr(ctx.agent, "scrub", None)
+    return True if scrub is None else bool(scrub(handle, hidden=list(values.values()) if values else None))
+
+
 def role_recover(ctx, step, started):
     begun = [e for e in started if e.get("handle")]
     if not begun:
@@ -1243,11 +1251,17 @@ def role_recover(ctx, step, started):
         values = None
     home = getattr(ctx.agent, "home", None)
     if values is None or (home is not None and not processes.hidden_unchanged(home(info["handle"]), values)):
+        if not scrub_folder(ctx, info["handle"], None):
+            return Pending(f"agent {info['handle']} is being scrubbed")
         return Done("failed", {"reason": WITHHELD_REASON}, info.get("head"), "role", None, None, info.get("model"))     # nothing of the output is read
+    if values and not scrub_folder(ctx, info["handle"], values):        # the role's own result file is redacted before it is read
+        return Pending(f"agent {info['handle']} is being scrubbed")
     try:
         found = ctx.agent.result(info["handle"], hidden=list(values.values())) if values else ctx.agent.result(info["handle"])
     except AgentError as error:
         return Done("failed", {"reason": str(error)}, info.get("head"), "role", None, None, info.get("model"))
+    if values and not scrub_folder(ctx, info["handle"], values):        # the raw files and result.json: the result is journalled after
+        return Pending(f"agent {info['handle']} is being scrubbed")
     verdict, data, head = found["verdict"], found["data"], info.get("head")
     if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
@@ -1445,6 +1459,23 @@ STOPPERS = {"agent": lambda engine, handle, force: engine.agent.stop(handle, for
 def stop_handles(engine, entries, stopping, force):
     """`Stopped` of each handle the `stopping` entry lists, by the stopper its `started` entry names."""
     return [STOPPERS[runs_of(entries, item["step"], item["handle"])](engine, item["handle"], force) for item in stopping["stopping"]]
+
+
+def scrub_stopped(engine, entries, stopping):
+    """Whether the agent folders of the handles a stop lists are scrubbed (the live-check values read as the step's role would have them)."""
+    scrub = getattr(engine.agent, "scrub", None)
+    if scrub is None:
+        return True
+    found = True
+    for item in stopping["stopping"]:
+        if runs_of(entries, item["step"], item["handle"]) != "agent":
+            continue
+        try:
+            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine), item["step"])
+        except LiveCheckError:
+            values = None
+        found = bool(scrub(item["handle"], hidden=list(values.values()) if values else None)) and found
+    return found
 
 
 def redacted(ctx, step, data):

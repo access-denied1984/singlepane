@@ -1,11 +1,11 @@
-"""The staged schemes `mention`, `pr review` and `pr comments` as candidates against the old engine (task 18)."""
+"""The staged schemes `mention`, `pr review`, `pr comments` (task 18), `task local` and `epic local` (task 20) as candidates against the old engine."""
 import tomllib
 
 from singlepane.engine import scheme, scheme_check
 from tests.engine.golden import candidate, compare, corpus
 from tests.engine.golden.candidate import SCHEMES, SchemeCandidate, live
 
-WORKFLOWS = ("mention", "pr review", "pr comments")
+WORKFLOWS = ("mention", "pr review", "pr comments", "task local", "epic local")
 
 
 def test_the_staged_schemes_pass_scheme_check():
@@ -15,7 +15,7 @@ def test_the_staged_schemes_pass_scheme_check():
         assert [p for p in problems if p.level == "error"] == []
 
 
-def test_golden_mention_pr_review_and_pr_comments_have_no_differences():
+def test_golden_of_the_five_staged_schemes_have_no_differences():
     assert set(WORKFLOWS) <= set(compare.CANDIDATES)
     journals = [j for j in corpus.synthetic_journals() if j.workflow in WORKFLOWS]
     assert {j.workflow for j in journals} == set(WORKFLOWS)
@@ -46,3 +46,40 @@ def test_the_first_node_listed_under_threads_is_a_role():
     listed = [id for id, node in table["nodes"].items() if "threads" in node.get("per", ())]
     assert listed[0] == "fixer"
     assert table["nodes"]["fixer"]["kind"] == "role"
+
+
+def test_task_local_and_epic_local_are_staged_and_registered():
+    for name in ("task local", "epic local"):
+        assert SCHEMES[name].name == f"{name}.toml"
+        assert isinstance(compare.CANDIDATES[name], SchemeCandidate)
+
+
+def test_the_local_schemes_set_status_by_action_arguments():
+    for name, status in (("task local", {"take task": "taken", "task status: done": "done"}),):
+        nodes = tomllib.loads(SCHEMES[name].read_text(encoding="utf-8"))["workflows"][name]["nodes"]
+        for node, value in status.items():
+            assert nodes[node]["do"] == "set status"
+            assert nodes[node]["args"] == {"status": value}
+    epic = tomllib.loads(SCHEMES["epic local"].read_text(encoding="utf-8"))["workflows"]["epic local"]["nodes"]
+    assert epic["tasks status: done"]["do"] == epic["close tasks"]["do"] == "members"
+    assert (epic["tasks status: done"]["args"], epic["close tasks"]["args"]) == ({"what": "done"}, {"what": "closed"})
+
+
+def after_gates(loaded, gate):
+    """The first node behind `gate` that is not a gate itself."""
+    node = gate.id
+    while loaded.nodes[node].kind == "wait":
+        node = loaded.edges_from(node)[0].to
+    return node
+
+
+def test_a_gate_before_a_delivering_step_is_interruptible_only_for_checks_and_checkout():
+    """D3: the merge gate holds the run (a question or an interrupt waits behind it); only the checkout gate lets an interrupt through."""
+    seen = 0
+    for name in WORKFLOWS:
+        loaded = scheme.parse(name, tomllib.loads(SCHEMES[name].read_text(encoding="utf-8"))["workflows"][name])
+        for gate in (n for n in loaded.nodes.values() if n.kind == "wait"):
+            if "delivers" in loaded.nodes[after_gates(loaded, gate)].tags:
+                seen += 1
+                assert gate.interruptible == ("checkout_busy" in gate.until), f"{name}: {gate.id}"
+    assert seen == 4

@@ -301,6 +301,7 @@ class Daemon:
         bridge.LOG = log
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
         self.cache, self.discovered = {}, count()
+        self.leftovers_done = False     # the folders left unscrubbed by a crash are scrubbed once, at the first watch
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
         self.chatting = {}              # reference -> the future of a chat flush in the pool
@@ -972,6 +973,7 @@ class Daemon:
     def watch_agents(self):
         """A task whose agent was running and is not any more is woken: the agent's exit. A Stop of the owner is carried on first."""
         self.finish_stops()
+        self.scrub_leftovers()
         now = set()
         for reference, known in self.known.items():
             engine = self.engine(known.repository)
@@ -982,6 +984,21 @@ class Daemon:
         for reference in sorted(self.flying - now - set(self.busy)):
             self.wake(reference, "agent finished")
         self.flying = now | (self.flying & set(self.busy))
+
+    def scrub_leftovers(self):
+        """Once, after the references are known: the agent folders with a `hidden.json` and no `scrubbed` whose step no journal still waits on
+        (a daemon that died between the run's end and its scrub) are scrubbed; their values cannot be verified, so the files are deleted."""
+        if self.leftovers_done or not self.known:
+            return
+        self.leftovers_done = True
+        engines = {id(e.agent): e for known in self.known.values() if (e := self.engine(known.repository)) is not None}
+        keep = {h for reference, known in self.known.items() if (e := self.engine(known.repository)) is not None
+                for h in self.handles_in(e, reference, known.ref)}
+        for engine in engines.values():
+            pending = getattr(engine.agent, "pending_scrubs", None)
+            for handle in pending() if pending else ():
+                if handle not in keep and engine.agent.poll(handle) != RUNNING and not engine.agent.scrub(handle, None):
+                    self.log(f"engine: the folder of agent {handle} is not scrubbed yet")
 
     def finish_stops(self):
         """Every round with a `stopping` entry and no stop after it: its processes are signalled (SIGKILL after `daemon.stop_grace` from the
@@ -1007,6 +1024,8 @@ class Daemon:
             if "unknown" in found:
                 self.log(f"engine: {reference}: cannot confirm that its processes stopped")
             return
+        if not run.scrub_stopped(engine, entries, stopping):
+            return              # the terminal entry (and the cleanup after it) wait for every folder to be scrubbed
         with run.locked(journal.path.with_suffix(".lock")) as free:
             if not free or run.stopping_of(journal.read()) is None:
                 return
