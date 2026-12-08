@@ -1,10 +1,9 @@
 """The rest of the public surface: `harness path`, `harness install` without a machine file, `harness tracker
-set-status`, `harness doctor --old-paths` and `agent_harness.api`."""
+set-status` and `agent_harness.api`."""
 import contextlib
 import importlib
 import io
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from singlepane import cli  # noqa: E402
-from singlepane.core import old_paths  # noqa: E402
 from singlepane.ports import tracker  # noqa: E402
 
 CLONE = Path(__file__).resolve().parent.parent
@@ -29,10 +27,6 @@ def run_cli(*args):
         except SystemExit as stop:
             code = stop.code
     return code, out.getvalue(), err.getvalue()
-
-
-def _has_literal(path):
-    return "playbook/scripts/connect-project.py" in path.read_text()
 
 
 class Path_(unittest.TestCase):
@@ -151,8 +145,8 @@ class SetStatus(unittest.TestCase):
 
 
 class OldPackageName(unittest.TestCase):
-    # files that name the old package on purpose: the list of old paths and the tests of it, a historical project file
-    HISTORICAL = {"defaults/old-paths.txt", "tests/test_public_surface.py", "tests/fixtures/config_repo/projects/acme.toml"}
+    # files that name the old package on purpose: this test, a historical project file
+    HISTORICAL = {"tests/test_public_surface.py", "tests/fixtures/config_repo/projects/acme.toml"}
 
     def test_no_tracked_file_brings_back_the_old_package_name(self):
         tracked = subprocess.check_output(["git", "ls-files"], cwd=CLONE, text=True).split("\n")
@@ -166,298 +160,6 @@ class OldPackageName(unittest.TestCase):
                 except (UnicodeDecodeError, OSError):
                     continue
         self.assertEqual(hits, [])
-
-
-class OldPaths(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory(prefix="harness-oldpaths-")
-        self.addCleanup(self.dir.cleanup)
-        self.root = Path(self.dir.name)
-        self.playbook = self.root / "agent-playbook"
-        self.playbook.mkdir()
-
-    def write(self, rel, text):
-        path = self.root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        return path
-
-    def find(self, **kw):
-        return old_paths.find([self.root], ["harness/harness", "hooks/command_gate.py", "scripts/run-until"],
-                              playbook=self.playbook, **kw)
-
-    def found(self, **kw):
-        return {(Path(f.file).relative_to(self.root).as_posix(), f.old) for f in self.find(**kw)}
-
-    def test_every_prefix_form_is_found(self):
-        self.write("a.sh", "~/agent-playbook/harness/harness status\n")
-        self.write("b.sh", "x playbook/hooks/command_gate.py\n")
-        self.write("c.json", '"cmd": ".agents/playbook/scripts/run-until"')
-        self.write("d.txt", f"{self.playbook}/harness/harness\n")
-        self.write("e.txt", "<playbook>/harness/harness\n")
-        self.assertEqual(self.found(), {("a.sh", "harness/harness"), ("b.sh", "hooks/command_gate.py"),
-                                        ("c.json", "scripts/run-until"), ("d.txt", "harness/harness"),
-                                        ("e.txt", "harness/harness")})
-
-    def test_pythonpath_to_the_old_harness_folder_is_found(self):
-        self.write("cron", "PYTHONPATH=/home/x/agent-playbook/harness python3 -m agent_harness tick\n")
-        self.assertEqual({f for f, _ in self.found()}, {"cron"})
-
-    def test_the_name_of_the_repository_alone_is_not_a_finding(self):
-        self.write("a.toml", 'config_repo = "~/agent-playbook"\nmodule agent_harness\nharness-watch\n')
-        self.assertEqual(self.found(), set())
-
-    def test_a_relative_path_counts_only_in_a_file_that_enters_the_playbook(self):
-        self.write("plain.sh", "run hooks/command_gate.py\n")
-        self.write("cron.sh", "cd ~/agent-playbook && hooks/command_gate.py\n")
-        self.write("p.json", '{"cwd": "/x/agent-playbook", "cmd": "scripts/run-until"}')
-        self.assertEqual(self.found(), {("cron.sh", "hooks/command_gate.py"), ("p.json", "scripts/run-until")})
-
-    def test_a_longer_name_is_not_the_old_path(self):
-        self.write("a.sh", "agent-playbook/harness/harness-new\nagent-playbook/hooks/command_gate.pyc\n")
-        self.assertEqual(self.found(), set())
-
-    def test_excluded_things_are_never_searched(self):
-        line = "agent-playbook/harness/harness\n"
-        self.write("keep.sh", line)
-        self.write(".hermes/sessions/s.json", line)
-        self.write(".hermes/notes/n.md", line)
-        self.write(".bash_history", line)
-        self.write("old.pre-split/x.sh", line)
-        self.write(".git/config", line)
-        self.assertEqual({f for f, _ in self.found()}, {"keep.sh"})
-
-    def test_the_caller_can_exclude_more(self):
-        line = "agent-playbook/harness/harness\n"
-        self.write("keep.sh", line)
-        self.write("roles/worker.md", line)
-        self.assertEqual({f for f, _ in self.found(exclude=["roles/*"])}, {"keep.sh"})
-
-    def test_the_finding_names_the_line(self):
-        self.write("a.sh", "ok\nagent-playbook/harness/harness\n")
-        (finding,) = self.find()
-        self.assertEqual(finding.line, 2)
-
-    def test_binary_and_unreadable_files_are_skipped(self):
-        (self.root / "bin").write_bytes(b"\x00agent-playbook/harness/harness")
-        self.assertEqual(self.found(), set())
-
-    def test_the_shipped_list_keeps_the_historical_paths_named_by_a_private_project(self):
-        def name(*codes):
-            return "".join(map(chr, codes))
-        first, second = name(99, 116, 114, 108, 110), name(119, 111, 119)
-        old = {f"harness/agent_harness/{first}_plan.py", f"harness/tests/test_{first}_tracker.py",
-               f"harness/tests/test_{second}_cutover.py"}
-        self.assertTrue(old <= set(old_paths.shipped()))
-        listed = old_paths.LIST.read_text().lower()
-        self.assertNotIn(first, listed)
-        self.assertNotIn(second, listed)
-
-    def test_a_harness_checkout_in_the_home_does_not_report_its_own_text(self):
-        header = 'f"Generated by {agents_dir}/playbook/scripts/connect-project.py from roles/{role}.md; do not edit."\n'
-        consumer = "~/agent-playbook/harness/harness status\n"
-        self.write("work/harness/singlepane/core/old_paths.py", "")
-        self.write("work/harness/singlepane/client/connect_project.py", header)
-        self.write("work/harness/tests/test_x.py", consumer)
-        self.write("work/harness/defaults/old-paths.txt", "scripts/connect-project.py\n")
-        self.write("work/harness/scripts/live.sh", consumer)
-        self.write("work/harness/defaults/other.sh", consumer)
-        # the same names outside a checkout are consumers
-        self.write("other/tests/t.sh", consumer)
-        self.write("other/agent_harness/run.sh", consumer)
-        self.write("other/defaults/old-paths.txt", consumer)
-        self.assertEqual(self.found(), {("work/harness/scripts/live.sh", "harness/harness"),
-                                        ("work/harness/defaults/other.sh", "harness/harness"),
-                                        ("other/tests/t.sh", "harness/harness"),
-                                        ("other/agent_harness/run.sh", "harness/harness"),
-                                        ("other/defaults/old-paths.txt", "harness/harness")})
-
-    def test_the_real_checkout_text_is_clean_beside_a_live_consumer(self):
-        repo = Path(old_paths.__file__).resolve().parents[2]
-        self.assertTrue(_has_literal(repo / "singlepane/client/connect_project.py"))
-        shutil.copytree(repo / "singlepane", self.root / "work/harness/singlepane")
-        self.write("work/harness/defaults/old-paths.txt", (repo / "defaults/old-paths.txt").read_text())
-        self.write("bin/run.sh", "~/agent-playbook/scripts/connect-project.py --all\n")
-        found = old_paths.find([self.root], old_paths.shipped(), playbook=self.playbook)
-        self.assertEqual({(Path(f.file).relative_to(self.root).as_posix(), f.old) for f in found},
-                         {("bin/run.sh", "scripts/connect-project.py")})
-
-    def test_a_symlinked_file_and_a_symlinked_folder_are_searched(self):
-        outside = tempfile.TemporaryDirectory(prefix="harness-oldpaths-out-")
-        self.addCleanup(outside.cleanup)
-        (Path(outside.name) / "real.sh").write_text("~/agent-playbook/harness/harness tick\n")
-        (Path(outside.name) / "dir").mkdir()
-        (Path(outside.name) / "dir" / "unit.service").write_text("ExecStart=%h/agent-playbook/harness/harness watch\n")
-        (self.root / "link.sh").symlink_to(Path(outside.name) / "real.sh")
-        (self.root / "linkdir").symlink_to(Path(outside.name) / "dir")
-        self.assertEqual(self.found(), {("link.sh", "harness/harness"), ("linkdir/unit.service", "harness/harness")})
-
-    def test_links_in_a_cycle_end_and_a_link_to_nothing_is_no_problem(self):
-        self.write("a/x.txt", "nothing\n")
-        (self.root / "a" / "back").symlink_to(self.root)
-        (self.root / "gone").symlink_to(self.root / "missing")
-        problems = []
-        self.assertEqual(self.find(problems=problems), [])
-        self.assertEqual(problems, [])
-
-    def test_a_file_that_cannot_be_read_is_a_problem_not_a_clean_scan(self):
-        path = self.write("secret.sh", "~/agent-playbook/harness/harness tick\n")
-        path.chmod(0)
-        self.addCleanup(path.chmod, 0o600)
-        if os.access(path, os.R_OK):
-            self.skipTest("running as a user that reads anything")
-        problems = []
-        self.assertEqual(self.find(problems=problems), [])
-        self.assertEqual(len(problems), 1)
-        self.assertIn("secret.sh", problems[0])
-
-    def test_an_oversized_file_is_skipped_quietly_and_counted(self):
-        self.write("big.txt", "xx")
-        problems, skipped = [], old_paths.Skipped()
-        with mock.patch.object(old_paths, "MAX_BYTES", 0):
-            self.find(problems=problems, skipped=skipped)
-        self.assertEqual(problems, [])
-        self.assertEqual((skipped.big_files, skipped.big_bytes), (1, 2))
-
-    def test_task_worktrees_are_skipped_and_counted(self):
-        line = "~/agent-playbook/harness/harness tick\n"
-        for name in (".worktrees/t1/a.sh", ".claude/worktrees/t2/a.sh", "p/.worktrees/t3/a.sh", "real/a.sh"):
-            self.write(name, line)
-        skipped = old_paths.Skipped()
-        self.assertEqual(self.found(skipped=skipped), {("real/a.sh", "harness/harness")})
-        self.assertEqual(skipped.folders, 3)
-
-    def test_the_option_brings_the_worktrees_back(self):
-        self.write(".worktrees/t1/a.sh", "~/agent-playbook/harness/harness tick\n")
-        self.assertEqual(self.found(worktrees=True), {(".worktrees/t1/a.sh", "harness/harness")})
-
-    def test_a_worktree_of_the_config_repository_is_skipped(self):
-        self.write("elsewhere/wt/a.sh", "~/agent-playbook/harness/harness tick\n")
-        self.write("real/a.sh", "~/agent-playbook/harness/harness tick\n")
-        found = self.found(skip_dirs=[self.root / "elsewhere" / "wt"])
-        self.assertEqual(found, {("real/a.sh", "harness/harness")})
-
-    def test_a_wrapper_naming_its_own_clone_is_not_a_finding(self):
-        own = self.root / "harness"
-        wrapper = (f"#!/bin/sh\nPYTHONPATH={own}${{PYTHONPATH:+:$PYTHONPATH}} export PYTHONPATH\n"
-                   "exec python3 -P -m singlepane \"$@\"\n")
-        self.write("harness/bin/harness", wrapper)
-        self.write("bin/other.sh", f"PYTHONPATH={own} python3 -m x\n")
-        self.assertEqual(self.found(), {("bin/other.sh", "harness")})
-
-    def test_a_wrapper_line_naming_another_clone_is_still_a_finding(self):
-        wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/harness export PYTHONPATH\n"
-                   f"PYTHONPATH={self.root}/harness export PYTHONPATH\n"
-                   "PYTHONPATH=/home/y/harness export PYTHONPATH\nexec python3 -m singlepane\n")
-        self.write("harness/bin/harness", wrapper)
-        found = [f for f in self.find() if f.file.endswith("bin/harness")]
-        self.assertEqual([f.line for f in found], [2, 4])
-
-    def test_a_wrapper_line_naming_the_old_playbook_copy_is_still_a_finding(self):
-        wrapper = ("#!/bin/sh\nPYTHONPATH=/home/x/agent-playbook/harness python3 -m singlepane \"$@\"\n"
-                   f"PYTHONPATH={self.root}/harness export PYTHONPATH\n")
-        self.write("harness/bin/harness", wrapper)
-        found = [f for f in self.find() if f.file.endswith("bin/harness")]
-        self.assertEqual([f.line for f in found], [2])
-
-    def test_git_and_node_modules_are_skipped_by_default_and_searched_with_the_option(self):
-        line = "~/agent-playbook/harness/harness tick\n"
-        for name in ("p/.git/hooks/a.sh", "p/node_modules/m/a.sh", "p/src/a.sh"):
-            self.write(name, line)
-        self.assertEqual(self.found(), {("p/src/a.sh", "harness/harness")})
-        self.assertEqual({f for f, _ in self.found(worktrees=True)},
-                         {"p/.git/hooks/a.sh", "p/node_modules/m/a.sh", "p/src/a.sh"})
-
-    def test_a_big_worktree_is_not_walked_or_read(self):
-        for i in range(300):
-            self.write(f"p/.worktrees/t/d{i % 10}/f{i}.sh", "x\n")
-        self.write("real/a.sh", "~/agent-playbook/harness/harness tick\n")
-        read = []
-        original = old_paths._read
-        with mock.patch.object(old_paths, "_read", side_effect=lambda p, *a: read.append(str(p)) or original(p, *a)):
-            found = self.found()
-        self.assertEqual(found, {("real/a.sh", "harness/harness")})
-        self.assertEqual([r for r in read if ".worktrees" in r], [])
-
-    def test_crontab_and_unit_lines_are_searched(self):
-        found = old_paths.find([], ["harness/harness"], playbook=self.playbook,
-                               extra={"crontab": "0 * * * * ~/agent-playbook/harness/harness tick\n"})
-        self.assertEqual([f.file for f in found], ["crontab"])
-
-
-class SystemTexts(unittest.TestCase):
-    def run_with(self, result=None, error=None):
-        problems = []
-        with mock.patch.object(old_paths.subprocess, "run", return_value=result, side_effect=error):
-            texts = old_paths.system_texts(problems)
-        return texts, problems
-
-    def done(self, code, out="", err=""):
-        return subprocess.CompletedProcess(["crontab", "-l"], code, out, err)
-
-    def test_the_crontab_text_is_returned(self):
-        self.assertEqual(self.run_with(self.done(0, "* * * * * x\n")), ({"crontab": "* * * * * x\n"}, []))
-
-    def test_no_crontab_is_the_documented_empty_case(self):
-        self.assertEqual(self.run_with(self.done(1, "", "no crontab for dev\n")), ({}, []))
-
-    def test_any_other_failure_is_a_problem(self):
-        texts, problems = self.run_with(self.done(1, "", "crontab: permission denied\n"))
-        self.assertEqual(texts, {})
-        self.assertEqual(len(problems), 1)
-        self.assertIn("crontab", problems[0])
-
-    def test_a_missing_crontab_command_is_a_problem_not_a_traceback(self):
-        texts, problems = self.run_with(error=FileNotFoundError(2, "No such file or directory"))
-        self.assertEqual((texts, len(problems)), ({}, 1))
-
-
-class OldPathsCommand(unittest.TestCase):
-    def test_a_big_worktree_in_a_fake_home_is_skipped_and_a_real_finding_reported(self):
-        with tempfile.TemporaryDirectory(prefix="harness-oldpaths-home-") as directory:
-            home = Path(directory)
-            line = "~/agent-playbook/harness/harness tick\n"
-            (home / "proj" / ".worktrees" / "t1").mkdir(parents=True)
-            (home / "proj" / ".worktrees" / "t1" / "a.sh").write_text(line)
-            (home / "proj" / "node_modules" / "m").mkdir(parents=True)
-            (home / "proj" / "node_modules" / "m" / "a.sh").write_text(line)
-            (home / "real.sh").write_text(line)
-            args = ("--config", "/nowhere/machine.toml", "doctor", "--old-paths")
-            with mock.patch("singlepane.cli.Path.home", return_value=home), \
-                    mock.patch("singlepane.cli.old_paths.system_texts", return_value={}):
-                code, out, _ = run_cli(*args)
-                with_worktrees = run_cli(*args, "--worktrees")[1]
-        self.assertEqual(code, 1)
-        self.assertIn("real.sh:1", out)
-        self.assertNotIn("t1/a.sh", out)
-        self.assertEqual(len([l for l in out.splitlines() if l.startswith("skipped:")]), 1)
-        self.assertIn("1 task worktree folder", out)
-        self.assertIn("t1/a.sh", with_worktrees)
-
-    def test_an_incomplete_scan_is_not_ok(self):
-        with tempfile.TemporaryDirectory(prefix="harness-oldpaths-cli-") as directory:
-            path = Path(directory) / "a.sh"
-            path.write_text("true\n")
-            args = ("--config", "/nowhere/machine.toml", "doctor", "--old-paths", "--root", directory)
-            with mock.patch("singlepane.cli.old_paths.find") as find:
-                find.side_effect = lambda *a, problems, **k: problems.append("x: not readable") or []
-                code, out, err = run_cli(*args)
-        self.assertEqual(code, 1)
-        self.assertNotIn("ok", out.split())
-        self.assertIn("incomplete: x: not readable", err)
-
-    def test_clean_tree_exits_0_and_a_finding_exits_1(self):
-        with tempfile.TemporaryDirectory(prefix="harness-oldpaths-cli-") as directory:
-            root = Path(directory)
-            (root / "a.sh").write_text("true\n")
-            args = ("--config", "/nowhere/machine.toml", "doctor", "--old-paths", "--root", str(root))
-            with mock.patch("singlepane.cli.old_paths.system_texts", return_value={}):  # --root skips it anyway
-                self.assertEqual(run_cli(*args)[0], 0)
-                (root / "a.sh").write_text("~/agent-playbook/harness/harness tick\n")
-                code, out, _ = run_cli(*args)
-        self.assertEqual(code, 1)
-        self.assertIn("a.sh:1", out)
-        self.assertIn("harness/harness", out)
 
 
 class Api(unittest.TestCase):
