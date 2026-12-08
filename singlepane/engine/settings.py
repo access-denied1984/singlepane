@@ -95,6 +95,18 @@ LIVE_CHECK = Table({
     "roles": Leaf("list", machine=True, empty=True, description="The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."),
 })
 
+# `[qa]` and `repositories.<r>.qa`: what the roles in `roles` are told to walk (docs/engine-settings.md, "qa").
+QA = Table({
+    "roles": Leaf("list", empty=True, description="The roles whose prompt has the `{qa}` part and that do not start without a scenario."),
+    "subject_tags": Table({
+        "task": Leaf("str", description="The tag of a task's scenarios in the feature files: {number} is the task's."),
+        "epic": Leaf("str", description="The tag of an epic's scenarios in the feature files: {number} is the epic's."),
+    }),
+    "live_tag": Leaf("str", description="The tag a scenario of a feature file has besides the subject's to be walked."),
+    "feature_paths": Leaf("list", empty=True, description="Globs of the feature files, relative to the worktree."),
+    "preview_url": Leaf("str", empty=True, description="The address of the preview: {pr}, {branch} and {head}; empty: no preview."),
+})
+
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
     "command": Leaf("str", machine=True),       # the command that runs one role; the words {model} {effort} {folder} {prompt} {role} {provider} ...
@@ -324,6 +336,7 @@ SPEC = Table({
         "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
+    "qa": QA,
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
         "forgejo": Table({"parent_line": Leaf("str", description="The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`).")}),
         "webhooks": Table({name: Leaf("bool", description=f"true: the repository's {label} webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")
@@ -390,6 +403,7 @@ SPEC = Table({
         "checks_from": _text(enum=CHECKS_FROM),
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
+        "qa": QA,
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
@@ -722,6 +736,30 @@ class Settings:
     def fail(self, path, message, repository=None):
         raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
 
+    def check_qa_templates(self):
+        """The templates of a `qa` table hold only the fields the engine fills."""
+        for path in self.values:
+            parts = self.segments[path]
+            table = parts[2:] if parts[0] == "repositories" else parts
+            if table[:2] == ("qa", "subject_tags"):
+                allowed = {"number"}
+            elif table == ("qa", "preview_url"):
+                allowed = {"pr", "branch", "head"}
+            else:
+                continue
+            self.check_fields(path, allowed)
+
+    def check_fields(self, path, allowed):
+        """The names of the placeholders of the template at `path`, all of them in `allowed`."""
+        template = self.values[path][0]
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
+        except ValueError as error:
+            self.fail(path, f"is not a valid template ({error}): {template!r}")
+        if names - allowed:
+            self.fail(path, f"has unknown placeholders {sorted(names - allowed)}; allowed: {sorted(allowed)}")
+        return names
+
     def check_templates(self):
         """The branch and folder templates: each needs `{number}` (else tasks collide) and only its own placeholders."""
         allowed = {"branch": {"number", "slug"}, "folder": {"number"}}
@@ -730,15 +768,8 @@ class Settings:
             key = rest.rpartition(".")[2]
             if key not in allowed or head not in ("repositories", "repository_defaults"):
                 continue
-            template = self.values[path][0]
-            try:
-                names = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
-            except ValueError as error:
-                self.fail(path, f"is not a valid template ({error}): {template!r}")
-            if names - allowed[key]:
-                self.fail(path, f"has unknown placeholders {sorted(names - allowed[key])}; allowed: {sorted(allowed[key])}")
-            if "number" not in names:
-                self.fail(path, f"must contain {{number}}: {template!r}")
+            if "number" not in self.check_fields(path, allowed[key]):
+                self.fail(path, f"must contain {{number}}: {self.values[path][0]!r}")
 
     def check_works_on(self):
         """A workflow's `works_on` is an entry of `WORKS_ON`, its `starts_from` a `SOURCES` entry that yields it, its `folder` ends with `{id}`
@@ -861,6 +892,7 @@ class Settings:
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
+        self.check_qa_templates()
         self.check_base_order()
         self.check_works_on()
         self.check_schedule()
