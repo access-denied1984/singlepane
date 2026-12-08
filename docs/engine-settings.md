@@ -72,8 +72,9 @@ A run already under way finishes whatever the setting becomes; a change applies 
 (the value per repository), `not_in_order` (`ref`, `title`) and `unresolved` (`ref`, `reason`: `closed`, `unknown`,
 `no open task`); `singlepane engine queue` prints the same.
 
-Under `order` the queue screen's "add" and "remove" still change only a card's status, so they move it into or out of "not in
-the order", not into or out of the queue. Dragging a row (or "move to top") moves the names, it does not change them: an epic stays
+Under `order` the queue screen's "add" and "remove" still change only a card's status: they move a card the order does not name
+into or out of "not in the order", and a named card stays in the queue; neither changes what is taken. A named epic's tasks are
+shown at the epic's place; a task named by itself and through its epic stands where it is named first. Dragging a row (or "move to top") moves the names, it does not change them: an epic stays
 one name, placed where the first of its tasks' rows is, a name with no row moved (closed, unknown, an epic with no open task) keeps
 its place, and a card that no name stands for is not added. When any repository takes by order, the screen sends the moved rows as
 `PUT /api/queue {"rows": [...]}` for this; `{"order": [...]}` replaces `queue.order` as given.

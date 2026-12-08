@@ -324,3 +324,27 @@ def test_order_is_written_as_given_and_not_beside_rows(machine):
     assert put_of(found, {"order": ["demo#5"], "rows": ["demo#5"]})[0] == 400
     assert put_of(found, {"rows": [""]})[0] == 400
     assert put_of(found, {"order": ["demo#5"]}) == (200, ["demo#5"])
+
+
+@pytest.mark.parametrize("take", ["order", "status"])
+@pytest.mark.parametrize("epic", ["demo#10", "demo#epic-10"])
+def test_api_rows_follow_a_named_epic_and_a_moved_row_keeps_its_place(machine, take, epic):
+    found = ordered(machine, take, [epic, "demo#5", "demo#7"])
+    rows = [row for row in queue_of(found)["order"] if row in ("demo#1", "demo#2", "demo#5", "demo#7")]
+    assert rows == ["demo#1", "demo#2", "demo#5", "demo#7"]
+    queued = [task["ref"] for task in queue_of(found)["tasks"] if task["kind"] == "queued"]
+    queued.remove("demo#7")
+    queued.insert(queued.index("demo#5"), "demo#7")
+    assert put_of(found, {"rows": queued}) == (200, [epic, "demo#7", "demo#5"])
+
+
+def test_a_task_moved_above_the_epic_it_is_named_beside_goes_first(machine):
+    machine.set(queue_toml("order", ["demo#2", "demo#10"], parallel=1) + 'mode = "pause"\n')
+    for number in (10, 1, 2):
+        machine.tracker.add(number, status="backlog")
+    machine.tracker.members[10] = [1, 2]
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == []
+    assert found.order() == ["demo#2", "demo#1"]
+    assert queue_of(found)["order"] == ["demo#2", "demo#1"]

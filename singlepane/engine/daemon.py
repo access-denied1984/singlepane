@@ -440,18 +440,9 @@ class Daemon:
         return sorted(live, key=place.get)
 
     def owner_order(self):
-        """`queue.order` with each epic replaced by its tasks (an epic named by its own workflow's reference stays after them)."""
-        found = []
-        for reference in self.value("queue.order"):
-            repository, _, name = reference.rpartition("#")
-            if reference in self.epics or name.isdigit():
-                found += self.epics.get(reference, [reference])
-                continue
-            card = take.card_of(self.loaded_of(repository), repository, reference) if repository in self.served() else None
-            if card is not None and card[1]:
-                found += self.epics.get(take.text_of(self.loaded_of(repository), repository, card[0]), [])
-            found.append(reference)
-        return found
+        """`queue.order` with each epic replaced by its tasks (`take.expanded`)."""
+        return take.expanded(self.value("queue.order"), self.epics,
+                             lambda repository: self.loaded_of(repository) if repository in self.served() else None)
 
     # the changes
 
@@ -1555,9 +1546,10 @@ def work_ended(ref, entries, on_end, known, stored):
 def task_rows(loaded, engines, state, facts):
     """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed and whose work has not ended
     (`work_ended`), in the owner's order. Nothing is read from the tracker or the code host: a reference with no stored read shows `not read yet`."""
-    found = {}
+    found, epics = {}, {}
     stored = store.load(state)
     for repository, engine in engines.items():
+        epics.update(take.groups(engine.loaded, repository, stored.queues.get(repository)))
         wanted = []
         for reference in facts:
             try:
@@ -1595,7 +1587,8 @@ def task_rows(loaded, engines, state, facts):
                 ref.text(), title, step, state_name, at_text(entries),
                 inbox.last_output(engine, entries), pr, ref.workflow, ref.id, api_json.number_of(loaded, ref),
                 "now" if entries else "queued"))
-    place = rank(loaded.value("queue.order"), list(found))
+    order = take.expanded(loaded.value("queue.order"), epics, lambda repository: engines[repository].loaded if repository in engines else None)
+    place = rank(order, list(found))
     return [found[r][1] for r in sorted(found, key=lambda r: (not found[r][0], place[r]))]
 
 

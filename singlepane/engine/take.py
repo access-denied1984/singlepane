@@ -132,6 +132,33 @@ def taken_ids(loaded, repository, tree):
     return found
 
 
+def groups(loaded, repository, tree):
+    """`{reference of a named epic: the references of its open tasks, in dependency order}` as the stored `tree` holds them: what the daemon's
+    own read of the queue finds, for a reader that has only the tree."""
+    if tree is None:
+        return {}
+    members = queue_tree.ordered(tree)[1]
+    return {text_of(loaded, repository, id): [text_of(loaded, repository, number) for number in members[key]]
+            for id in named_ids(loaded, repository) if (key := str(queue_tree.key(id))) in members}
+
+
+def expanded(order, epics, loaded_of):
+    """`order` with each epic replaced by its tasks (`epics`: reference -> task references; an epic named by its own workflow's reference stays
+    after them). A task named by itself and through its epic stands where it is first. `loaded_of`: repository -> its settings, None when not served."""
+    found = []
+    for reference in order:
+        repository, _, name = reference.rpartition("#")
+        if reference in epics or name.isdigit():
+            found += epics.get(reference, [reference])
+            continue
+        loaded = loaded_of(repository)
+        card = card_of(loaded, repository, reference) if loaded is not None else None
+        if card is not None and card[1]:
+            found += epics.get(text_of(loaded, repository, card[0]), [])
+        found.append(reference)
+    return list(dict.fromkeys(found))
+
+
 def moved(loaded, engines, trees, rows):
     """`queue.order` after the owner moved the queue's `rows` (references, in their new order). A name stays what it is: an epic is one name,
     placed where the first of its tasks' rows is; a name no row stands for keeps its place. A row that no name stands for is added, but not a
