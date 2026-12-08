@@ -25,6 +25,7 @@ class Per:
     recorded: Callable | None = None
     answers_stale: bool = True
     applies: Callable = lambda facts: True       # (facts) -> whether an entry records the fact at all (`setup`: only where the repository has a command)
+    at_end: bool = False                         # a role changes it by its work (`commit`): its result records the value at its end, not at its start
 
     def __call__(self, facts, journal):
         return self.value(facts, journal)
@@ -35,9 +36,10 @@ class Per:
 
 PER = {      # fact -> its registry entry
     "head": Per(lambda facts, journal: facts.head),
-    "commit": Per(lambda facts, journal: facts.commit),
+    "commit": Per(lambda facts, journal: facts.commit, at_end=True),
     "threads": Per(lambda facts, journal: work_digest(new_work(facts.needs_work, journal)), lambda facts, journal: ""),      # an entry records "": its generation's work is its snapshot
     "setup": Per(lambda facts, journal: facts.setup_mark, answers_stale=False, applies=lambda facts: not facts.no_setup),
+    "members": Per(lambda facts, journal: facts.members_set),
 }
 
 
