@@ -260,3 +260,10 @@ phase = "after"
 when = "needs_work && visits('fixer') == 0 && fired('conflict') > 0 && visits('merge base') > 0"
 to = "fixer"
 order = 5
+
+# A merge of the base that follows the fixer cuts the fixer's visit off the path; new comments since that visit still send it to the fixer first.
+[workflows."pr comments".interrupts."fixer: new comments"]
+phase = "after"
+when = "stale('fixer')"
+to = "fixer"
+order = 6

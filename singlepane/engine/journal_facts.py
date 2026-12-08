@@ -1,7 +1,8 @@
 """The journal facts a condition may read (spec §6): derived from the replay of the round alone, registered with `kind = "journal"`."""
 from . import rounds
+from .per import entry_value
 from .agent import FAILED
-from .fact_registry import Fact, register
+from .fact_registry import Fact, fact, register
 
 CLEANED = ("ok", "kept")
 
@@ -34,11 +35,25 @@ def _cleaned(r):
     return any(r.node_of(e) == r.scheme.on_end and e.get("result") in CLEANED for e in r.entries if isinstance(e, dict)) if r.scheme.on_end else False
 
 
+def _stale(r, node, facts):
+    """Whether the latest entry of `node` (also one the path has cut back since) recorded a `per` value that is another now."""
+    entry = (r.history(node) or [None])[-1]
+    if entry is None:
+        return False
+    entries = [e for e in r.entries if isinstance(e, dict)]
+    for name in r.scheme.nodes[node].per:
+        found = fact(name)
+        if found is not None and found.per is not None and entry_value(entry, name) != found.per.now(facts, entries):
+            return True
+    return False
+
+
 def _journal(name, type, read, args=(), **fields):
     register(Fact(name=name, type=type, args=args, kind="journal", read=read, **fields))
 
 
 _journal("result", "string", _result, ("node",))
+_journal("stale", "bool", _stale, ("node",), with_facts=True)      # the node's latest visit counted for a `per` value that changed since
 _journal("passed", "bool", lambda r, node: r.passed(node), ("node",))      # `passed()` without an argument: the interpreter binds the edge's `from` node
 _journal("visits", "int", lambda r, node: r.visits(node), ("node",))
 _journal("fired", "int", lambda r, id: r.fired(id), ("interrupt",))
