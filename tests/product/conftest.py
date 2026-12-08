@@ -9,6 +9,8 @@ PRODUCT = Path(__file__).resolve().parents[2] / "product"
 
 
 def pytest_configure(config):
+    if not config.pluginmanager.hasplugin("pytest-bdd"):      # the loader would bind nothing
+        raise pytest.UsageError("the pytest-bdd plugin is not loaded: the features of product/ cannot run")
     for tag in SKIPPED_TAGS:
         config.addinivalue_line("markers", f"{tag}: a feature example the normal run deselects (product/README.md)")
     config.addinivalue_line("markers", "feature_example: a test made from a .feature file")

@@ -6,6 +6,7 @@ import pytest
 from pytest_bdd import scenarios
 from pytest_bdd.exceptions import NoScenariosFound
 from pytest_bdd.gherkin_parser import get_gherkin_document
+from pytest_bdd.utils import CONFIG_STACK
 
 PRODUCT = Path(__file__).resolve().parents[2] / "product"
 
@@ -24,7 +25,9 @@ def refuse_repeated_names():
 
 
 refuse_repeated_names()
-try:
-    scenarios(str(PRODUCT), features_base_dir=str(Path(__file__).parent))
-except NoScenariosFound:     # no feature written yet: nothing to run
-    pass
+# pytest-bdd reads a tag through the config of the running pytest: a plain import of this module binds nothing
+if CONFIG_STACK:
+    try:
+        scenarios(str(PRODUCT), features_base_dir=str(Path(__file__).parent))
+    except NoScenariosFound:     # no feature written yet: nothing to run
+        pass

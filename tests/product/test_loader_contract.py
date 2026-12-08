@@ -1,4 +1,6 @@
 """C2: the loader of the `.feature` files. Each test runs pytest on a temporary copy of the loader with its own features."""
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -158,6 +160,22 @@ def test_deselection_holds_when_the_run_starts_above_the_folder(loader):
     loader.makeini("[pytest]\naddopts = -p no:cacheprovider\ntestpaths = tests\n")
     loader.feature("l.feature", GOOD + "  @live\n  Scenario: outside\n    Given a bound step\n")
     loader.runpytest_subprocess("-p", "no:xdist").assert_outcomes(passed=1, deselected=1)
+
+
+def test_loader_imports_in_a_plain_python_process_with_a_tagged_feature(loader):
+    """tests/test_without_extras.py executes every module under tests/ without a pytest run."""
+    loader.feature("p.feature", "@task-1\n" + GOOD + "  @live\n  Scenario: outside\n    Given a bound step\n")
+    done = subprocess.run([sys.executable, "-c", "import runpy, sys; runpy.run_path(sys.argv[1])",
+                           str(loader.path / "tests" / "product" / "test_features.py")], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_run_without_the_bdd_plugin_fails(loader):
+    """The loader binds nothing without the plugin, so the examples must not vanish from a green run."""
+    loader.feature("a.feature", GOOD)
+    result = loader.run_loader("-p", "no:pytest-bdd")
+    assert result.ret != 0
+    result.stderr.fnmatch_lines(["*pytest-bdd plugin is not loaded*"])
 
 
 def test_loader_runs_in_normal_command():
