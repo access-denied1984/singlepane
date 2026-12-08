@@ -1137,6 +1137,14 @@ def live_check_env(ctx, role):
 
 NO_SCENARIO = "no scenario"       # a role of `qa.roles` was not started: there is nothing to walk, or the scenarios cannot be read
 QA_TAIL_LINES = 40
+QA_VERDICT = """The "data" of your result file reports the walk:
+{"scenarios": [{"scenario": str, "steps": [{"step": str, "result": "pass"|"fail"|"not run", "evidence": str}]}], "findings": [{"title": str, "body": str, "scenario": str, "step": str}]}
+It is valid when:
+- every scenario above appears once, under its name;
+- every `Then` step of it has a result and non-empty evidence;
+- the verdict `pass` allows no step with `fail` or `not run`;
+- every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`.
+"""
 
 
 def qa_value(ctx, key):
@@ -1210,7 +1218,7 @@ def qa_text(ctx, role, selection):
         tail = "\n".join(str(data.get("tail") or "").splitlines()[-QA_TAIL_LINES:])
         checks += f"Command: {data['command']}\nLast lines of its output:\n{tail}\n"
     scenarios = "\n\n".join(map(gherkin_text, selection.scenarios))
-    return f"\nScenarios to walk:\n\n{scenarios}\n\n{checks}Preview: {preview_address(ctx)}\n"
+    return f"\nScenarios to walk:\n\n{scenarios}\n\n{checks}Preview: {preview_address(ctx)}\n\n{QA_VERDICT}"
 
 
 def role_prompt(ctx, role, folder, answers=False, selection=None):

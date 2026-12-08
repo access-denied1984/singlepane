@@ -170,7 +170,8 @@ public listener shows `setup` and does not write it.
 
 The `{qa}` part holds the scenarios (every one under `## QA` in the task's or epic's text, and the tagged ones of the
 feature files) as Gherkin, the last checks result of the head (for a command check also its command and the last 40 lines
-of its output) and the preview address. When there is no scenario, or any source cannot be read or parsed, the role is not
+of its output), the preview address and the shape of the verdict's `data`: the result of every `Then` step with its
+evidence, and a finding for each one that is `fail` or `not run`. When there is no scenario, or any source cannot be read or parsed, the role is not
 started and its step ends `no scenario`, with the reasons in `data.errors`.
 
 ## `live_check`: instructions and environment for the roles that make the live check
