@@ -121,20 +121,43 @@ def test_an_ignored_or_foreign_file_a_test_reads_still_selects_it(path, suite):
     assert suite in plan(path)
 
 
+@pytest.mark.parametrize("path, test", [
+    ("plugins/singlepane/desktop/plugin.js", "tests/test_capacity_ui.py"),
+    ("plugins/singlepane/desktop/plugin.js", "tests/test_controls_scope_ui.py"),
+    (".gitignore", "tests/test_package.py")])
+def test_a_file_a_core_test_reads_in_another_tree_runs_that_test(path, test):
+    found = plan(path)
+    assert "core" in found and (found["core"] is None or test in found["core"])
+    assert "core" in TOOL.Inputs(str(ROOT), "HEAD", CONFIG).suites_of(path)   # else an old green result stays valid
+
+
 def imported_tests(path):
-    """The test files `path` imports, as tracked paths."""
+    """The test files `path` imports, by an import statement or by file name next to it, as tracked paths."""
     names = []
-    for node in ast.walk(ast.parse((ROOT / path).read_text())):
+    nodes = list(ast.walk(ast.parse((ROOT / path).read_text())))
+    by_path = set()
+    if any(isinstance(node, ast.Attribute) and node.attr == "spec_from_file_location" for node in nodes):
+        for node in nodes:
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("test_"):
+                by_path.add(str(Path(path).parent / (node.value.removesuffix(".py") + ".py")))
+    for node in nodes:
         if isinstance(node, ast.Import):
             names += [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             names += [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
-    found = set()
+    found = by_path & set(TESTS)
     for name in names:
         if name.split(".")[-1].startswith("test_"):
             file = name.replace(".", "/") + ".py"
             found |= {tracked for tracked in (file, str(Path(path).parent / file)) if tracked in TESTS}
     return found
+
+
+@pytest.mark.parametrize("path, imported", [
+    ("tests/engine/test_notify_hermes.py", "tests/engine/test_answers.py"),      # load(name, "test_x.py")
+    ("tests/engine/test_engine_handover.py", "tests/engine/test_run.py")])      # sibling("test_x")
+def test_a_load_by_file_name_counts_as_an_import(path, imported):
+    assert imported in imported_tests(path)
 
 
 def test_an_imported_test_file_is_a_common_input_of_the_suites_that_import_it():

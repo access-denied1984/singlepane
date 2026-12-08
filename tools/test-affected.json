@@ -19,6 +19,7 @@
           "6",
           "--dist",
           "loadfile",
+          "tests/engine/test_answers.py",
           "tests/engine/test_api_server.py",
           "tests/engine/test_bridge.py",
           "tests/engine/test_daemon.py",
@@ -44,6 +45,7 @@
           "{files}"
         ],
         "except": [
+          "tests/engine/test_answers.py",
           "tests/engine/test_api_server.py",
           "tests/engine/test_bridge.py",
           "tests/engine/test_daemon.py",
@@ -279,6 +281,11 @@
     {"glob": "product/*", "suites": ["product"]},
     {"glob": "plugins/*", "suites": ["plugins"]},
     {
+      "glob": "plugins/singlepane/desktop/plugin.js",
+      "suites": ["core"],
+      "files": ["tests/test_capacity_ui.py", "tests/test_controls_scope_ui.py"]
+    },
+    {
       "glob": "scripts/*",
       "suites": ["engine"],
       "files": ["tests/engine/test_mini_app.py", "tests/engine/test_web_vendor.py"]
@@ -294,7 +301,7 @@
       "files": ["tests/test_config.py"],
       "despite_ignore": true
     },
-    {"glob": ".gitignore", "suites": ["core"], "files": ["tests/test_package.py"]},
+    {"glob": ".gitignore", "suites": ["core"], "files": ["tests/test_package.py"], "despite_ignore": true},
     {"glob": ".githooks/*", "suites": ["githooks"]},
     {
       "glob": "tools/coverage/*",
