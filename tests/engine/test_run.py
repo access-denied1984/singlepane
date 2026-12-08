@@ -70,6 +70,7 @@ class Tracker(Numbered):
     def blockers(self, number): return []
     def epic_tasks(self, number): return []
     def mentions(self, me, since): return []
+    def find_marked(self, marker): return []
 
     def close(self, number, reason):
         if self.w.closed:

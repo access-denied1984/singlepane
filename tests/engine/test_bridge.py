@@ -473,3 +473,16 @@ def test_bridge_epic_members_round_trip(setup):
     tracker.close(2, "completed")
     assert [(one.number, one.state) for one in tracker.epic_members("E1")] == [(1, "open"), (2, "closed")]     # closed members are kept
     assert tracker.epic_members("nope") == []
+
+
+def test_bridge_forwards_find_marked():
+    asked = []
+
+    class Process:
+        def call(self, port, method, params):
+            asked.append((port, method, params))
+            return [4, 9]
+
+    proxy = bridge.TrackerProxy(Process(), {})
+    assert proxy.find_marked("sp-marker") == [4, 9]
+    assert asked == [("tracker", "find_marked", {"marker": "sp-marker"})]
