@@ -1422,3 +1422,155 @@ def test_setup_failing_n_times_is_tried_again_then_gave_up(machine):
         machine.time += 61
     assert machine.calls == [1, 1, 1]
     assert inbox.open_ask(machine.journal(1).read())["asked"] == "setup: gave up"
+
+
+# ---- the queue tree the daemon reads and keeps (read_queue)
+
+class TreeTracker:
+    """A tracker that serves rows with the C1 counts (`task_of` of the GitHub adapter: the `issue_dependencies_summary` and
+    `sub_issues_summary` of an issues row) and counts every call; a call in `down` fails."""
+
+    def __init__(self):
+        self.rows, self.queued, self.members, self.blocked = {}, [], {}, {}
+        self.calls, self.down = [], set()
+
+    def add(self, number, open_blockers=0, total=None, subtasks=0, state="open", updated=None):
+        self.rows[number] = Task(number, f"task {number}", state, "queue", updated=updated or f"u{number}", open_blockers=open_blockers,
+                                 blockers_total=open_blockers if total is None else total, subtasks=subtasks)
+
+    def call(self, name, *arguments):
+        self.calls.append((name, *arguments))
+        if name in self.down:
+            raise RuntimeError(f"{name} is down")
+
+    def count(self, name):
+        return sum(call[0] == name for call in self.calls)
+
+    def queue(self):
+        from singlepane.engine.ports import QueueEntry
+        self.call("queue")
+        return [QueueEntry("task", task=self.rows[n]) for n in self.queued]
+
+    def epic_members(self, id):
+        self.call("epic_members", id)
+        return [self.rows[n] for n in self.members.get(int(id), [])]
+
+    def epic_tasks(self, id):
+        self.call("epic_tasks", id)
+        return list(self.members.get(int(id), []))
+
+    def blockers(self, number):
+        self.call("blockers", number)
+        return list(self.blocked.get(number, []))
+
+    def task(self, number):
+        self.call("task", number)
+        return self.rows[number]
+
+
+def tree_world(machine):
+    """Tasks 1 (free), 2 (blocked by 3, outside the queue) and the epic 10 with the members 11 (free) and 12 (blocked by 11)."""
+    machine.tracker = tracker = TreeTracker()
+    tracker.add(1)
+    tracker.add(2, 1, 1)
+    tracker.add(3)
+    tracker.add(10, subtasks=2)
+    tracker.add(11)
+    tracker.add(12, 1, 1)
+    tracker.queued, tracker.members = [1, 2, 10], {10: [11, 12]}
+    tracker.blocked = {2: [3], 12: [11]}
+    found = machine.daemon()
+    return tracker, found, found.engine(REPOSITORY)
+
+
+def test_read_queue_counts(machine):
+    tracker, found, engine = tree_world(machine)
+    tree = found.read_queue(engine, REPOSITORY)
+    assert tracker.count("queue") == 1 and tracker.count("epic_members") == 1
+    assert sorted(c[1] for c in tracker.calls if c[0] == "blockers") == [2, 12]     # no read for a node with no open blocker
+    assert [c[1] for c in tracker.calls if c[0] == "task"] == [3]                   # the blocker outside the queue
+    assert found.trees[REPOSITORY] == tree and tree.nodes[2].blockers == (3,) and tree.nodes[10].members == (11, 12)
+
+
+def test_blockers_read_only_when_totals_change(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    found.read_queue(engine, REPOSITORY)
+    assert tracker.count("blockers") == 0
+    tracker.add(2, 2, 2)                                    # an edge was added
+    tracker.blocked[2] = [3, 1]
+    found.read_queue(engine, REPOSITORY)
+    assert [c for c in tracker.calls if c[0] == "blockers"] == [("blockers", 2)]
+    assert found.trees[REPOSITORY].nodes[2].blockers == (3, 1)
+
+
+def test_outside_blocker_read_once(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    found.read_queue(engine, REPOSITORY)
+    assert tracker.count("task") == 1 and found.trees[REPOSITORY].nodes[3].outside
+
+
+def test_list_failure_keeps_tree(machine):
+    tracker, found, engine = tree_world(machine)
+    kept = found.read_queue(engine, REPOSITORY)
+    for down in ("queue", "epic_members"):
+        tracker.down = {down}
+        assert found.read_queue(engine, REPOSITORY) == kept and found.trees[REPOSITORY] == kept
+        tracker.add(2, 5, 5)                                # the row changes meanwhile: nothing of it is taken
+        assert found.read_queue(engine, REPOSITORY).nodes[2].open_blockers == 1
+        tracker.add(2, 1, 1)
+
+
+def test_failed_blockers_read_keeps_old_blockers(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.add(2, 2, 2)
+    tracker.down = {"blockers"}
+    assert found.read_queue(engine, REPOSITORY).nodes[2].blockers == (3,)
+
+
+def test_tree_survives_restart(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    found.save_facts()
+    tracker.calls.clear()
+    again = machine.daemon()
+    assert again.trees == found.trees
+    again.read_queue(again.engine(REPOSITORY), REPOSITORY)
+    assert tracker.count("blockers") == 0 and tracker.count("task") == 0
+
+
+def test_queue_refresh_rebuilds(machine):
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    tracker.calls.clear()
+    machine.time += 1799
+    found.read_queue(engine, REPOSITORY)
+    assert tracker.count("blockers") == 0
+    machine.time += 1
+    found.read_queue(engine, REPOSITORY)
+    assert sorted(c[1] for c in tracker.calls if c[0] == "blockers") == [2, 12]
+    assert found.trees[REPOSITORY].read_at == machine.time
+
+
+def test_members_are_noted_listed(machine):
+    machine.set('[queue]\nparallel = 1\n')
+    tracker, found, engine = tree_world(machine)
+    found.read_queue(engine, REPOSITORY)
+    assert {f"{REPOSITORY}#11", f"{REPOSITORY}#12"} <= set(found.listed())
+
+
+def test_epic_answer_kept_until_row_updated(machine):
+    tracker, found, engine = tree_world(machine)
+    tracker.add(4, subtasks=None)                           # the tracker does not say whether it is an epic
+    tracker.queued.append(4)
+    tree = found.read_queue(engine, REPOSITORY)
+    assert tracker.count("epic_tasks") == 1 and not tree.nodes[4].epic
+    found.read_queue(engine, REPOSITORY)
+    assert tracker.count("epic_tasks") == 1
+    tracker.add(4, subtasks=None, updated="later")
+    tracker.members[4] = [11]
+    tree = found.read_queue(engine, REPOSITORY)
+    assert tracker.count("epic_tasks") == 2 and tree.nodes[4].epic and tree.nodes[4].members == (11,)
