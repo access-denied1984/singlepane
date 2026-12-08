@@ -15,6 +15,7 @@ import pytest
 
 from tests.engine.numbered import Numbered
 from singlepane.engine import decide, providers, run, settings
+from singlepane.engine.adapters.git import status_outside
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
@@ -156,6 +157,8 @@ class Git:
             return "conflict"
         return "merged"
 
+    def status_outside(self, folder, keep): return status_outside(folder, keep)
+
     def cleanup(self, task): self.w.cleanups += 1
 
     def push(self, folder, expected_remote_head):
@@ -174,6 +177,7 @@ class Agent:
     def __init__(self, world, script, running=0):
         self.w, self.script, self.running = world, {k: list(v) for k, v in script.items()}, running
         self.started, self.waiting, self.done = [], {}, {}
+        self.effects = {}       # role -> what it leaves in its folder (a callable of the folder and the world)
 
     def start(self, role, model, folder, prompt, effort="medium", handle=None):
         if self.w.crash == "before_agent_start":
@@ -186,6 +190,8 @@ class Agent:
         if role == "worker" and verdict == "done":
             self.w.commits += 1
             self.w.local = f"c{self.w.commits}"
+        if role in self.effects:
+            self.effects[role](folder, self.w)
         self.done[handle] = {"verdict": verdict, "data": data, "session": f"s-{handle}", "usage": USAGE}
         self.waiting[handle] = self.running
         if self.w.crash == "after_agent_start":
@@ -1350,3 +1356,59 @@ def test_stop_during_setup(tmp_path):
             break
         time.sleep(0.05)
     assert run.stop_handles(engine, entries, stopping, False) == ["gone"]
+
+
+def until_reviewer_result(engine, limit=12):
+    """Drives the task to the first result of the reviewer; its outcome."""
+    for _ in range(limit):
+        outcome = engine_step(engine)
+        if label(outcome)[0] == "reviewer" and label(outcome)[1] != "started":
+            return outcome
+    raise AssertionError("the reviewer gave no result")
+
+
+def reviewer_data(tmp_path, effect=None, role="reviewer"):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    if effect:
+        agent.effects[role] = effect
+    outcome = until_reviewer_result(engine)
+    return world, outcome, [e for e in journal(tmp_path).read() if e.get("step") == "reviewer"][-1]
+
+
+def test_reviewer_commit_is_changed(tmp_path):
+    def commit(folder, world):
+        world.local = "c-reviewer"
+    world, outcome, entry = reviewer_data(tmp_path, commit)
+    assert entry["result"] == "changed" and entry["data"] == {"head": "c-reviewer", "paths": []}
+
+
+def test_untracked_file_is_changed(tmp_path):
+    def scribble(folder, world):
+        (Path(folder) / "notes.txt").write_text("x\n")
+        (Path(folder) / ".singlepane").mkdir(exist_ok=True)
+        (Path(folder) / ".singlepane" / "result.json").write_text("{}")
+    world, outcome, entry = reviewer_data(tmp_path, scribble)
+    assert entry["result"] == "changed" and entry["data"] == {"head": world.local, "paths": ["notes.txt"]}
+
+
+def test_result_file_ignored(tmp_path):
+    def result_only(folder, world):
+        (Path(folder) / ".singlepane").mkdir(exist_ok=True)
+        (Path(folder) / ".singlepane" / "result.json").write_text("{}")
+    world, outcome, entry = reviewer_data(tmp_path, result_only)
+    assert entry["result"] == "no_go"
+
+
+def test_writing_role_not_checked(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    agent.effects["worker"] = lambda folder, world: (Path(folder) / "code.py").write_text("x\n")
+    drive(engine, 5)
+    entry = [e for e in journal(tmp_path).read() if e.get("step") == "worker"][-1]
+    assert entry["result"] == "done" and "paths" not in entry["data"]
+
+
+def test_changed_is_unrouted_owner_question_in_shipped_task(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    agent.effects["reviewer"] = lambda folder, world: (Path(folder) / "notes.txt").write_text("x\n")
+    until_reviewer_result(engine)
+    assert engine_step(engine).decision == Ask("reviewer", {})
