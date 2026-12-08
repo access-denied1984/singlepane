@@ -1,0 +1,15 @@
+{
+  "_note": "from GitHub's documentation of the issue_dependencies event, not a recorded delivery: the live delivery is a step of Q11",
+  "headers": {
+    "X-GitHub-Event": "issue_dependencies",
+    "X-GitHub-Delivery": "7c1d0a52-0000-4000-8000-00000000d3a1",
+    "Content-Type": "application/json"
+  },
+  "payload": {
+    "action": "blocked_by_added",
+    "blocked_issue": {"number": 31, "title": "plain issue", "state": "open"},
+    "blocking_issue": {"number": 22, "title": "an epic", "state": "open"},
+    "repository": {"full_name": "access-denied1984/harness-sandbox"},
+    "sender": {"login": "access-denied1984"}
+  }
+}

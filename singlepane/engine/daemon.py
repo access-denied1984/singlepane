@@ -816,7 +816,7 @@ class Daemon:
                 self.poll_repository(repository, engine)
             return
         news = {}
-        if found.discover and reading:
+        if found.discover and reading and (event not in webhooks.NODE_EVENTS or not self.read_nodes(repository, engine, found)):
             try:
                 news = self.discover(repository, engine)[0]
             except Exception as error:      # the sources failing must not drop the wake of the references the delivery names
@@ -829,6 +829,86 @@ class Daemon:
                 known.quiet, known.read_at = False, 0.0         # its entry is not taken as resting at the next poll; the woken step reads fresh facts itself
                 self.wake(reference, f"webhook {event}")
                 self.record_wake(repository, reference, event, delivery, "woken")
+
+    def read_nodes(self, repository, engine, found):
+        """Read the tree nodes a delivery names, one read each: an epic's members, a task's row (and its blockers when its counts changed),
+        a task's blockers. The tasks freed by a close are woken. A failed read keeps the node and logs. True when every named node
+        is in the tree, False when a task has none: the list is read (the sources), which finds it."""
+        tree, tracker = self.trees.get(repository), engine.tracker
+        if tree is None:
+            return False
+        complete, fresh = True, set()
+        for number in found.epics:
+            node = tree.nodes.get(number)
+            entries = self.queue_rows.get(repository)
+            entry = next((e for e in entries or () if e.kind == "epic" and queue_tree.key(e.epic.id) == number), None)
+            if node is None or not node.epic or entry is None:
+                complete = False
+                continue
+            try:
+                rows = tracker.epic_members(entry.epic.id)
+            except Exception as error:
+                self.log(f"engine: {repository}#{number}: the members were not read: {error}")
+                continue
+            fresh.update(row.number for row in rows)       # their rows came with the members
+            built = queue_tree.build([entry], {entry.epic.id: rows}, tree, tree.read_at)      # only this epic: the other nodes are as the hooks left them
+            mine = {number, *(row.number for row in rows)}
+            tree = self.with_reads(repository, engine, replace(tree, nodes={**tree.nodes, **{n: v for n, v in built.nodes.items() if n in mine}}))
+        for number in found.dependencies:
+            if number not in tree.nodes:
+                complete = False
+                continue
+            tree = self.with_reads(repository, engine, tree, [number])
+        for number in found.tasks:
+            if number in fresh:
+                continue
+            if number not in tree.nodes:
+                complete = False
+                continue
+            try:
+                task = tracker.task(number)
+            except Exception as error:
+                self.log(f"engine: {repository}#{number}: the task was not read: {error}")
+                continue
+            tree = self.with_reads(repository, engine, self.with_row(engine, tree, task))
+        self.trees[repository] = tree
+        return complete
+
+    def with_row(self, engine, tree, task):
+        """`tree` with the node of `task` as its row says; a task that closed closes in the tree and its freed dependents wake. The
+        blockers stay while the row's counts are as they were."""
+        node = tree.nodes[task.number]
+        if node.epic:
+            return tree
+        if task.state == "closed" and node.state == "open":
+            tree, freed = queue_tree.closed(tree, task.number)
+            for number in freed:
+                if (reference := works_on.member_text(engine, number)) is not None:
+                    self.wake(reference, "unblocked in the queue")
+            return tree
+        keeps = task.blockers_total is not None and node.blockers_total == task.blockers_total and node.open_blockers == task.open_blockers
+        node = replace(node, title=task.title, state=task.state, labels=tuple(task.labels), updated=task.updated,
+                       open_blockers=task.open_blockers, blockers_total=task.blockers_total, blockers=node.blockers if keeps else None)
+        return replace(tree, nodes={**tree.nodes, task.number: node})
+
+    def with_reads(self, repository, engine, tree, forced=()):
+        """`tree` with the blockers of the nodes due (and of `forced`) read, and the blockers outside it read once."""
+        tracker = engine.tracker
+        for number in [*queue_tree.blockers_due(tree), *(n for n in forced if n not in queue_tree.blockers_due(tree))]:
+            try:
+                blockers = tracker.blockers(number)
+            except Exception as error:
+                self.log(f"engine: {repository}#{number}: the blockers were not read: {error}")
+                continue
+            tree = queue_tree.with_blockers(tree, number, blockers)
+            if number in forced:
+                tree = replace(tree, nodes={**tree.nodes, number: replace(tree.nodes[number], open_blockers=len(blockers))})
+        for number in queue_tree.outside_due(tree):
+            try:
+                tree = queue_tree.with_outside(tree, tracker.task(number))
+            except Exception as error:
+                self.log(f"engine: {repository}#{number}: the blocker was not read: {error}")
+        return tree
 
     def record_wake(self, repository, reference, event, delivery, what):
         if self.event_log is None:

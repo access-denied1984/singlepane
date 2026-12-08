@@ -111,7 +111,8 @@ def test_the_webhook_settings_have_their_shipped_values(tmp_path, monkeypatch):
 def test_each_event_names_what_it_concerns():
     names = lambda event: webhooks.concerns(event, delivery(event)[1])
     assert names("issues").tasks == (31,)
-    assert names("sub_issues").tasks == (22, 31)
+    assert names("sub_issues").tasks == (31,) and names("sub_issues").epics == (22,)
+    assert names("issue_dependencies").dependencies == (31,) and names("issue_dependencies").tasks == ()
     comment = names("issue_comment")
     assert comment.tasks == (30,) and comment.prs == (30,) and comment.discover
     for event in ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread"):
@@ -124,11 +125,16 @@ def test_each_event_names_what_it_concerns():
     assert names("ping").poll is False                  # GitHub's own test of the hook: nothing to read
 
 
+def test_hook_events_list_has_issue_dependencies():
+    assert "issue_dependencies" in webhooks.HOOK_EVENTS and "issue_dependencies" in webhooks.EVENTS
+
+
 # ---- the wake: exactly the references it concerns
 
 @pytest.mark.parametrize("event, expected", [
     ("issues", {TASK2}),
     ("sub_issues", {TASK2}),
+    ("issue_dependencies", {TASK2}),
     ("issue_comment", {TASK1, OUR_PR}),
     ("pull_request", {TASK1, OUR_PR}),
     ("pull_request_review", {TASK1, OUR_PR}),
