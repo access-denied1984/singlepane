@@ -43,7 +43,7 @@ from .ports import Facts, blocked_reason
 from .rounds import NOTHING, begun, last_ended, stopping_of
 from .settings import END
 from .agent import FAILED
-from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, StepSpec, fact_list, own
+from .vocabulary import CLEANUP, CONFLICT, ENGINE_OWN, HELD, LIMIT, MERGE_BASE, OWNER_ACTIONS, RETARGET, RETRY, SPLIT, STOP, THREADS_FACT, FACT_NEEDS, StepSpec, fact_list, own
 
 def waits_of(found, repository, name):
     """The `waits` of a workflow: the settings' table, without the entries that wait for comment threads when the repository's
@@ -132,6 +132,9 @@ class Workflow:
         found += [key[len(prefix):] for key in self.on if key.startswith(prefix) and not key.endswith(LIMIT) and not isinstance(self.on[key], dict)]   # an ask is a question of its own, not an answer
         return list(dict.fromkeys(found))
 
+    def delivering(self, node):
+        return bool(getattr(self._known(node), "delivers", False))
+
     def retryable(self, node):
         return node in self.steps
 
@@ -146,7 +149,9 @@ class Workflow:
         return ()
 
     def needs_host(self):
-        return tuple(dict.fromkeys(method for node in self.steps for method in getattr(self._known(node), "needs_host", ())))
+        methods = (method for node in self.steps for method in getattr(self._known(node), "needs_host", ()))
+        facts = (method for named in self.waits.values() for fact in fact_list(named) for method in FACT_NEEDS.get(fact, ()))
+        return tuple(dict.fromkeys((*methods, *facts)))
 
     def again_when(self):
         return self.again_on

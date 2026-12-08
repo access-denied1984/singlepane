@@ -116,10 +116,15 @@ class Kind:
     ready: object = None        # (ctx, step) -> Pending | None; a Pending stops before anything is recorded or done
 
 
+def flow_of_settings(loaded, name, repository=None):
+    """The `Flow` of workflow `name` built from the settings alone: no engine, no host."""
+    return Workflow.from_settings(loaded, name, STEPS, repository)
+
+
 def workflow_of(engine, ref):
     """The `Flow` of `ref`'s workflow: the settings' `Workflow` (an injected one is given the live registry and roles it was built without)."""
     if engine.workflow is None:
-        return Workflow.from_settings(engine.loaded, ref.workflow, STEPS, engine.repository)
+        return flow_of_settings(engine.loaded, ref.workflow, engine.repository)
     return replace(engine.workflow, registry=engine.workflow.registry or STEPS, roles=engine.workflow.roles or frozenset(engine.loaded.names("roles")))
 
 
@@ -199,7 +204,7 @@ MEMBERS = {"tasks status: done": "done", "close tasks": "closed"}      # the ste
 
 def epic_members(ctx):
     """The tasks delivered into the epic's branch as of the head its delivering step delivered (a task added later is no one's of these)."""
-    entry = next((e for e in reversed(ctx.entries) if epics.delivering(e)), None)
+    entry = next((e for e in reversed(ctx.entries) if epics.delivering(ctx.flow, e)), None)
     return epics.members_in(ctx.engine, ctx.branch, entry["head"], ctx.local()) if entry and entry.get("head") else ()
 
 

@@ -17,7 +17,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from . import agents, api_json, refs, run
-from .decide import current_round
 from .per import PER
 from .rounds import begun, last_ended
 from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
@@ -366,7 +365,8 @@ def stale_fact(engine, ref, asked, entries):
         return None
     facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
     now = {"head": facts.head, "commit": run.approved_commit(workflow, engine, facts, asked["asked"])}
-    now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {}) if PER[fact].answers_stale})
+    now.update({fact: PER[fact](facts, workflow.round_of(facts, entries)[0]) for fact in (asked.get("per") or {})
+                if fact in workflow.per_facts() and PER[fact].answers_stale})
     return next((fact for fact, value in now.items()
                  if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)
 

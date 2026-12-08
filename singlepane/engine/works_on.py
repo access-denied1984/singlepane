@@ -13,7 +13,6 @@ from . import epics, queue_tree
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
-from .decide import waits_of
 from .settings import EVERYONE
 from .vocabulary import CHECKOUT_BUSY, THREADS_FACT
 
@@ -80,8 +79,9 @@ def known_target(loaded, repository, workflow, entries):
 
 def task_facts(engine, ref, entries):
     """The facts of task `ref`: the tracker's task, the PR of its branch, git; stacked on the PR of its blocker when the setting says so."""
-    from .run import STEPS, checks_from, workflow_of        # run imports this module
+    from .run import checks_from, workflow_of        # run imports this module
     loaded, repository = engine.loaded, engine.repository
+    flow = workflow_of(engine, ref)
     number = int(ref.id)
     task = engine.tracker.task(number)
     base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
@@ -97,10 +97,10 @@ def task_facts(engine, ref, entries):
         found = replace(found, epic=route.epic, in_epic_branch=bool(route.branch) and found.wanted == route.branch, epic_branch_ready=route.ready(),
                         earlier_members_pending=route.earlier_pending(number))
     delivered_to = found.wanted or found.target
-    if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
+    if delivered_to and flow.reads(CHECKOUT_BUSY):
         checkout = (epics.checkout_of(engine, found.wanted) or "") if found.in_epic_branch else engine.git.main_checkout()
         found = replace(found, checkout_busy=bool(checkout) and engine.git.checkout_busy(delivered_to, checkout))
-    if found.pr is not None and any(THREADS_FACT in named for named in waits_of(loaded, repository, ref.workflow).values()):
+    if found.pr is not None and flow.reads(THREADS_FACT):
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
     return found
 
@@ -233,8 +233,9 @@ def needs_work(engine, pr):
 def epic_facts(engine, ref, entries):
     """The facts of epic `ref`: the epic as a task, its branch (the pair its journal recorded) read where the workflow reads its base from, and its tasks:
     the open ones from the tracker (a failed read raises: nothing is decided on it) and the ones in its branch from their journals."""
-    from .run import STEPS, checks_from, workflow_of        # run imports this module
+    from .run import checks_from, workflow_of        # run imports this module
     loaded, repository = engine.loaded, engine.repository
+    flow = workflow_of(engine, ref)
     number = ref.id
     base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
     fetch, local = loaded.workflow_value(repository, ref.workflow, "fetch", True), base_from == "local"
@@ -252,7 +253,7 @@ def epic_facts(engine, ref, entries):
                     epic_branch_ready=bool(branch) and engine.git.branch_head(branch, "local" if local else "remote") is not None,
                     wait_note=epics.waiting_for(pending, inside))
     delivered_to = found.wanted or found.target
-    if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
+    if delivered_to and flow.reads(CHECKOUT_BUSY):
         found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
     return found
 
