@@ -9,8 +9,9 @@ from singlepane.engine import ports, run, settings, vocabulary
 from singlepane.engine.decide import Workflow, decide
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.ports import Facts, Task
+from tests.engine.golden import oracle
 
-WORKFLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task", run.STEPS)
+WORKFLOW = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
 ROUND_LIMIT = {"one more round": "worker", "accept": "checks", "stop": "end"}
 
 
@@ -130,7 +131,7 @@ def test_the_same_journal_replayed_gives_the_same_answer(name):
 def test_per_head_comes_from_settings_and_defaults_to_review_checks_owner_yes():
     assert WORKFLOW.per["head"] == ("reviewer", "checks", "owner yes on merge")
     assert WORKFLOW.per["commit"] == ("push",)
-    assert settings.load(None, machine_file="/nonexistent/machine.toml").value("workflows.task.per.head") == [
+    assert oracle.settings().value("workflows.task.per.head") == [
         "reviewer", "checks", "owner yes on merge"]
 
 
@@ -557,7 +558,15 @@ def test_decide_ignores_waiting(name):
 
 # ---- the step `setup`: a command run in the new worktree, before every role
 
-SETUP_FLOW = Workflow.from_settings(settings.load(None, machine_file="/nonexistent/machine.toml"), "task", run.STEPS)
+def _with_setup(flow):
+    """The frozen `task` workflow has no step `setup`: add it after `branch`, as the shipped table lists it."""
+    steps = list(flow.steps)
+    steps.insert(steps.index("branch") + 1, "setup")
+    return replace(flow, steps=tuple(steps), per={"setup": ("setup",), **flow.per}, passes={**flow.passes, "setup": frozenset({"ok"})},
+                   specs={**flow.specs, "setup": run.STEPS["setup"]})
+
+
+SETUP_FLOW = _with_setup(Workflow.from_settings(oracle.settings(), "task", run.STEPS))
 MARK = "a" * 64
 BRANCHED = [e("take task", "ok"), e("branch", "ok")]
 SET_UP = BRANCHED + [e("setup", "ok", "h1", "engine", per={"setup": MARK})]
