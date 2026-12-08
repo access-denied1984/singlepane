@@ -48,6 +48,32 @@
     }
    }
   },
+  "add_blocker": {
+   "params": {
+    "number": {
+     "type": "integer"
+    },
+    "blocker": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
+  "blocking": {
+   "params": {
+    "number": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "type": "integer"
+    }
+   }
+  },
   "close": {
    "params": {
     "number": {

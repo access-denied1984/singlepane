@@ -153,6 +153,20 @@ class ForgejoTracker:
             blocking.append(row["number"])
         return blocking
 
+    def add_blocker(self, number, blocker):
+        """`number` depends on `blocker`; False when it does already. The write is read back."""
+        if blocker in {row["number"] for row in self._list(f"/issues/{number}/dependencies")}:
+            return False
+        owner, name = self.repo.split("/", 1)
+        self.http.send("POST", self._path(f"/issues/{number}/dependencies"), {"owner": owner, "repo": name, "index": blocker})
+        if blocker not in {row["number"] for row in self._list(f"/issues/{number}/dependencies")}:
+            raise TrackerError(f"Forgejo: the dependency of #{number} on #{blocker} was accepted but is not there")
+        return True
+
+    def blocking(self, number):
+        parent = self._parent(self._issue(number))      # "the parent depends on its child" is an edge of the child's `blocks`, not a block
+        return [row["number"] for row in self._list(f"/issues/{number}/blocks") if row.get("state") == "open" and row["number"] != parent]
+
     def close(self, number, reason):
         if self._issue(number)["state"] == "closed":
             return False

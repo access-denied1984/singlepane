@@ -1002,3 +1002,48 @@ def test_github_epic_members_failed_read_is_an_error():
     tracker, _, _ = make({("GET", url("/issues/7/sub_issues?per_page=100")): (500, {})})
     with pytest.raises(github.GitHubError):
         tracker.epic_members("7")
+
+
+# ---- the order of tasks: add_blocker and blocking (the answers are built from the shape of the recorded `blocked_by` rows)
+
+def stateful_blocked_by(held):
+    """The `blocked_by` list of #162 that a POST adds the issue of its body to; `posts` keeps what was posted."""
+    posts = []
+    row = RECORDED["calls"][3]["body"][0]
+
+    def post(body):
+        posts.append(body)
+        held.append(dict(row, id=body["issue_id"], number=body["issue_id"] - 1000))
+        return 201, row
+    return posts, {("GET", url("/issues/162/dependencies/blocked_by")): (200, lambda body: (200, held)),
+                   ("POST", url("/issues/162/dependencies/blocked_by")): (201, post),
+                   ("GET", url("/issues/161")): (200, {"id": 1161, "number": 161, "state": "open"})}
+
+
+def test_github_add_blocker_posts_and_reads_back():
+    held = []
+    posts, extra = stateful_blocked_by(held)
+    tracker, _, replay = make(extra)
+    assert tracker.add_blocker(162, 161) is True
+    assert posts == [{"issue_id": 1161}] and [row["number"] for row in held] == [161]
+    assert [w[:2] for w in replay.writes] == [("POST", url("/issues/162/dependencies/blocked_by"))]
+
+
+def test_github_add_blocker_existing_is_false():
+    tracker, _, replay = make()
+    assert tracker.add_blocker(162, 158) is False       # #158 is on the recorded list (closed: the edge still exists)
+    assert replay.writes == []
+
+
+def test_github_add_blocker_that_is_not_there_afterwards_is_an_error():
+    _, extra = stateful_blocked_by([])
+    extra[("POST", url("/issues/162/dependencies/blocked_by"))] = (201, {})      # accepted, nothing kept
+    tracker, _, _ = make(extra)
+    with pytest.raises(github.GitHubError, match="not there"):
+        tracker.add_blocker(162, 161)
+
+
+def test_github_blocking():
+    rows = [{"number": 170, "state": "open", "repository_url": f"{API}/repos/{REPO}"}, {"number": 171, "state": "closed"}]
+    tracker, _, _ = make({("GET", url("/issues/162/dependencies/blocking?per_page=100")): (200, rows)})
+    assert tracker.blocking(162) == [170]

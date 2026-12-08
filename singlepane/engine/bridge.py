@@ -515,6 +515,12 @@ class TrackerProxy:
     def blockers(self, number):
         return self._call("blockers", number=number)
 
+    def add_blocker(self, number, blocker):
+        return self._call("add_blocker", number=number, blocker=blocker)
+
+    def blocking(self, number):
+        return self._call("blocking", number=number)
+
     def close(self, number, reason):
         return self._call("close", number=number, reason=reason)
 
