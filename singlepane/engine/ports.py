@@ -145,6 +145,7 @@ class Facts:
     earlier_members_pending: bool = False   # an earlier member of the task's epic (blockers first, ties by number) is open and not in the epic branch
     members_open: tuple = ()        # an epic: the numbers of its open tasks
     members_in: tuple = ()          # an epic: the numbers of the tasks delivered into its branch (read from their journals), open or not
+    members_set: str = ""           # an epic: `<number>:<state>,…` of all its tasks, open or closed, sorted by number
     wait_note: str = ""             # why a wait on a fact of `waits` is held, for the row that shows it (an epic: the tasks it waits for)
     no_setup: bool = True           # the repository has no `setup` command (or the workflow lists no step `setup`): the step counts done
     setup_mark: str = ""            # the sha256 of the current `setup` command when the worktree's marker holds exactly that, else ""
