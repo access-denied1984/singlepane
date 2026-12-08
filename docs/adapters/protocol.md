@@ -56,7 +56,7 @@ against them before it uses it; a violation fails the call as `other`, naming th
 The schema language is a small subset: `type`, `required`, `properties`, `items`, `enum`, `nullable`, `additionalProperties`, and `$ref`
 to `values.json#/<Name>`.
 
-Tracker (`tracker.<method>`): `task`, `queue`, `set_status`, `blockers`, `close`, `closing_reference`, `epic`, `epic_tasks`, `epic_members` (the epic's member tasks, open and closed, as `Task` values with their counts; `[]` for an id that is no epic), `epic_of`,
+Tracker (`tracker.<method>`): `task`, `queue`, `set_status`, `blockers`, `add_blocker` (`{"number", "blocker"}`: `blocker` blocks `number`; `false` when the edge is there, and the write is read back), `blocking` (the open tasks `number` blocks), `close`, `closing_reference`, `epic`, `epic_tasks`, `epic_members` (the epic's member tasks, open and closed, as `Task` values with their counts; `[]` for an id that is no epic), `epic_of`,
 `set_epic_status`, `close_epic`, `split`, `mentions`, `mention`. `set_status` and `set_epic_status` get the status the settings map the
 event to (`{"number", "event", "status"}`), so the program never needs the engine's event names. A task and an epic are two kinds of queue
 entry (`{"kind": "task", "task": {...}}`), a task's number and an epic's id never collide.

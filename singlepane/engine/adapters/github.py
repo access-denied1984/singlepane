@@ -189,6 +189,26 @@ class GitHubTracker:
                 raise GitHubError(f"GitHub: a blocker of #{number} (#{row.get('number')}) is in another repository")
         return [row["number"] for row in rows if row.get("state") == "open"]
 
+    def add_blocker(self, number, blocker):
+        """`blocker` blocks `number`. An edge on the list (an open or a closed blocker) is there already; a new one is
+        posted by the blocker's id and read back."""
+        path = f"/repos/{self.repo}/issues/{number}/dependencies/blocked_by"
+        if blocker in self._edges(path, number):
+            return False
+        self.http.send("POST", path, {"issue_id": self._issue(blocker)["id"]})
+        if blocker not in self._edges(path, number):
+            raise GitHubError(f"GitHub: #{blocker} as a blocker of #{number} was accepted but is not there", reason="invalid")
+        return True
+
+    def blocking(self, number):
+        return [row["number"] for row in self.http.pages(f"/repos/{self.repo}/issues/{number}/dependencies/blocking") if row.get("state") == "open"]
+
+    def _edges(self, path, number):
+        rows = self.http.get(path)
+        if not isinstance(rows, list) or len(rows) >= PAGE_OF_BLOCKERS:
+            raise GitHubError(f"GitHub: the blockers of #{number} are incomplete; the read is not trusted")
+        return {row["number"] for row in rows}
+
     def close(self, number, reason):
         if self._issue(number)["state"] == "closed":
             return False

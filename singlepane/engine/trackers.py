@@ -15,7 +15,7 @@ PROCESS = "process"     # `tracker = "process:<name>"`: the adapter `[adapters.<
 TRACKERS = {"github": lambda settings, repository: github.connect(settings, repository)[0],
             "forgejo": forgejo.connect_tracker}      # the trackers the engine ships, by the name before the colon of `tracker`
 HOSTS = {"github": github.connect_host, "forgejo": forgejo.connect_host}      # the code hosts the engine ships, by the value of `code_host` (`process:<name>` is the bridge's)
-METHODS = ("task", "queue", "set_status", "blockers", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
+METHODS = ("task", "queue", "set_status", "blockers", "add_blocker", "blocking", "close", "closing_reference", "epic", "epic_tasks", "epic_of", "set_epic_status", "close_epic", "split")      # the `ports.Tracker` port
 
 
 class TrackerPluginError(TrackerError):
@@ -113,6 +113,9 @@ class ReadOnly:
     def blockers(self, number):
         return self.tracker.blockers(number)
 
+    def blocking(self, number):
+        return self.tracker.blocking(number)
+
     def closing_reference(self, number):
         return self.tracker.closing_reference(number)
 
@@ -130,6 +133,9 @@ class ReadOnly:
 
     def split(self, number, tasks):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not split")
+
+    def add_blocker(self, number, blocker):
+        raise TrackerPluginError("engine: the tracker probe is read-only; a blocker is not added")
 
     def set_status(self, number, event):
         raise TrackerPluginError("engine: the tracker probe is read-only; a status is not set")
