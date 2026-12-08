@@ -663,7 +663,7 @@ def pr_body(ctx):
     number = subject_id(ctx.subject)
     closing = "" if ctx.facts.in_epic_branch or not number.isdigit() else ctx.tracker.closing_reference(int(number))       # what makes the tracker close the task on merge: not into an epic branch
     folder = ctx.works.folder(ctx.engine, ctx.facts) if ctx.works.folder else ctx.git.folder(ctx.task)
-    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.subject, closing, value("pr_body_check_lines"), folder, str(Path.home()))
+    return pr_body_text.render(value("pr_body"), ctx.entries, ctx.facts.head, ctx.subject, closing, value("pr_body_check_lines"), folder, str(Path.home()), ctx.flow)
 
 
 def host_open_pr(ctx, step):

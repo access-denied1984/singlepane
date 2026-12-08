@@ -7,24 +7,26 @@ findings that do not block), `{task_url}`, `{closing}` and `{title}`. A field wi
 import hashlib
 import re
 
+from .flow import tagged
+
 NONE = "none"
 FIELDS = ("summary", "checks", "review", "task_url", "closing", "title")
 PLACEHOLDER = re.compile(r"\{(" + "|".join(FIELDS) + r")\}")
 
 
-def last(entries, step, head=None):
-    """The latest entry of `step` (for `head` when it is given), or {}."""
-    found = [e for e in entries if e.get("step") == step and (head is None or e.get("head") == head)]
+def last(flow, entries, tag, head=None):
+    """The latest entry of a node tagged `tag` (for `head` when it is given), or {}."""
+    found = [e for e in tagged(flow, entries, tag) if head is None or e.get("head") == head]
     return found[-1] if found else {}
 
 
-def summary_of(entries):
-    text = (last(entries, "worker").get("data") or {}).get("summary")
+def summary_of(flow, entries):
+    text = (last(flow, entries, "pr_summary").get("data") or {}).get("summary")
     return text.strip() if isinstance(text, str) and text.strip() else NONE
 
 
-def checks_of(entries, head, lines):
-    entry = last(entries, "checks", head)
+def checks_of(flow, entries, head, lines):
+    entry = last(flow, entries, "pr_checks", head)
     if not entry:
         return NONE
     data = entry.get("data") or {}
@@ -35,8 +37,8 @@ def checks_of(entries, head, lines):
     return f"{text}\n```\n" + "\n".join(tail) + "\n```" if any(line.strip() for line in tail) else text
 
 
-def review_of(entries, head):
-    entry = last(entries, "reviewer", head)
+def review_of(flow, entries, head):
+    entry = last(flow, entries, "pr_review", head)
     if not entry:
         return NONE
     notes = []
@@ -56,10 +58,11 @@ def local_paths_out(text, folder, home):
     return text
 
 
-def render(template, entries, head, task, closing, lines, folder, home):
+def render(template, entries, head, task, closing, lines, folder, home, flow):
     """The PR body for `task` at `head`: no placeholder is left in it, no local path in the journal's text."""
     clean = lambda text: local_paths_out(text, folder, home)
-    values = {"summary": clean(summary_of(entries)), "checks": clean(checks_of(entries, head, lines)), "review": clean(review_of(entries, head)),
+    values = {"summary": clean(summary_of(flow, entries)), "checks": clean(checks_of(flow, entries, head, lines)),
+              "review": clean(review_of(flow, entries, head)),
               "task_url": task.url, "closing": closing or "", "title": task.title}
     return PLACEHOLDER.sub(lambda found: values[found.group(1)], template).rstrip() + "\n"
 

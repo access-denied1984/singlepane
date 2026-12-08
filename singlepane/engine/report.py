@@ -38,9 +38,10 @@ def local(at, tz):
         return None
 
 
-def week(entries_by_ref, week, tz, pr_of=lambda ref: None, roles=None):
+def week(entries_by_ref, week, tz, pr_of=lambda ref: None, roles=None, tags_of=lambda ref: (lambda node: frozenset())):
     """The `ReportJson` of ISO week `week` (`YYYY-Www`) for `{ref: journal entries}`. `roles`: the role names whose
-    rounds are counted (default: every `started` entry that names a model, which only a role's start does)."""
+    rounds are counted (default: every `started` entry that names a model, which only a role's start does). `tags_of(ref)`: the
+    node -> tags function of the flow of `ref`; a merge is an `ok` entry of a node tagged `delivers`."""
     year, number = parse_week(week)
     start = datetime.fromisocalendar(year, number, 1).replace(tzinfo=tz)
     end = (datetime.fromisocalendar(year, number, 1) + timedelta(days=7)).replace(tzinfo=tz)
@@ -48,11 +49,12 @@ def week(entries_by_ref, week, tz, pr_of=lambda ref: None, roles=None):
            "rounds": {}, "owner_answers": 0, "gave_up": []}
     handles = {}
     for ref, entries in sorted(entries_by_ref.items()):
+        tags = tags_of(ref)
         for entry in entries:
             moment = local(entry.get("at"), tz)
             if moment is None or week_of(moment) != out["week"]:
                 continue
-            if entry.get("step") == "merge" and entry.get("result") == "ok":
+            if "delivers" in tags(entry.get("step")) and entry.get("result") == "ok":
                 url = (entry.get("data") or {}).get("pr_url") or pr_of(ref)
                 out["merged"].append({"ref": ref, "pr": url, "at": entry["at"]})
             if "ended" in entry:
@@ -193,8 +195,8 @@ def limits_block(entries_by_ref, start, end, tz, loaded, readings, roles, titles
 
 
 def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *, loaded, steps, titles=lambda ref: ref.partition("#")[2],
-           epics=None, tasks=None, readings=()):
-    """The `ReportJson` of `[start, end)` (aware datetimes in `tz`). `steps`: the registry (`{name: StepSpec}`); `epics` and `tasks`:
+           epics=None, tasks=None, readings=(), tags_of=lambda ref: (lambda node: frozenset())):
+    """The `ReportJson` of `[start, end)` (aware datetimes in `tz`). `tags_of` as in `week`. `steps`: the registry (`{name: StepSpec}`); `epics` and `tasks`:
     the snapshots and the listed tasks of the store; `readings`: the lines of providers.jsonl."""
     one_week = start.weekday() == 0 and (end - start) == timedelta(days=7) and start.time() == datetime.min.time()
     out = {"week": week_of(start) if one_week else None, "from": start.isoformat(), "to": end.isoformat(), "merged": [], "ended": [],
@@ -214,10 +216,11 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
     stuck["causes"] = {name: 0 for name in causes}
     waited, taken, delivered = [], set(), set()
     for ref, entries in entries_of.items():
+        tags = tags_of(ref)
         for entry in entries:
             if not inside(entry):
                 continue
-            if entry.get("step") == "merge" and entry.get("result") == "ok":
+            if "delivers" in tags(entry.get("step")) and entry.get("result") == "ok":
                 url = (entry.get("data") or {}).get("pr_url") or pr_of(ref)
                 out["merged"].append({"ref": ref, "pr": url, "at": entry["at"]})
             if "ended" in entry:

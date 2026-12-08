@@ -11,6 +11,7 @@ from singlepane.engine.ports import Pr
 from tests.engine.test_run import LOADED, NUMBER, SCRIPT, build, drive, engine_step, journal
 
 TZ = timezone(timedelta(hours=1))
+SHIPPED = run.flow_of_settings(LOADED, "task")
 
 
 def merged_world(tmp_path):
@@ -56,6 +57,7 @@ def entry(at, **fields):
 
 def week(entries, **kw):
     kw.setdefault("pr_of", lambda ref: None)
+    kw.setdefault("tags_of", lambda ref: SHIPPED.tags)
     kw.setdefault("roles", ["worker", "reviewer"])
     return report.week(entries if isinstance(entries, dict) else {"a/b#1": entries}, kw.pop("week", "2026-W49"), TZ, **kw)
 
@@ -248,7 +250,7 @@ def test_local_delivery_counts(tmp_path):
     server = world(tmp_path, {"a/b#1": local, "a/b#2": [merge(3)]})
     found = get(server, week="2026-W49")
     assert [(m["ref"], m["took_minutes"]) for m in found["done"]["merged"]] == [("a/b#1", 60), ("a/b#2", None)]
-    assert [m["ref"] for m in found["merged"]] == ["a/b#2"]
+    assert [m["ref"] for m in found["merged"]] == ["a/b#1", "a/b#2"]      # a node tagged `delivers` counts, whatever it is called
 
 
 def test_classified_steps_not_names(tmp_path, monkeypatch):
