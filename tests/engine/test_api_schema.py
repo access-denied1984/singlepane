@@ -64,13 +64,19 @@ def server(loaded, tmp_path):
     found.stop()
 
 
-def ask(server, path, method="GET", token=True):
+def ask(server, path, method="GET", token=True, query=None):
     headers = {"host": f"127.0.0.1:{server.local_port}", **({"authorization": f"Bearer {server.token}"} if token else {})}
-    status, _, body = api.route("local", method, path, {}, headers, b"")
+    status, _, body = api.route("local", method, path, query or {}, headers, b"")
     return status, json.loads(body)
 
 
-def test_answers_validate(server, api_contract):
+def test_answers_validate(server, tmp_path, api_contract):
+    server.daemon.machine_file = tmp_path / "machine.toml"
+    status, found = ask(server, "/api/settings")
+    assert status == 200 and set(found) == {"version", "sections"}
+    for section in ("web", "providers", "roles"):
+        status, found = ask(server, "/api/settings", query={"section": section})
+        assert status == 200 and found["section"] == section
     assert ask(server, "/health")[0] == 200
     assert ask(server, "/api/look")[0] == 200
     assert ask(server, "/api/look", token=False)[0] == 401
@@ -108,6 +114,23 @@ def test_direct_calls_are_checked(server, api_contract, monkeypatch):
         function(server, "GET", "/api/look", {}, {}, b"")
         assert api_contract and all(key in one for one in api_contract)
         api_contract.clear()
+
+
+def test_settings_shapes_are_closed(server, tmp_path, api_contract):
+    """The list of sections, one section and the whole view are three answers; a mix of them is none."""
+    server.daemon.machine_file = tmp_path / "machine.toml"
+    index = ask(server, "/api/settings")[1]
+    web, providers, roles = (ask(server, "/api/settings", query={"section": name})[1] for name in ("web", "providers", "roles"))
+    full = api.settings_view.view(server.daemon.machine_file, None, "local")
+    for found in (index, web, providers, roles, full):
+        assert problems("GET /api/settings", 200, found) == []
+    without = lambda found, key: {name: value for name, value in found.items() if name != key}
+    for wrong in ({**index, "editable": True}, {**web, "providers": []}, without(providers, "providers"), {**providers, "roles": []},
+                  without(roles, "roles"), without(roles, "providers"), without(full, "providers"), without(full, "roles")):
+        assert problems("GET /api/settings", 200, wrong), sorted(wrong)
+    for found in (index, web):
+        assert problems("PUT /api/settings", 200, found)
+    assert problems("PUT /api/settings", 200, full) == []
 
 
 def test_an_unlisted_status_fails():

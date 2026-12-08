@@ -88,7 +88,13 @@
       "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
     },
     "GET /api/settings": {
-      "200": {"$ref": "#/$defs/settings"}, "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "200": {
+        "anyOf": [
+          {"$ref": "#/$defs/settings_index"}, {"$ref": "#/$defs/settings"}, {"$ref": "#/$defs/settings_section"},
+          {"$ref": "#/$defs/settings_section_providers"}, {"$ref": "#/$defs/settings_section_roles"}
+        ]
+      },
+      "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
       "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
       "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
     },
@@ -286,72 +292,163 @@
       }
     },
     "settings": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "required": ["version", "repository", "listener", "editable", "sections", "tables", "providers", "roles"],
       "properties": {
-        "version": {"type": "string"}, "repository": {"type": ["string", "null"]}, "listener": {"enum": ["local", "public"]},
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
         "editable": {"type": "boolean"},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"},
+        "providers": {"$ref": "#/$defs/settings_providers"},
+        "roles": {"$ref": "#/$defs/settings_roles"}
+      }
+    },
+    "settings_index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sections"],
+      "properties": {
+        "version": {"type": "string"},
         "sections": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["path", "segments", "value", "layer", "below", "schema", "machine_only", "secret", "readonly"],
-            "properties": {
-              "path": {"type": "string"}, "segments": {"type": "array", "items": {"type": "string"}}, "value": {},
-              "layer": {"type": ["string", "null"]},
-              "below": {
-                "anyOf": [
-                  {"type": "null"},
-                  {
-                    "type": "object", "additionalProperties": false, "required": ["value", "layer"],
-                    "properties": {"value": {}, "layer": {"type": "string"}}
-                  }
-                ]
-              },
-              "schema": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
-              "machine_only": {"type": "boolean"}, "secret": {"type": "boolean"}, "readonly": {"type": "boolean"}
-            }
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "title"],
+            "properties": {"path": {"type": "string"}, "title": {"type": "string"}}
           }
-        },
-        "tables": {
-          "type": "array",
-          "items": {
-            "type": "object", "additionalProperties": false, "required": ["path", "entry", "names"],
-            "properties": {
-              "path": {"type": "string"}, "entry": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
-              "names": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "settings_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "section", "sections", "tables"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "section": {"type": "string", "not": {"enum": ["providers", "roles"]}},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"}
+      }
+    },
+    "settings_section_providers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "section", "sections", "tables", "providers"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "section": {"const": "providers"},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"},
+        "providers": {"$ref": "#/$defs/settings_providers"}
+      }
+    },
+    "settings_section_roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "section", "sections", "tables", "providers", "roles"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "section": {"const": "roles"},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"},
+        "providers": {"$ref": "#/$defs/settings_providers"},
+        "roles": {"$ref": "#/$defs/settings_roles"}
+      }
+    },
+    "settings_sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "segments", "value", "layer", "below", "schema", "machine_only", "secret", "readonly"],
+        "properties": {
+          "path": {"type": "string"},
+          "segments": {"type": "array", "items": {"type": "string"}},
+          "value": {},
+          "layer": {"type": ["string", "null"]},
+          "below": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "layer"],
+                "properties": {"value": {}, "layer": {"type": "string"}}
+              }
+            ]
+          },
+          "schema": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+          "machine_only": {"type": "boolean"},
+          "secret": {"type": "boolean"},
+          "readonly": {"type": "boolean"}
+        }
+      }
+    },
+    "settings_tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "entry", "names"],
+        "properties": {
+          "path": {"type": "string"},
+          "entry": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+          "names": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "settings_providers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind", "models", "layers", "state", "reason", "reopens", "used_by", "removable"],
+        "properties": {
+          "name": {"type": "string"},
+          "kind": {"type": "string"},
+          "models": {"type": "array", "items": {"type": "string"}},
+          "layers": {"type": "array", "items": {"type": "string"}},
+          "state": {"enum": ["open", "closed"]},
+          "reason": {"type": ["string", "null"]},
+          "reopens": {"type": ["string", "null"]},
+          "used_by": {"type": "array", "items": {"type": "string"}},
+          "removable": {"type": "boolean"}
+        }
+      }
+    },
+    "settings_roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "models", "picks", "waits_until", "error"],
+        "properties": {
+          "name": {"type": "string"},
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["model", "open", "reason"],
+              "properties": {"model": {"type": "string"}, "open": {"type": "boolean"}, "reason": {"type": "string"}}
             }
-          }
-        },
-        "providers": {
-          "type": "array",
-          "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["name", "kind", "models", "layers", "state", "reason", "reopens", "used_by", "removable"],
-            "properties": {
-              "name": {"type": "string"}, "kind": {"type": "string"}, "models": {"type": "array", "items": {"type": "string"}},
-              "layers": {"type": "array", "items": {"type": "string"}}, "state": {"enum": ["open", "closed"]},
-              "reason": {"type": ["string", "null"]}, "reopens": {"type": ["string", "null"]},
-              "used_by": {"type": "array", "items": {"type": "string"}}, "removable": {"type": "boolean"}
-            }
-          }
-        },
-        "roles": {
-          "type": "array",
-          "items": {
-            "type": "object", "additionalProperties": false, "required": ["name", "models", "picks", "waits_until", "error"],
-            "properties": {
-              "name": {"type": "string"},
-              "models": {
-                "type": "array",
-                "items": {
-                  "type": "object", "additionalProperties": false, "required": ["model", "open", "reason"],
-                  "properties": {"model": {"type": "string"}, "open": {"type": "boolean"}, "reason": {"type": "string"}}
-                }
-              },
-              "picks": {"type": ["string", "null"]}, "waits_until": {"type": ["string", "null"]}, "error": {"type": ["string", "null"]}
-            }
-          }
+          },
+          "picks": {"type": ["string", "null"]},
+          "waits_until": {"type": ["string", "null"]},
+          "error": {"type": ["string", "null"]}
         }
       }
     },
