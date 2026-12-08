@@ -84,8 +84,9 @@ def test_approves_consumes_and_auto_yes_read_the_registry():
     assert TASK.auto_yes("worker") == ""
 
 
-def test_tags_are_empty_for_now():
-    assert TASK.tags("worker") == frozenset()
+def test_tags_come_from_the_old_table():
+    assert TASK.tags("worker") == frozenset({"pr_summary"})
+    assert TASK.tags("owner yes on merge") == frozenset()
 
 
 def test_own_options_are_the_recorded_options_else_passes_and_routes():
@@ -109,7 +110,7 @@ def test_reads_names_a_fact_of_a_wait_or_a_wait_while_of_a_listed_step():
 
 def test_wakes_needs_host_again_when_on_end():
     assert TASK.wakes(facts()) == ()
-    assert TASK.needs_host() == ("checks", "open_pr", "merge")
+    assert TASK.needs_host() == ("checks", "open_pr", "merge", "threads")
     assert COMMENTS.needs_host() == ("checks", "reply")
     assert COMMENTS.again_when() == "threads" and TASK.again_when() == ""
     assert TASK.on_end() == "cleanup"

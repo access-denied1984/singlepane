@@ -73,34 +73,39 @@ def choose(engine, ref, epic):
         return target, name
 
 
-def delivering(entry):
-    """Whether `entry` is the finished delivery of a delivering step."""
-    from .run import STEPS      # run imports this module
-    spec = STEPS.get(entry.get("step"))
-    return bool(spec and spec.delivers and entry.get("result") == "ok")
+def flow_of(engine):
+    """A `Flow` of the repository's settings, to ask what a step delivers: the answer is the registry's, the same for every workflow (task 25c replaces it by a tag)."""
+    from . import run, refs      # run imports this module
+    name = engine.workflow.name if engine.workflow is not None else next(iter(refs.enabled(engine.loaded, engine.repository)))
+    return run.workflow_of(engine, refs.Ref(engine.repository, name, ""))
+
+
+def delivering(flow, entry):
+    """Whether `entry` is the finished delivery of a delivering step of `flow`."""
+    return bool(flow.delivering(entry.get("step")) and entry.get("result") == "ok")
 
 
 def delivered_into(engine, entries, branch, local):
     """Whether the journal `entries` holds a delivery into `branch`: `ok` of a delivering step with `data.target` the branch and, in a local workflow, `data.merged`
     in the local branch (a host merge made the commit on the remote: the entry is its read-back)."""
+    flow = flow_of(engine)
     for entry in entries:
         data = entry.get("data") or {}
-        if delivering(entry) and data.get("target") == branch and (not local or not data.get("merged") or engine.git.contains(data["merged"], branch, False)):
+        if delivering(flow, entry) and data.get("target") == branch and (not local or not data.get("merged") or engine.git.contains(data["merged"], branch, False)):
             return True
     return False
 
 
 def epic_delivered(engine, epic, chosen, local):
     """The epic is delivered: its journal has the `ok` of a delivering step, or (killed before it) the head its delivering step started with is in the target."""
-    from .run import STEPS
-    entries = journal(engine, epic).read()
-    if any(delivering(e) for e in entries):
+    entries, flow = journal(engine, epic).read(), flow_of(engine)
+    if any(delivering(flow, e) for e in entries):
         return True
     if not chosen:
         return False
     base_from = "local" if local else "remote"
     ref = targets.ref_of(engine.loaded.repository_value(engine.repository, "remote"), chosen[0], base_from)
-    return any(STEPS.get(e.get("started")) and STEPS[e["started"]].delivers and e.get("head") and engine.git.contains(e["head"], ref, False) for e in entries)
+    return any(flow.delivering(e.get("started")) and e.get("head") and engine.git.contains(e["head"], ref, False) for e in entries)
 
 
 class Route:
@@ -122,7 +127,8 @@ class Route:
 
     def done(self, number):
         """A task outside the epic (local workflows): its journal has a delivery whose commit is in the branch it was delivered into."""
-        return any(delivering(e) and (e.get("data") or {}).get("merged") and self.engine.git.contains(e["data"]["merged"], e["data"]["target"], False)
+        flow = flow_of(self.engine)
+        return any(delivering(flow, e) and (e.get("data") or {}).get("merged") and self.engine.git.contains(e["data"]["merged"], e["data"]["target"], False)
                    for e in self._entries(number))
 
     def earlier_pending(self, number):
@@ -174,6 +180,7 @@ def members_in(engine, branch, head, local):
     """The numbers of the tasks whose own journal holds a delivery into `branch` (`data.target`) of a commit (`data.merged`) that `head` has: the tasks of the
     epic that are in it, removed ones and closed ones included. The journals of the repository are read; nothing else records it."""
     from .refs import of_name
+    flow = flow_of(engine)
     found = []
     for repository, name in Journal.all(engine.state):
         if repository != engine.repository:
@@ -186,7 +193,7 @@ def members_in(engine, branch, head, local):
             continue
         for entry in Journal(repository, name, engine.state).read():
             data = entry.get("data") or {}
-            if delivering(entry) and data.get("target") == branch and data.get("merged") and engine.git.contains(data["merged"], head, False):
+            if delivering(flow, entry) and data.get("target") == branch and data.get("merged") and engine.git.contains(data["merged"], head, False):
                 found.append(int(ref.id))
                 break
     return tuple(sorted(found))
@@ -229,7 +236,7 @@ def kept_where(ctx):
 
 def finished(ctx):
     """The epic is delivered: its delivering step is `ok` and the head it merged is in the target."""
-    entry = next((e for e in reversed(ctx.entries) if delivering(e)), None)
+    entry = next((e for e in reversed(ctx.entries) if delivering(ctx.flow, e)), None)
     chosen = pair(ctx.engine, subject_id(ctx.facts.subject))
     if entry is None or not chosen or not entry.get("head"):
         return False

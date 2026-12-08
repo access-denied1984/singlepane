@@ -10,10 +10,10 @@ from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
 from . import epics, queue_tree
+from .flow import tagged
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
-from .decide import waits_of
 from .settings import EVERYONE
 from .vocabulary import CHECKOUT_BUSY, THREADS_FACT
 
@@ -60,16 +60,16 @@ class Found(list):
 
 # ---- the task
 
-def journalled_target(entries):
-    """The target the step `branch` journalled for this task (`data.target` of its latest `ok`), else None."""
-    return next(((e.get("data") or {}).get("target") for e in reversed(entries)
-                 if e.get("step") == "branch" and e.get("result") == "ok" and (e.get("data") or {}).get("target")), None)
+def journalled_target(flow, entries):
+    """The target the node tagged `target_journal` journalled for this task (`data.target` of its latest `ok`), else None."""
+    return next(((e.get("data") or {}).get("target") for e in reversed(tagged(flow, entries, "target_journal", "ok"))
+                 if (e.get("data") or {}).get("target")), None)
 
 
-def known_target(loaded, repository, workflow, entries):
+def known_target(loaded, repository, workflow, entries, flow):
     """The target before the step `branch` has resolved a glob: the journalled one, else the repository's `base` when it is a name,
     "" for a glob (resolved by the step) or an unset `base` of a local workflow, None for an unset `base` of a remote one (the code host's default)."""
-    journalled = journalled_target(entries)
+    journalled = journalled_target(flow, entries)
     if journalled:
         return journalled
     base = loaded.value(f"repositories.{repository}.base")
@@ -80,8 +80,9 @@ def known_target(loaded, repository, workflow, entries):
 
 def task_facts(engine, ref, entries):
     """The facts of task `ref`: the tracker's task, the PR of its branch, git; stacked on the PR of its blocker when the setting says so."""
-    from .run import STEPS, checks_from, workflow_of        # run imports this module
+    from .run import checks_from, workflow_of        # run imports this module
     loaded, repository = engine.loaded, engine.repository
+    flow = workflow_of(engine, ref)
     number = int(ref.id)
     task = engine.tracker.task(number)
     base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
@@ -90,17 +91,17 @@ def task_facts(engine, ref, entries):
                        engine.git, loaded.repository_value(repository, "stack_on_blockers"),
                        checks_from(loaded, repository, ref.workflow) != "command",
                        loaded.repository_value(repository, "wait_for_blockers"),
-                       target=known_target(loaded, repository, ref.workflow, entries),
+                       target=known_target(loaded, repository, ref.workflow, entries, flow),
                        base_from=base_from, fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True), epic=route)
     found = replace(found, title=found.task.title, url=found.task.url)
     if route is not None:
         found = replace(found, epic=route.epic, in_epic_branch=bool(route.branch) and found.wanted == route.branch, epic_branch_ready=route.ready(),
                         earlier_members_pending=route.earlier_pending(number))
     delivered_to = found.wanted or found.target
-    if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
+    if delivered_to and flow.reads(CHECKOUT_BUSY):
         checkout = (epics.checkout_of(engine, found.wanted) or "") if found.in_epic_branch else engine.git.main_checkout()
         found = replace(found, checkout_busy=bool(checkout) and engine.git.checkout_busy(delivered_to, checkout))
-    if found.pr is not None and any(THREADS_FACT in named for named in waits_of(loaded, repository, ref.workflow).values()):
+    if found.pr is not None and flow.reads(THREADS_FACT):
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
     return found
 
@@ -233,8 +234,9 @@ def needs_work(engine, pr):
 def epic_facts(engine, ref, entries):
     """The facts of epic `ref`: the epic as a task, its branch (the pair its journal recorded) read where the workflow reads its base from, and its tasks:
     the open ones from the tracker (a failed read raises: nothing is decided on it) and the ones in its branch from their journals."""
-    from .run import STEPS, checks_from, workflow_of        # run imports this module
+    from .run import checks_from, workflow_of        # run imports this module
     loaded, repository = engine.loaded, engine.repository
+    flow = workflow_of(engine, ref)
     number = ref.id
     base_from = loaded.workflow_value(repository, ref.workflow, "base_from", "remote")
     fetch, local = loaded.workflow_value(repository, ref.workflow, "fetch", True), base_from == "local"
@@ -252,7 +254,7 @@ def epic_facts(engine, ref, entries):
                     epic_branch_ready=bool(branch) and engine.git.branch_head(branch, "local" if local else "remote") is not None,
                     wait_note=epics.waiting_for(pending, inside))
     delivered_to = found.wanted or found.target
-    if delivered_to and any(STEPS[step].wait_while == CHECKOUT_BUSY for step in workflow_of(engine, ref).steps if step in STEPS):
+    if delivered_to and flow.reads(CHECKOUT_BUSY):
         found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
     return found
 

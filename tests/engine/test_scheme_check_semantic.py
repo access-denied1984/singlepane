@@ -383,8 +383,6 @@ def test_a_join_of_a_node_that_is_no_fork_is_refused():
 def test_an_unknown_tag_is_a_warning(monkeypatch):
     t = table()
     t["nodes"]["work"]["tags"] = ["mystery"]
-    assert run(t) == []      # no registry of tags yet: no tag check
-    monkeypatch.setitem(sys.modules, "singlepane.engine.tags", types.SimpleNamespace(TAGS={"known": None}))
     assert at(run(t), NODE + "work", "tags", "warning")
-    t["nodes"]["work"]["tags"] = ["known"]
+    t["nodes"]["work"]["tags"] = ["publishes"]
     assert run(t) == []

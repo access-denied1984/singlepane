@@ -671,11 +671,10 @@ class Settings:
                     self.fail(f"workflows.{workflow}.folder", f"starts like the folder of {clash[0]}: {start!r}")
 
     def check_host(self, repository):
-        """Every workflow a repository runs can be served by its code host: a method its steps, its `works_on` and the facts of its `waits` call
+        """Every workflow a repository runs can be served by its code host: a method its flow (steps and the facts it waits on) and its `works_on` call
         is in the host's `supports()`; the error names the host, the workflow and the method."""
         from . import refs, trackers
-        from .run import STEPS      # run imports this module
-        from .vocabulary import FACT_NEEDS, fact_list
+        from . import run      # run imports this module
         from .works_on import WORKS_ON
         enabled = refs.enabled(self, repository)
         if not enabled:
@@ -684,12 +683,9 @@ class Settings:
         if supported is None:
             return
         for workflow in enabled:
-            steps = self.workflow_value(repository, workflow, "steps", [])
-            needs = [(f"the step {step!r}", method) for step in steps if step in STEPS for method in STEPS[step].needs_host]
+            needs = [("its steps and the facts it waits on", method) for method in run.flow_of_settings(self, workflow, repository).needs_host()]
             works_on = WORKS_ON.get(self.workflow_value(repository, workflow, "works_on"))
             needs += [("its works_on", method) for method in (works_on.needs_host if works_on else ())]
-            for step, named in self.workflow_value(repository, workflow, "waits", {}).items():
-                needs += [(f"the fact {fact!r} it waits on at {step!r}", method) for fact in fact_list(named) for method in FACT_NEEDS.get(fact, ())]
             for why, method in needs:
                 if method not in supported:
                     self.fail(f"repositories.{repository}.code_host", f"is {self.repository_value(repository, 'code_host')!r}, whose host lacks {method!r}, "
