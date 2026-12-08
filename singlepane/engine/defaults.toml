@@ -562,3 +562,7 @@ reply_template = "{text}\n\n(commit {commit})"   # a reply in a comment thread: 
 pr_comments_on = "engine"          # engine: the open PRs of branches that a task of the engine works on | mine: every open PR by the user
 setup = ""                         # a shell command run in the new worktree before any role (e.g. `ln -s ../../.venv .venv`); "" = no step `setup`
 checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
+
+[repository_defaults.live_check]
+instructions = ""                  # the file with the live check's instructions (settings repository or machine folder); "" = none
+roles = []                         # the roles that get them as `{live_check}` of their prompt, and `env` in their environment

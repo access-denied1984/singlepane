@@ -77,6 +77,7 @@ def _text(machine=False, enum=()):
     return Leaf("str", machine, enum)
 
 
+LIVE_CHECK_REFERENCE = re.compile(r"\{file:[^{}]+\}")      # the only value of `live_check.env.<NAME>`
 MESSAGE_MAX = 4096          # characters of one Telegram message
 EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
@@ -86,6 +87,13 @@ LISTENERS = ("local", "public")
 CAUSE_RULES = ({"step", "result"}, {"aborted"}, {"waiting_prefix"})      # the shapes of a `report.causes` rule
 
 BASE_ORDER = Leaf("list", items="list", description="Alternatives, each a list of sort keys (`name date`, `name version`, `commit date`): the first alternative that applies to every branch the glob `base` matches sorts them, the highest wins.")
+
+# `repositories.<r>.live_check`: what the roles that make the project's live check are given (docs/engine-settings.md, "live_check").
+LIVE_CHECK = Table({
+    "instructions": Leaf("str", machine=True, empty=True, description="The file with the live check's instructions (a path in the settings repository or the machine folder); its text is the `{live_check}` of the prompt of each role in `roles`."),
+    "env": Each(Leaf("str", machine=True, description="`{file:PATH}`: the variable the roles in `roles` get, read from the file when the role starts.")),
+    "roles": Leaf("list", machine=True, empty=True, description="The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."),
+})
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
@@ -338,6 +346,7 @@ SPEC = Table({
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
+        "live_check": LIVE_CHECK,
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
@@ -379,6 +388,7 @@ SPEC = Table({
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
+        "live_check": LIVE_CHECK,
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
@@ -859,6 +869,7 @@ class Settings:
         self.check_chat_send()
         self.check_adapters()
         self.check_question_bounds()
+        self.check_live_check()
         from . import refs      # refs reads settings
         for repository in ["", *self.names("repositories")]:
             refs.prefixes(self, repository)
@@ -891,6 +902,15 @@ class Settings:
                    for name in parts[3:4]}
             for workflow in [*self.names("workflows"), *sorted(own - set(self.names("workflows")))]:
                 self.check_workflow(workflow, repository, roles, STEPS)
+
+    def check_live_check(self):
+        """A `live_check.env` value is exactly `{file:PATH}`: a literal or `{env:NAME}` would put a secret in a settings file or an
+        environment the roles do not own; the error names the key, never the value."""
+        for path, (value, _) in self.values.items():
+            parts = self.segments.get(path) or tuple(path.split("."))
+            if len(parts) >= 3 and parts[-3] == "live_check" and parts[-2] == "env":
+                if not (isinstance(value, str) and LIVE_CHECK_REFERENCE.fullmatch(value)):
+                    self.fail(path, "must be a reference to a file, `{file:PATH}`")
 
     def check_question_bounds(self):
         """The inbox's structured question: `inbox.option_id` is a regular expression, and the largest message a question can make
