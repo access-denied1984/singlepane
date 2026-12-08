@@ -495,3 +495,18 @@ def test_a_conflict_of_a_moved_base_asks_at_the_conflict_limit_while_a_gate_hold
     workflow = conflicts_of(2)
     assert plain(held(journal, 0, workflow)) == plain(Wait("merge: needs_work"))
     assert plain(held(journal, 1, workflow)) == plain(Ask("base conflict: round limit", CONFLICT_LIMIT))
+
+
+# A run is journalled with the `via` of the step that was decided, as the daemon writes it: those of the `redo` interrupt count as conflicts.
+
+@pytest.mark.parametrize("name", ["task", "task local"])
+def test_the_conflict_runs_of_a_moved_base_count_up_to_the_conflict_limit(name):
+    loaded = candidate.SchemeCandidate({name: candidate.SCHEMES[name]})
+    found = facts(conflict=True, base_ahead=1)
+    journal = list(EARLY[:3])
+    for _ in range(5):
+        step = interpret.decide(loaded._schemes(name), found, journal, loaded.live)[0]
+        assert plain(step) == plain(Step("worker"))
+        journal += [BEGIN, e("worker", "done", "h1", via=step.via)]
+    decision = interpret.decide(loaded._schemes(name), found, journal, loaded.live)[0]
+    assert plain(decision) == plain(Ask("base conflict: round limit", CONFLICT_LIMIT))
