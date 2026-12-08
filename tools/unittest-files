@@ -15,7 +15,7 @@ def main(argv):
         return 2
     folder = os.path.abspath(argv[0])
     loader = unittest.TestLoader()
-    sys.path.insert(0, folder)
+    sys.path[0:0] = [folder, os.getcwd()]  # discover under `python -m` imports from both
     if argv[1:]:
         names = [os.path.splitext(name)[0].replace(os.sep, ".") for name in argv[1:]]
         suite = loader.loadTestsFromNames(names)

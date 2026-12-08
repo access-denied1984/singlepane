@@ -215,6 +215,18 @@ class UnittestFiles(unittest.TestCase):
         self.assertEqual(out.returncode, 1, out.stderr)
         self.assertRegex(out.stderr, r"(?m)^Ran 3 tests in")
 
+    def test_a_package_of_the_current_directory_is_importable(self):
+        (self.tmp / "pkg").mkdir()
+        (self.tmp / "pkg" / "__init__.py").write_text("")
+        (self.tmp / "tests" / "test_c.py").write_text("import unittest, pkg\n"
+                                                      "class C(unittest.TestCase):\n"
+                                                      "    def test_one(self): pass\n")
+        for files in (["test_c.py"], []):
+            with self.subTest(files=files):
+                out = self.run_files(*files)
+                self.assertNotIn("ModuleNotFoundError", out.stderr)
+                self.assertEqual(out.returncode, 0 if files else 1, out.stderr)  # test_b is red
+
     def test_missing_folder_is_refused(self):
         out = subprocess.run([sys.executable, str(self.TOOL), "nowhere", "test_a.py"], cwd=str(self.tmp),
                              capture_output=True, text=True, timeout=30)

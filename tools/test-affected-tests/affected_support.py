@@ -25,7 +25,6 @@ TOOL = HERE / "test-affected"
 REPO_ROOT = HERE.parent
 
 
-REAL_CONFIG = HERE / "test-affected.json"
 
 
 def setUpModule():

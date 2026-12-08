@@ -18,9 +18,6 @@
   tools/test-affected --retry-red ... a red result of a suite on this tree, not yet rerun, is rerun
                                       once: only the test files without a green result
 
-The modes without --range, as well as --all, --rerun and --merge, are for the owner; an agent session keeps to
---range A..B (A...B), the same with --retry-red, --dry-run and --status.
-
 Gates are the suites in the config's gates (checks of the configuration itself): they come first in the plan and run
 before the others; with red gates the other suites do not start, a line names the red gates and
 the suites not started. Suites with a red result for this code go first (among the gates and among the others). --range
@@ -122,8 +119,8 @@ TEST_AFFECTED_COVERAGE_ROOT (the copy), TEST_AFFECTED_COVERAGE_INERT and TEST_AF
 collector's prepend puts the copy's directory in front of its own variables; languages — the languages of LANGUAGES
 whose functions the collector sees. Collectors are in tools/coverage: python (sitecustomize: sys.monitoring, in child processes too).
 With no result under the key "common inputs + file", a result with a map is taken if between its snapshot and this code
-only inputs in the collector's language changed, parsed in both versions (python — ast, typescript — tools/coverage/units.mjs;
-tables in <git-common-dir>/test-affected-units), with the same skeleton — the text with empty bodies of outer functions and
+only inputs in the collector's language changed, parsed in both versions (python — ast, typescript — tools/coverage/units.mjs,
+which is not in this repository; tables in <git-common-dir>/test-affected-units), with the same skeleton — the text with empty bodies of outer functions and
 without comments, the file executed none of the changed functions and does not read the text of a changed input
 (comment_only.readers), and every changed input is in at least one map of the suite. An input from whole, a common test
 file (partial.except), a new or removed file, a mode change, an input not in the collector's language or not parsed, a

@@ -1,5 +1,4 @@
 """Choosing suites by the diff: rules, renames, the three-dot range."""
-import shutil
 import unittest
 from affected_support import (
     PASS_CMD,
@@ -8,9 +7,6 @@ from affected_support import (
     setUpModule,
     write,
 )
-
-
-IDENTITY_TOKEN = "APPLY_" + "IDENTITY"
 
 
 def simple_config(rules, ignore=(), names=("alpha", "beta", "gamma")):
@@ -146,8 +142,8 @@ class ContainerModulesFromOutsidePaths(ScopeTestCase):
             "order": ["alpha", "container"],
             "rules": [
                 {"glob": "container/**", "suites": ["container"]},
-                {"glob": "node/lib/identity-fetch", "suites": ["container"]},
-                {"glob": "node/lib/sub/**", "suites": ["container"]},
+                {"glob": "host/lib/settings-fetch", "suites": ["container"]},
+                {"glob": "host/lib/sub/**", "suites": ["container"]},
                 {"glob": "other/**", "suites": ["alpha"]},
             ],
             "ignore": [],
@@ -169,13 +165,13 @@ class ContainerModulesFromOutsidePaths(ScopeTestCase):
         return result.stdout
 
     def test_outside_path_maps_to_the_tests_that_mention_its_file_name(self):
-        out = self.plan({"test_identity_conf": "X = 'identity-fetch'\n", "test_other": "pass\n"},
-                        ["node/lib/identity-fetch"])
+        out = self.plan({"test_settings_conf": "X = 'settings-fetch'\n", "test_other": "pass\n"},
+                        ["host/lib/settings-fetch"])
         self.assertEqual(self.suite_line(out), ["container"])
-        self.assertEqual(self.container_line(out), "test_identity_conf")
+        self.assertEqual(self.container_line(out), "test_settings_conf")
 
     def test_nobody_mentioning_the_path_gives_all_modules(self):
-        out = self.plan({"test_a": "pass\n", "test_b": "pass\n"}, ["node/lib/identity-fetch"])
+        out = self.plan({"test_a": "pass\n", "test_b": "pass\n"}, ["host/lib/settings-fetch"])
         self.assertEqual(self.container_line(out), "all")
 
 class ThreeDotRange(ScopeTestCase):
