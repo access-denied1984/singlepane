@@ -40,7 +40,7 @@ class CommandCheck:
         with (home / "out.txt").open("wb") as out:
             process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", command], cwd=folder, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                       env={**os.environ, "RUN_DIR": str(home), TOKEN_ENV: info["run_token"]})
+                                       env={**os.environ, **processes.task_tmpdir(folder), "RUN_DIR": str(home), TOKEN_ENV: info["run_token"]})
         processes.record_started(home, info, process, "run.json")
         self.children[handle] = process
         return handle

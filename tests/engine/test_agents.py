@@ -636,3 +636,45 @@ def test_old_handle_of_a_check_is_the_same(runner, monkeypatch):
         leader.kill()
         leader.wait()
     assert check.stop("o") == "gone"
+
+
+def output_of(found, handle):
+    home = found.state / handle
+    deadline = time.time() + 10
+    while not (home / "exit").exists() and time.time() < deadline:
+        found.poll(handle)
+        time.sleep(0.05)
+    return (home / ("out.jsonl" if (home / "out.jsonl").exists() else "out.txt")).read_text().strip()
+
+
+def test_role_gets_tmpdir_in_its_folder(runner):
+    found = runner()
+    start(found, "h", "echo $TMPDIR", runner.folder)
+    wanted = runner.folder.resolve() / ".singlepane" / "tmp"
+    assert output_of(found, "h") == str(wanted)
+    assert wanted.is_dir()
+
+
+def test_adapter_env_tmpdir_wins(runner):
+    found = runner(env={"TMPDIR": "/var/custom"})
+    start(found, "h", "echo $TMPDIR", runner.folder)
+    assert output_of(found, "h") == "/var/custom"
+
+
+def test_check_command_gets_tmpdir(runner):
+    found = runner("check")
+    start(found, "h", "echo $TMPDIR", runner.folder)
+    assert output_of(found, "h") == str(runner.folder / ".singlepane" / "tmp")
+
+
+def test_tmpdir_is_ignored_by_git(runner):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(runner.folder)], check=True)
+    found = runner()
+    start(found, "h", "touch $TMPDIR/x", runner.folder)
+    output_of(found, "h")
+    (runner.folder / "tracked").write_text("x")
+    exclude = runner.folder / ".git" / "info" / "exclude"
+    exclude.write_text(exclude.read_text() + "\n.singlepane/\n")
+    status = subprocess.run(["git", "-C", str(runner.folder), "status", "--porcelain"], capture_output=True, text=True).stdout
+    assert ".singlepane" not in status and "tracked" in status
