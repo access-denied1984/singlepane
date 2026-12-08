@@ -5,7 +5,7 @@ import re
 import pytest
 
 from singlepane.engine import run
-from tests.engine.golden import corpus, oracle, scenarios, scenarios_task, world
+from tests.engine.golden import corpus, oracle, scenarios, scenarios_pr, scenarios_task, world
 from tests.engine.golden.project import project
 from tests.engine.golden.scenarios import Move, Scenario, normalise, play
 
@@ -18,8 +18,39 @@ NAMES = [
     "crash-after-role-start", "crash-merge-started", "epic-member-skips-statuses", "threads-hold-merge"]
 
 
-def committed(name):
-    return corpus.read(corpus.JOURNALS / "task" / f"{name}.jsonl")
+PR_NAMES = {
+    "pr review": ["usual-posted", "skip", "owner-no", "post-stale-then-redone", "post-closed", "new-head-starts-round-2",
+                  "reviewed-by-hand-starts-none", "crash-after-post"],
+    "pr comments": ["usual", "review-no-go", "checks-failed", "push-moved", "push-changed", "owner-no-on-push", "owner-no-on-reply",
+                    "reply-stale", "reply-closed", "new-comments-start-round-2", "fixer-limit", "reviewer-limit-accept", "base-conflict",
+                    "no-comments-no-round"],
+    "mention": ["seen", "deleted-first", "edited-no-second-entry", "crash-after-ask"]}
+# an entry each scenario must have written (all the keys equal), and how many such entries there are
+MARKS = {
+    ("pr review", "usual-posted"): ({"step": "post review", "result": "ok"}, 1), ("pr review", "skip"): ({"step": "pr reviewer", "result": "skip"}, 1),
+    ("pr review", "owner-no"): ({"step": "owner yes on review", "result": "no"}, 1),
+    ("pr review", "post-stale-then-redone"): ({"step": "post review", "result": "stale"}, 1),
+    ("pr review", "post-closed"): ({"ended": "task closed"}, 1), ("pr review", "new-head-starts-round-2"): ({"step": "post review", "result": "ok"}, 2),
+    ("pr review", "crash-after-post"): ({"step": "post review", "result": "ok", "data": {"review": "1"}}, 1),
+    ("pr comments", "usual"): ({"step": "reply in threads", "result": "ok"}, 1), ("pr comments", "review-no-go"): ({"step": "reviewer", "result": "no_go"}, 1),
+    ("pr comments", "checks-failed"): ({"step": "checks", "result": "failed"}, 1), ("pr comments", "push-moved"): ({"step": "push", "result": "moved"}, 1),
+    ("pr comments", "push-changed"): ({"step": "push", "result": "changed"}, 1),
+    ("pr comments", "owner-no-on-push"): ({"step": "owner yes on push", "result": "no"}, 1),
+    ("pr comments", "owner-no-on-reply"): ({"step": "owner yes on reply", "result": "no"}, 1),
+    ("pr comments", "reply-stale"): ({"step": "reply in threads", "result": "stale"}, 1), ("pr comments", "reply-closed"): ({"ended": "task closed"}, 1),
+    ("pr comments", "new-comments-start-round-2"): ({"step": "pr branch", "result": "ok"}, 2),
+    ("pr comments", "fixer-limit"): ({"step": "fixer", "answer": "one more round", "result": "round limit"}, 1),
+    ("pr comments", "reviewer-limit-accept"): ({"step": "reviewer", "answer": "accept", "result": "round limit"}, 1),
+    ("pr comments", "base-conflict"): ({"aborted": "merge base"}, 1),
+    ("mention", "seen"): ({"step": "inbox entry", "result": "seen"}, 1), ("mention", "deleted-first"): ({"ended": "task closed"}, 1),
+    ("mention", "edited-no-second-entry"): ({"asked": "inbox entry"}, 1), ("mention", "crash-after-ask"): ({"asked": "inbox entry"}, 1)}
+EMPTY = {("pr review", "reviewed-by-hand-starts-none"), ("pr comments", "no-comments-no-round")}      # a round that starts none writes nothing
+SCENARIOS_PR = {s.name: s for s in scenarios_pr.SCENARIOS}
+EVERY_PR = [(workflow, name) for workflow, names in PR_NAMES.items() for name in names]
+
+
+def committed(name, workflow="task"):
+    return corpus.read(corpus.JOURNALS / workflow / f"{name}.jsonl")
 
 
 def all_journals():
@@ -57,6 +88,50 @@ def test_every_started_has_a_result_or_a_crash_scenario():
         assert name.startswith("crash") or all(step in done for step in started), name
 
 
+def test_the_scenarios_of_the_pr_workflows_and_mention_are_the_ones_the_card_names():
+    found = {}
+    for scenario in scenarios_pr.SCENARIOS:
+        found.setdefault(scenario.workflow, []).append(scenario.name)
+    assert found == PR_NAMES
+
+
+@pytest.mark.parametrize("workflow,name", EVERY_PR)
+def test_every_pr_scenario_replays_to_its_committed_journal(workflow, name):
+    scenario = next(s for s in scenarios_pr.SCENARIOS if (s.workflow, s.name) == (workflow, name))
+    assert (corpus.JOURNALS / workflow / f"{name}.jsonl").exists(), f"{workflow}/{name}: no committed journal"
+    assert bool(committed(name, workflow)) != ((workflow, name) in EMPTY)
+    assert project(play(scenario)) == project(committed(name, workflow))
+
+
+@pytest.mark.parametrize("workflow,name", sorted(MARKS))
+def test_every_pr_scenario_shows_what_it_is_named_for(workflow, name):
+    mark, count = MARKS[workflow, name]
+    found = [e for e in committed(name, workflow) if all(e.get(key) == value for key, value in mark.items())]
+    assert len(found) == count, mark
+
+
+@pytest.mark.parametrize("name", PR_NAMES["mention"])
+def test_a_mention_asks_once_whatever_happens_to_the_comment(name):
+    assert len([e for e in committed(name, "mention") if "asked" in e]) == 1
+
+
+def test_a_scenario_that_starts_a_role_ends_it_or_crashes_in_the_pr_workflows():
+    for workflow, name in EVERY_PR:
+        entries = committed(name, workflow)
+        started = [e["started"] for e in entries if "started" in e]
+        done = {e["step"] for e in entries if "step" in e} | {e["aborted"] for e in entries if "aborted" in e}
+        assert name.startswith("crash") or all(step in done for step in started), (workflow, name)
+
+
+def test_every_fake_method_a_pr_scenario_calls_has_a_line_in_recordings():
+    text = (HERE / "RECORDINGS.md").read_text()
+    called = set()
+    for scenario in scenarios_pr.SCENARIOS:
+        called |= world.calls_of(scenario)
+    assert {"Host.post_review", "Host.reply", "Tracker.mention"} <= called
+    assert [name for name in sorted(called) if f"`{name}`" not in text] == []
+
+
 def test_every_fake_method_a_scenario_calls_has_a_line_in_recordings():
     text = (HERE / "RECORDINGS.md").read_text()
     called = set()
@@ -68,7 +143,8 @@ def test_every_fake_method_a_scenario_calls_has_a_line_in_recordings():
 
 def test_the_source_of_the_journals_is_a_commit_per_workflow():
     lines = (corpus.JOURNALS / "SOURCE").read_text().splitlines()
-    assert any(re.fullmatch(r"task [0-9a-f]{40}", line) for line in lines)
+    for workflow in ("task", "pr review", "pr comments", "mention"):
+        assert any(re.fullmatch(workflow + r" [0-9a-f]{40}", line) for line in lines), workflow
 
 
 def test_the_generator_refuses_to_regenerate_journals(tmp_path, monkeypatch):
