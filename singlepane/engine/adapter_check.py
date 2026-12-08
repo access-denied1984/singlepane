@@ -109,6 +109,7 @@ def _tracker_reads(out, tracker, task, me):
     gone = None if epic else "no epic: none of the task or the queue has one"
     out.step("tracker", "epic", lambda: tracker.epic(epic), gone)
     out.step("tracker", "epic_tasks", lambda: tracker.epic_tasks(epic), gone)
+    out.step("tracker", "epic_members", lambda: tracker.epic_members(epic), gone)
     found = out.step("tracker", "mentions", lambda: tracker.mentions(me, "")) or []
     out.step("tracker", "mention", lambda: tracker.mention(found[0].id), None if found else "no mention to read")
 
