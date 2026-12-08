@@ -3,7 +3,8 @@
 Lists and reports (tasks, queue, inbox, report) are built from journals and this store, never from the tracker or the code host:
 the daemon's poll reads the facts and the PR of a reference and keeps them (`Known.facts`, `Known.pr`, `Known.read_at`); the file
 is written after each poll (atomically) and read at start, so a restart or a CLI without a daemon shows the same lists.
-`{reference: Entry}` is the shape every reader takes; a reference with no entry (or an entry without facts) is `not read yet`.
+`{reference: Entry}` is the shape every reader takes; a reference with no entry (or an entry without facts) is `not read yet`
+(a task row only when the stored lists have no title for it either, `daemon.stored_title`).
 
 The file is `{"version": 2, "references": {reference: Entry}, "epics": {reference: EpicEntry}, "tasks": {reference: Listed}, "queues": {repository: QueueTree}}`
 (`queues` is optional: a file without it loads with no trees); a file with no
