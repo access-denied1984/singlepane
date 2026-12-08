@@ -714,7 +714,7 @@ class Daemon:
                 else:
                     is_epic = task.subtasks > 0
                 if is_epic:
-                    entry = QueueEntry("epic", epic=Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated))
+                    entry = QueueEntry("epic", epic=Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated, task.labels))
             if entry.kind == "epic":
                 rows = tracker.epic_members(entry.epic.id)
                 members[entry.epic.id] = rows
@@ -1439,7 +1439,7 @@ def run_daemon(machine_file, log=print):
 class Row:
     reference: str
     title: str
-    step: str                   # queued | what the workflow is at
+    step: str                   # queued | what the workflow is at | "" (no stored facts, a stored title)
     state: str                  # running | asks the owner | waiting | queued
     since: str                  # when the task's journal last changed ("" before it has one)
     last_output: str
@@ -1484,6 +1484,18 @@ def round_ended(entries, on_end=own(CLEANUP)):
     return last >= 0 and cleaned and not begun(after)
 
 
+def tree_node(ref, stored):
+    """The stored queue tree node of `ref`; None when no tree holds it."""
+    tree = stored.queues.get(ref.repository)
+    return tree.nodes.get(int(ref.id)) if tree is not None and ref.id.isdigit() else None
+
+
+def stored_title(ref, stored):
+    """The title of `ref` in the stored lists: the task list's, else the queue tree node's; "" when neither has one."""
+    listed, node = stored.tasks.get(ref.text()), tree_node(ref, stored)
+    return (listed.title if listed is not None else "") or (node.title if node is not None else "")
+
+
 def work_ended(ref, entries, on_end, known, stored):
     """Whether the journal of `ref` holds no work: its last round ended and was cleaned up; or it was cleaned up and the stored facts say the task is
     closed, or (no facts) its queue tree node says closed, or no queue lists it at all. Nothing is read."""
@@ -1497,8 +1509,7 @@ def work_ended(ref, entries, on_end, known, stored):
         return True
     if known is not None:
         return bool(known.closed)
-    tree = stored.queues.get(ref.repository)
-    node = tree.nodes.get(int(ref.id)) if tree is not None and ref.id.isdigit() else None
+    node = tree_node(ref, stored)
     if node is not None:
         return node.state == "closed"
     return ref.text() not in stored.tasks
@@ -1506,7 +1517,8 @@ def work_ended(ref, entries, on_end, known, stored):
 
 def task_rows(loaded, engines, state, facts):
     """A row for each task of `facts` (`{reference: store.Entry}`, the daemon's) and of the journals that is not closed and whose work has not ended
-    (`work_ended`), in the owner's order. Nothing is read from the tracker or the code host: a reference with no stored read shows `not read yet`."""
+    (`work_ended`), in the owner's order. Nothing is read from the tracker or the code host: a reference with no stored read takes its title from the
+    stored lists (`stored_title`) and has no step; with no title there either it shows `not read yet`."""
     found = {}
     stored = store.load(state)
     for repository, engine in engines.items():
@@ -1535,7 +1547,8 @@ def task_rows(loaded, engines, state, facts):
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
                           else "waiting" if entries else "queued")
             if known is None:
-                title, step, pr = ref.name(), store.NOT_READ, "none"
+                listed = stored_title(ref, stored)
+                title, step, pr = listed or ref.name(), "" if listed else store.NOT_READ, "none"
             else:
                 pull = entry.pr
                 title, step, pr = known.title, step_of(engine, ref, entries, known), pull.url if pull else "none"
@@ -1607,7 +1620,7 @@ def week_start():
 def render_tasks(rows):
     lines = []
     for row in rows:
-        lines += [f"{row.reference}  {row.title}", f"  workflow: {row.workflow}", f"  step: {row.step}", f"  since: {row.since or '-'}",
+        lines += [f"{row.reference}  {row.title}", f"  workflow: {row.workflow}", f"  step: {row.step or '-'}", f"  since: {row.since or '-'}",
                   f"  last output: {row.last_output or 'none'}", f"  pr: {row.pr}"]
     return lines or ["no tasks"]
 

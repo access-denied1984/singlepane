@@ -335,6 +335,10 @@ def test_now_groups_by_epic_with_the_asking_rows_first(tasks_screen):
     assert tasks_screen["tap_opens"] == ["task", "o/r#3"]
 
 
+def test_a_row_without_a_step_leaves_no_empty_part(tasks_screen):
+    assert tasks_screen["no_step_line"].startswith("o/r#3 · ") and "·  ·" not in tasks_screen["no_step_line"]
+
+
 def test_done_lists_the_delivered(tasks_screen):
     assert tasks_screen["done_titles"] == ["task 7"]
 
@@ -385,6 +389,11 @@ def test_report_reads_this_week_and_keeps_the_old_sections(report_screen):
     assert report_screen["segments"] == ["day", "week", "month", "custom"] and report_screen["more_after_blocks"]
     assert report_screen["more"] == {"ended": True, "rounds": True, "answers": True}
     assert "task one" in report_screen["done_row"] and "The epic" in report_screen["epic_row"]
+
+
+def test_report_page_shows_error_on_500(report_screen):
+    assert report_screen["failed"] == {"error": True, "title": True, "stale": False, "segments": 4}
+    assert report_screen["recovered"]
 
 
 def test_report_rows_open_the_task_page(report_screen):
