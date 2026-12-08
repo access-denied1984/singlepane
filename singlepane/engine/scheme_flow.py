@@ -83,7 +83,7 @@ class SchemeFlow:
         return fact in self._read
 
     def wakes(self, facts):
-        return tuple((name, FACTS[name].read(facts)) for name in self._named)
+        return tuple((name, (FACTS[name].wake or FACTS[name].read)(facts)) for name in self._named)
 
     def needs_host(self):
         return scheme_check.needs_host(self.scheme)

@@ -5,6 +5,7 @@ stated (a tuple of objects) is listed in `UNEXPOSED` with the reason, never regi
 """
 from dataclasses import dataclass
 from typing import Callable
+from fnmatch import fnmatchcase
 
 from . import per, ports
 
@@ -35,6 +36,7 @@ class Fact:
     secret: bool = False
     read: Callable | None = None    # live: (facts) -> value; journal: (replay, *args) -> value
     per: PerKind | None = None
+    wake: Callable | None = None    # live with args: (facts) -> the value the daemon's fingerprint takes in place of a call
     with_facts: bool = False        # journal: the read also gets the live facts, `read(replay, *args, facts=facts)`
 
 
@@ -93,6 +95,9 @@ _live("epic_branch_ready", "bool", ports=("git.branch_head",), cost=Cost(1, _POL
 _live("earlier_members_pending", "bool", ports=("tracker.epic_tasks", "tracker.blockers"), cost=Cost(2, _POLL)) # works_on.py:92
 _live("members_not_ready", "bool", lambda facts: facts.members_not_ready)
 _live("checks_pending", "bool", lambda facts: facts.checks_pending)
+_live("touched", "bool", lambda facts, glob: any(fnmatchcase(path, glob) for path in facts.changed_paths),     # fnmatch: `*` and `**` cross `/`
+      args=("string",), ports=("git.changed_paths",), cost=Cost(1, _DECISION),                                  # works_on.py:110
+      wake=lambda facts: tuple(facts.changed_paths))
 _live("needs_work", "bool", lambda facts: bool(facts.needs_work), ports=("host.threads",), cost=Cost(1, _DECISION))   # works_on.py:97,236
 _live("no_setup", "bool")                                          # run.read
 _live("setup_mark", "string")                                     # run.read: the marker of the worktree
