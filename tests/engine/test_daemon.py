@@ -1771,3 +1771,124 @@ def test_a_failed_node_read_keeps_the_tree(machine):
                            ("sub_issues", {"parent_issue": {"number": 10}})):
         hook(found, event, **payload)
     assert found.trees[REPOSITORY] == kept
+
+
+# ---- the queue stands still
+
+def stalled(machine, queue=""):
+    """A repository whose one task is stepped once and then rests with no question and no running agent: nothing starts again."""
+    machine.set(f"[queue]\nparallel = 1\n{queue}[daemon]\nidle_notice = 900\n")
+    machine.behaviour = lambda engine, number: Outcome(Wait("owner"), None, "")
+
+
+def idle_entries(machine):
+    return [e for e in Journal(REPOSITORY, 0, machine.state).read() if e.get("asked", "").startswith(daemon.IDLE)]
+
+
+def test_stall_posts_one_notice(machine):
+    stalled(machine)
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    assert machine.calls == [1]
+    machine.time += 899
+    found.tick()
+    assert idle_entries(machine) == []              # not yet idle_notice seconds
+    machine.time += 2
+    found.tick()
+    machine.time += 500
+    found.tick()
+    [entry] = idle_entries(machine)
+    assert entry["options"] == {} and entry["head"] is None and entry["source"] == "daemon" and entry["reason"]
+    assert inbox.open_ask(Journal(REPOSITORY, 0, machine.state).read()) == entry
+
+
+def test_start_clears_the_notice(machine):
+    stalled(machine)
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.time += 1000
+    found.tick()
+    assert len(idle_entries(machine)) == 1
+    machine.tracker.add(2)
+    machine.time += 100
+    found.tick()
+    assert machine.calls == [1, 2]
+    notices = Journal(REPOSITORY, 0, machine.state).read()
+    assert notices[-1] == {**notices[-1], "step": "daemon", "result": "moving", "source": "daemon"}
+    assert inbox.open_ask(notices) is None
+
+
+def test_a_restarted_daemon_neither_repeats_nor_leaves_the_notice(machine):
+    stalled(machine)
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    machine.time += 1000
+    found.tick()
+    again = machine.daemon()
+    again.tick()
+    machine.time += 1000
+    again.tick()
+    assert len(idle_entries(machine)) == 1          # the open one is seen, not posted again
+
+
+def asking(engine, number):
+    Journal(engine.repository, number, engine.state).append({"asked": "merge?", "options": {}, "head": "h1", "source": "daemon"})
+    return Outcome(Wait("owner"), None, "")
+
+
+@pytest.mark.parametrize("case", ["blocker", "answer", "slot", "pause"])
+def test_busy_or_waiting_is_no_stall(machine, case):
+    stalled(machine, "mode = \"pause\"\n" if case == "pause" else "")
+    machine.tracker.add(1)
+    if case == "blocker":
+        machine.tracker.add(9, status="other")
+        machine.tracker.blocks[1] = [9]
+    if case == "answer":
+        machine.behaviour = asking
+    if case == "slot":
+        machine.behaviour = machine.script          # the agent of task 1 runs and holds the one slot; task 2 waits
+        machine.tracker.add(2)
+    found = machine.daemon()
+    for _ in range(4):
+        found.tick()
+        machine.time += 1000
+    assert idle_entries(machine) == []
+
+
+def test_idle_notice_zero_is_off(machine):
+    stalled(machine)
+    machine.set("[queue]\nparallel = 1\n[daemon]\nidle_notice = 0\n")
+    machine.tracker.add(1)
+    found = machine.daemon()
+    found.tick()
+    for _ in range(3):
+        machine.time += 5000
+        found.tick()
+    assert idle_entries(machine) == []
+
+
+def test_slow_poll_logged(machine):
+    from singlepane.adapters.github.issues_transport import Stats
+    stats = Stats(clock=lambda: machine.time)
+    for outcome in ("200", "200", "304"):
+        stats.record(outcome)
+    logged = []
+    found = machine.daemon(stats=stats)
+    found.log = logged.append
+    original = machine.tracker.queue_candidates
+
+    def slow():
+        machine.time += 75
+        return original()
+
+    machine.tracker.queue_candidates = slow
+    found.tick()
+    [line] = [text for text in logged if "poll took" in text]
+    assert "75s" in line and "'200': 2" in line and "'304': 1" in line
+    machine.tracker.queue_candidates = original
+    machine.time += 1000
+    found.tick()
+    assert len([text for text in logged if "poll took" in text]) == 1     # a quick poll says nothing

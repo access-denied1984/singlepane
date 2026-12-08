@@ -46,6 +46,17 @@ Seconds between two full rebuilds of the queue tree from the tracker (shipped 18
 states, dependency order) is derived from the tree, so this is the only timed read of an epic; a member the engine closes
 shows at once.
 
+## `daemon.idle_notice`
+
+Seconds (shipped 900; machine and settings layers; 0 = off). When a repository has a free slot (fewer running steps than
+`queue.parallel`), the last poll found a task the daemon could start (not held by a blocker, not waiting for an answer, not
+ended or given up), starting is allowed (`queue.mode`, GitHub's rate reserve) and no step of the repository has started for
+this long, the inbox shows one notice, "the queue stands still", in the repository's journal 0 (like the GitHub rate-limit
+notice). The next start of a task of the repository closes it; a stall after that posts a new one.
+
+Independent of this setting, a poll that takes longer than `daemon.poll_interval` is logged with its seconds and the
+transport's request counts of the last hour.
+
 ## Hand edits and `409`
 
 `version` is the sha256 of `engine.toml` as the page read it. The file is still the owner's: editing it by hand is

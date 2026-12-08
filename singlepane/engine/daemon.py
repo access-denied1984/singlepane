@@ -74,6 +74,7 @@ from .adapters import github
 UNIT = "singlepane-engine.service"
 GAVE_UP = "gave up"
 RATE_LIMITED = "GitHub rate limit"
+IDLE = "the queue stands still"
 RESTART_CODE = 75           # the daemon's exit when its code moved: `RestartForceExitStatus=75` of the unit starts it again
 NOT_UPDATED = "daemon: cannot update"
 STEPS_AT_MOST = 1000        # one tick never loops longer than this (a step that always leads to another)
@@ -327,6 +328,9 @@ class Daemon:
         self.listed_tasks = dict(self.stored.tasks)     # reference -> `store.Listed`: every task a queue list or an epic read showed
         self.queue_rows = {}            # repository -> the entries of its last queue read, None when that read failed
         self.trees = dict(self.stored.queues)       # repository -> `store.QueueTree`: the queue as last read, kept across restarts
+        self.found = {}                 # repository -> the references its last find gave
+        self.started = {}               # repository -> when a step of it last started (or when the daemon first saw it): the idle notice counts from there
+        self.idle_open = set()          # the repositories whose journal 0 holds an open `IDLE` notice
         self.epic_snap = dict(self.stored.epics)    # reference of an epic -> `store.EpicEntry` as last shown: kept for `first_read` and `first_seen`, and until the tree holds the epic
         self.epic_where = {}            # reference of an epic -> (repository, the tracker's id of the epic), from the poll's queue read
 
@@ -600,6 +604,7 @@ class Daemon:
                 marked.add(ref.text())
             known.version = version
         found_refs = {ref for ref, _ in found}
+        self.found[repository] = {ref.text() for ref in found_refs}
         for name, journal_name in Journal.all(self.state):
             if name != repository:
                 continue
@@ -1051,7 +1056,59 @@ class Daemon:
                 self.busy[reference] = future
                 slots -= needs_slot
                 started += 1
+                self.moving(known.repository)
         return started
+
+    def moving(self, repository):
+        """A step of the repository started: the idle clock begins again, and an open `IDLE` notice is closed."""
+        self.started[repository] = self.clock()
+        if repository in self.idle_open:
+            self.idle_open.discard(repository)
+            engine = self.engine(repository)
+            if engine is not None:
+                notices = Journal(repository, 0, engine.state)
+                if (ask := inbox.open_ask(notices.read())) and ask["asked"].startswith(IDLE):
+                    notices.append({"step": "daemon", "result": "moving", "source": "daemon"})
+                    self.inbox_changed = True
+
+    def could_start(self, repository, engine):
+        """Whether the last find of the repository gave a task `dispatch` could start: not ended, not given up, not asking the owner,
+        not held back by blockers, and no step of it running."""
+        for reference in self.found.get(repository, ()):
+            known = self.known.get(reference)
+            if known is None or known.ended or reference in self.busy or reference in self.flying or known.held:
+                continue
+            if self.waits_in_tree(repository, engine, known):
+                continue
+            entries = self.journal(engine, known.ref).read()
+            if not gave_up(entries) and not inbox.held(inbox.open_ask(entries)):
+                return True
+        return False
+
+    def watch_idle(self, now):
+        """Per repository: a free slot, a task that could start, starting allowed, and no start for `daemon.idle_notice` seconds: one inbox
+        notice in the repository's journal 0 (closed when a task of the repository starts)."""
+        limit = self.value("daemon.idle_notice")
+        if limit <= 0 or not self.may_start() or self.moved_to is not None or self.paused_until is not None:
+            return
+        if self.value("queue.parallel") - sum(1 for r in set(self.busy) | self.flying if self.takes_slot(r)) <= 0:
+            return
+        for repository, engine in self.engines().items():
+            if now - self.started.setdefault(repository, now) < limit or repository in self.idle_open:
+                continue
+            notices = Journal(repository, 0, engine.state)
+            if (ask := inbox.open_ask(notices.read())) and ask["asked"].startswith(IDLE):
+                self.idle_open.add(repository)      # a notice of an earlier daemon is still open
+                continue
+            if not self.could_start(repository, engine):
+                continue
+            seconds = int(now - self.started[repository])
+            notices.append({"asked": f"{IDLE}: nothing has started for {seconds} seconds", "options": {}, "head": None,
+                            "reason": f"a slot is free and a task could start, but none has started for {seconds} seconds (daemon.idle_notice is {limit})",
+                            "source": "daemon"})
+            self.idle_open.add(repository)
+            self.log(f"engine: {repository}: {IDLE}: nothing has started for {seconds} seconds")
+            self.inbox_changed = True
 
     def blocked(self, known):
         """Whether a task that has not begun is held back by its blockers (`facts.blocked`); logged as the wait it is."""
@@ -1175,6 +1232,8 @@ class Daemon:
             self.last_poll = now
             self.poll(now, asked)
             self.inbox_changed = True
+            if (took := self.clock() - now) > self.value("daemon.poll_interval"):
+                self.log(f"engine: the poll took {took:.0f}s (daemon.poll_interval is {self.value('daemon.poll_interval')}s); GitHub requests of the last hour: {self.stats.counts()}")
         elif asked:
             self.poll(now, asked)
             self.inbox_changed = True
@@ -1188,6 +1247,7 @@ class Daemon:
             self.harvest()
             if not self.dispatch():
                 break
+        self.watch_idle(self.clock())
         self.update_code()
         self.notify_owner()
 

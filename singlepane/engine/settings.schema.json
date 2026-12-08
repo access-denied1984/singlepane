@@ -1031,6 +1031,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "idle_notice": {
+          "type": "integer",
+          "minimum": 0
+        },
         "rate_reserve": {
           "type": "integer",
           "minimum": 0
