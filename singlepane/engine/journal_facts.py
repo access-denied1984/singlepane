@@ -1,0 +1,52 @@
+"""The journal facts a condition may read (spec §6): derived from the replay of the round alone, registered with `kind = "journal"`."""
+from . import rounds
+from .agent import FAILED
+from .fact_registry import Fact, register
+
+CLEANED = ("ok", "kept")
+
+
+def _result(r, node):
+    entry = r.latest(node)
+    return (entry or {}).get("result") or ""
+
+
+def _data(r, node, key):
+    entry = r.latest(node)
+    return ((entry or {}).get("data") or {}).get(key)
+
+
+def _repeats(r, node, key):
+    last = r.history(node)[-2:]
+    values = [(e.get("data") or {}).get(key) for e in last]
+    return len(values) == 2 and bool(values[0]) and values[0] == values[1]
+
+
+def _tagged(r, tag):
+    return [n for n in r.path_nodes() if tag in r.scheme.nodes[n].tags]
+
+
+def _reached(r, tag):
+    return any(_result(r, n) != FAILED for n in _tagged(r, tag))
+
+
+def _cleaned(r):
+    return any(r.node_of(e) == r.scheme.on_end and e.get("result") in CLEANED for e in r.entries if isinstance(e, dict)) if r.scheme.on_end else False
+
+
+def _journal(name, type, read, args=(), **fields):
+    register(Fact(name=name, type=type, args=args, kind="journal", read=read, **fields))
+
+
+_journal("result", "string", _result, ("node",))
+_journal("passed", "bool", lambda r, node: r.passed(node), ("node",))      # `passed()` without an argument: the interpreter binds the edge's `from` node
+_journal("visits", "int", lambda r, node: r.visits(node), ("node",))
+_journal("data", "string", _data, ("node", "string"), nullable=True)
+_journal("repeats", "bool", _repeats, ("node", "string"))
+_journal("visited", "bool", lambda r, tag: bool(_tagged(r, tag)), ("tag",))
+_journal("reached", "bool", _reached, ("tag",))
+_journal("passed_any", "bool", lambda r, tag: any(r.passed(n) for n in _tagged(r, tag)), ("tag",))
+_journal("begun", "bool", lambda r: rounds.begun([e for e in r.entries if isinstance(e, dict)], r.scheme.on_end or None))
+_journal("cleaned", "bool", _cleaned)
+_journal("setting", "string", lambda r, key: r.live.setting(key), ("setting",), nullable=True)
+_journal("waiting", "bool", None)      # bound by the interpreter (task 13)
