@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class StepSpec:
-    kind: str                         # role | git | codehost | tracker | ask
+    kind: str                         # role | git | codehost | tracker | ask | command
     skip_if: str = ""                 # a Facts attribute: the step counts done while it is truthy
     wait_while: str = ""              # a Facts attribute: the step waits while it is truthy
     redo_while: str = ""              # a Facts attribute: a done step runs again while it is truthy
@@ -26,6 +26,8 @@ class StepSpec:
     consumes: str = ""                # the result field this step uses from the round's last role entry that has it
     effect: str = ""                  # engine_own steps only: retarget | split | cleanup
     engine_own: bool = False          # a step the engine runs on its own, not listed in workflows
+    before_conflict: bool = False     # when `decide` picks this step it is returned before a base conflict may route to a role (shipped on `setup` only)
+    retries_failed: bool = False      # a `failed` result is tried again by the step itself (the daemon counts it, `daemon.failures`), not asked of the owner
     needs_host: tuple = ()            # the `CodeHost` methods the step calls: a workflow listing it cannot be enabled for a host that lacks one
 
 
