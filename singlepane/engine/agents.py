@@ -3,6 +3,7 @@
 An adapter is a factory `Settings -> Agent` (the port of singlepane/engine/agent.py). A later one (an editor extension, a
 terminal multiplexer, a process adapter in any language) is one more entry here and one more table in the settings.
 """
+import inspect
 import json
 import os
 import re
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from . import machine_file, processes
 from .adapters import claude_agent, codex_agent, hermes_agent
-from .agent import UNKNOWN, Agent
+from .agent import UNKNOWN, Agent, AgentError
 
 AGENTS: dict[str, Callable[..., Agent]] = {      # the factory takes the settings (and, for tests, a state folder)
     "hermes": hermes_agent.connect,
@@ -63,11 +64,15 @@ class RoutedAgent:
         agent = self.of(handle)
         return UNKNOWN if agent is None else agent.poll(handle)
 
-    def result(self, handle):
+    def result(self, handle, hidden=()):
         agent = self.of(handle)
         if agent is None:
             raise RuntimeError(f"agent {handle} was never started")
-        return agent.result(handle)
+        if not hidden:
+            return agent.result(handle)
+        if "hidden" not in inspect.signature(agent.result).parameters:
+            raise AgentError("hidden not supported")
+        return agent.result(handle, hidden=hidden)
 
     def stop(self, handle, force=False):
         agent = self.of(handle)
