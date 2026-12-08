@@ -174,6 +174,7 @@ class Ctx:
         self.works = works_on_of(engine, ref)
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
+        self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
 
     def source(self):
         """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
@@ -352,7 +353,7 @@ def workspace(ctx, base=None):
 def git_branch(ctx, step):
     """The worktree of the branch; for a task, first its target: the journalled one, else the repository's `base` resolved now, and
     recorded in the result as `data.target` so that a newer release branch never moves a task under way."""
-    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else step == "branch"
+    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else ctx.do == "branch"
     if not journal or ctx.task is None:
         workspace(ctx)
         return Done("ok")
@@ -597,7 +598,7 @@ def already_merged(ctx, step, target, head, now, checkout):
 def git_recover(ctx, step, started):
     """A `merge locally` found started: the last `{old, new}` it recorded is looked at under the lock (`recover_merge`); `not applied` runs the step again."""
     begun = [e for e in started if "new" in e]
-    if step != "merge locally" or not begun:
+    if ctx.do != "merge locally" or not begun:
         return None
     info = begun[-1]
     try:
@@ -905,7 +906,7 @@ def marker_of(ctx, step, index=None, number=0):
 def host_reply(ctx, step):
     """One reply per thread of the generation (the last role result with `replies`), each recorded right after it is posted: a retry of the
     same generation skips the threads already `replied`, and the marker in the text finds one posted but not recorded."""
-    found = generation(ctx, STEPS[step].consumes)
+    found = generation(ctx, ctx.flow.consumes(step))
     if found is None:
         return Aborted("no role result of this round carries replies")
     index, result, snapshot = found
@@ -925,7 +926,7 @@ def host_reply(ctx, step):
 
 def host_resolve(ctx, step):
     """Resolve the threads of the generation that were replied to; a thread already resolved is left (the port says so)."""
-    found = generation(ctx, STEPS[step].consumes)
+    found = generation(ctx, ctx.flow.consumes(step))
     if found is None:
         return Aborted("no role result of this round carries replies")
     index, result, snapshot = found
@@ -951,7 +952,7 @@ def host_post_review(ctx, step):
     if pull.head != target_head(ctx, step):
         return Done("stale", {"head": pull.head}, head=ctx.facts.head)
     try:
-        review = ctx.host.post_review(ctx.facts.pr, pull.head, consumed(ctx, STEPS[step].consumes), marker_of(ctx, step))
+        review = ctx.host.post_review(ctx.facts.pr, pull.head, consumed(ctx, ctx.flow.consumes(step)), marker_of(ctx, step))
     except ValueError as error:         # the draft is not a valid review: nothing was called
         return Aborted(str(error))
     return Done("ok", {"review": review}, head=pull.head)
@@ -966,15 +967,15 @@ def host_run(ctx, step):
 
 
 def host_recover(ctx, step, started):
-    if step == "checks":
+    if ctx.do == "checks":
         return command_recover(ctx, step, started)
-    if step == "open PR" and ctx.facts.pr is not None:
+    if ctx.do == "open PR" and ctx.facts.pr is not None:
         return Done("ok", head=ctx.facts.head, note=f"found PR #{ctx.facts.pr}")
-    if step == "post review":
+    if ctx.do == "post review":
         marker = marker_of(ctx, step)
         mine = next((r for r in ctx.host.reviews_by(ctx.facts.pr, ctx.host.me()) if marker in r["body"]), None)
         return Done("ok", {"review": str(mine["id"])}, head=mine["commit"], note="found the review") if mine else None
-    if step == "merge":
+    if ctx.do == "merge":
         return merge_recover(ctx, step, started)
     return None
 
@@ -1655,8 +1656,32 @@ def refuse(ctx, step, error):
     return Outcome(Step(step), None, str(error))
 
 
+def action_of(flow, node):
+    """`(do, args)` when `node` is run by the registry `ACTIONS`: an action node of a scheme, or its `on_end` (no node: no args); else None."""
+    if not isinstance(flow, SchemeFlow):
+        return None
+    found = flow.scheme.nodes.get(node)
+    if found is None:
+        return (node, {}) if node == flow.on_end() and node in ACTIONS else None
+    return (found.do or found.id, found.args) if found.kind == "action" else None
+
+
+def executor(ctx, node):
+    """The `Kind` that runs and recovers `node`, None when there is no such node; `ctx.do` and `ctx.args` are set for it.
+    An action of the registry is readied as the kind its entry names."""
+    ctx.do, ctx.args = node, {}
+    if found := action_of(ctx.flow, node):
+        ctx.do, ctx.args = found
+        entry = ACTIONS[ctx.do]
+        return Kind(entry.run, entry.recover, KINDS[entry.kind].ready)
+    kind = ctx.flow.node_kind(node)
+    return KINDS[kind] if kind else None
+
+
 def run_step(ctx, step):
-    kind = KINDS[kind_of(ctx, step)]
+    kind = executor(ctx, step)
+    if kind is None:
+        raise ValueError(f"engine: no step kind for {step!r}")
     if kind.ready and (stop := kind.ready(ctx, step)):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
@@ -1673,7 +1698,7 @@ def recover(ctx):
     if stopping_of(ctx.entries):
         return Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped")
     for step, started in unfinished(ctx.entries).items():
-        kind = KINDS[kind_of(ctx, step)] if ctx.flow.node_kind(step) else None
+        kind = executor(ctx, step)
         try:
             found = kind.recover(ctx, step, started) if kind and kind.recover else None
         except guard.Forbidden as error:
@@ -1856,21 +1881,22 @@ def ended(ctx, decision):
     if not ctx.entries:
         return Outcome(decision)
     last = last_ended(ctx.entries)
+    on_end = ctx.flow.on_end()
     if ctx.flow.again_when():
-        worked = begun(ctx.entries[last + 1:])
+        worked = begun(ctx.entries[last + 1:], on_end or None)
     else:
         worked = last < 0                                   # the report reads it: once per task
     if worked:
         ctx.journal.append({"ended": decision.reason, "again": again_value(ctx), "source": "engine"})
     release_branch(ctx)
     entries = ctx.journal.read()
-    if any(e.get("step") == ctx.flow.on_end() and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
+    if not on_end or any(e.get("step") == on_end and e.get("result") in ("ok", KEPT) for e in entries[last_ended(entries) + 1:]):
         return Outcome(decision)
     keepers = [ref for ref in worktree_keepers(ctx.engine, ctx.branch) if ref != ctx.ref] if ctx.branch else []
     if keepers:                 # another reference's round still works in this worktree: its cleanup, the last, removes it
-        kept = record(ctx, ctx.flow.on_end(), Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
+        kept = record(ctx, on_end, Done(KEPT, {"kept_for": [r.text() for r in keepers]}))
         return Outcome(decision, kept.result, kept.note)
-    done = run_step(ctx, ctx.flow.on_end())
+    done = run_step(ctx, on_end)
     return Outcome(decision, done.result, done.note)
 
 
