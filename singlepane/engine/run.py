@@ -43,7 +43,7 @@ import string
 import types
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -1198,9 +1198,15 @@ def gherkin_text(scenario):
     return "\n".join([f"# from {scenario.source}", f"Scenario: {scenario.name}", *steps])
 
 
-def walk_of(selection):
-    """The scenarios a role is started with, as its start journals them: its report is checked against these."""
-    return {"scenarios": [asdict(scenario) for scenario in selection.scenarios]}
+def walk_of(selection, hidden):
+    """The scenarios a role is started with, as its start journals them: its report is checked against these. The `hidden` values are
+    masked in the names, sources and step texts only: the keys and keywords are what `walked` and the check read."""
+    def masked(text):
+        return settings_view.redact_all(text, hidden)
+
+    return {"scenarios": [{"name": masked(s.name), "source": masked(s.source),
+                           "steps": [{"keyword": step.keyword, "text": masked(step.text)} for step in s.steps]}
+                          for s in selection.scenarios]}
 
 
 def walked(walk):
@@ -1315,7 +1321,7 @@ def role_run(ctx, step):
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **untouched_start(ctx, step, folder),
                         **({"snapshot": snapshot} if snapshot else {}),
-                        **({"walk": redacted(ctx, step, walk_of(selection))} if selection else {}),
+                        **({"walk": walk_of(selection, list(env.values()))} if selection else {}),
                         **({"per": bound} if bound else {})})        # known before the agent exists
     try:
         ctx.agent.start(step, ctx.model, folder, prompt,
@@ -1399,7 +1405,7 @@ def role_recover(ctx, step, started):
             verdict, data = "changed", moved
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
-    if "walk" in info and not moved and (wrong := qa_verdict.problems(verdict, data, walked(info["walk"]))):
+    if "walk" in info and not moved and verdict != processes.FAILED and (wrong := qa_verdict.problems(verdict, data, walked(info["walk"]))):
         verdict, data = qa_verdict.INVALID, {"problems": wrong}
     return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))
 

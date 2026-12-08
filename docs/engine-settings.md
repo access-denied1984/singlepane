@@ -192,7 +192,8 @@ of its output), the preview address and the shape of the verdict's `data`: the r
 evidence, and a finding for each one that is `fail` or `not run`. When there is no scenario, or any source cannot be read or parsed, the role is not
 started and its step ends `no scenario`, with the reasons in `data.errors`.
 
-The answer of a listed role is checked against the scenarios it was started with, whatever its verdict. Its step ends
+The answer of a listed role is checked against the scenarios it was started with, whatever its verdict but `failed`: a run
+that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
 

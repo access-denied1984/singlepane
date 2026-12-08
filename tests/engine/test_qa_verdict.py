@@ -4,6 +4,7 @@ import pytest
 from singlepane.engine import qa_verdict, run, settings
 from singlepane.engine.ports import Task
 from singlepane.engine.qa_scenarios import Scenario, Step
+from tests.engine import test_live_check as live_check
 from tests.engine import test_qa_prompt as prompt
 from tests.engine import test_run as base
 
@@ -106,10 +107,10 @@ def test_malformed_data_invalid(data):
     assert qa_verdict.problems("pass", data, SELECTED)
 
 
-def reviewer_result(tmp_path, listed, data, body=prompt.BODY, verdict="go", change_body=None):
+def reviewer_result(tmp_path, listed, data, body=prompt.BODY, verdict="go", change_body=None, extra=""):
     """The journalled entry of a reviewer that answers `verdict` and `data`; `listed`: it is in `qa.roles`."""
     world = base.World(tmp_path)
-    agent = base.Agent(world, {"worker": [("done", {})], "reviewer": [(verdict, data)]})
+    agent = live_check.EnvAgent(world, {"worker": [("done", {})], "reviewer": [(verdict, data)]})
     bodies = [body]
 
     class Tracker(base.Tracker):
@@ -118,7 +119,7 @@ def reviewer_result(tmp_path, listed, data, body=prompt.BODY, verdict="go", chan
 
     if change_body is not None:
         agent.effects["reviewer"] = lambda folder, w: bodies.append(change_body)
-    loaded = prompt.load(tmp_path, prompt.LISTED if listed else "")
+    loaded = prompt.load(tmp_path, (prompt.LISTED if listed else "") + extra)
     engine = run.Engine(loaded, base.REPOSITORY, Tracker(world), base.Host(world), base.Git(world), agent,
                         state=tmp_path / "state", choose=base.PICK)
     for _ in range(14):
@@ -155,3 +156,29 @@ def test_a_bare_text_that_is_also_another_step_does_not_stand_for_the_then():
     selected = [Scenario("power", "body", [Step("Given", "the light is on"), Step("Then", "the light is on")])]
     assert qa_verdict.problems("pass", report(result("the light is on")), selected)
     assert qa_verdict.problems("pass", report(result("Then the light is on")), selected) == []
+
+
+def test_a_listed_role_that_failed_keeps_failed_and_its_reason(tmp_path):
+    entry = reviewer_result(tmp_path, True, {"reason": "agent exited with code 1"}, verdict="failed")
+    assert (entry["result"], entry["data"]) == ("failed", {"reason": "agent exited with code 1"})
+
+
+def hiding(tmp_path, value):
+    """The settings that give the reviewer a live-check variable holding `value`."""
+    (tmp_path / "token").write_text(value + "\n")
+    return live_check.live(tmp_path, env=f'TOKEN = "{{file:{tmp_path / "token"}}}"\n', roles='["reviewer"]')
+
+
+def test_a_live_check_value_in_a_scenario_is_not_journalled(tmp_path):
+    reviewer_result(tmp_path, True, WALK, extra=hiding(tmp_path, "calculator"))
+    walk = next(e["walk"] for e in base.journal(tmp_path).read() if "walk" in e)
+    assert "calculator" not in str(walk) and "***" in str(walk)
+
+
+@pytest.mark.parametrize("value", ["en", "Then", "name", "text", "scenarios"])
+def test_a_live_check_value_leaves_the_shape_of_the_walk(tmp_path, value):
+    nothing = {"scenarios": [], "findings": []}
+    entry = reviewer_result(tmp_path, True, nothing, extra=hiding(tmp_path, value))
+    assert entry["result"] == "invalid verdict"
+    walk = next(e["walk"] for e in base.journal(tmp_path).read() if "walk" in e)
+    assert [step["keyword"] for step in walk["scenarios"][0]["steps"]] == ["Given", "When", "Then"]
