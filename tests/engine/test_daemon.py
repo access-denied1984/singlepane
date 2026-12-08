@@ -998,6 +998,71 @@ def test_a_cleaned_last_round_ends_a_closed_reference_but_a_cleanup_before_a_lat
     assert not found.known[ref.text()].ended            # its cleanup is of an earlier round
 
 
+def begin_from(machine, prs, monkeypatch, entries, reads):
+    """add_begun over a journal made of `entries`; `reads` collects the tracker reads it makes."""
+    machine.set(PR_WORKFLOW)
+    journal = Journal(REPOSITORY, "pr-3", machine.state)
+    for entry in entries:
+        journal.append({"source": "engine", **entry})
+    found = machine.daemon()
+    engine = found.engine(REPOSITORY)
+    ref = Ref(REPOSITORY, "pr comments", "3", "pr-")
+
+    def read(*a, **k):
+        reads.append(1)
+        return Facts(None, None, "main", None, "none", True)
+    monkeypatch.setattr(run, "read", read)
+    found.add_begun(engine, ref)
+    return found.known[ref.text()]
+
+
+def test_ended_journal_not_read(machine, prs, monkeypatch):
+    reads = []
+    known = begin_from(machine, prs, monkeypatch, [{"step": "merge", "result": "ok"}, {"ended": "done", "again": ""},
+                                              {"step": "cleanup", "result": "ok"}], reads)
+    assert known.ended and not reads
+
+
+def test_cleaned_but_not_ended_is_read_once(machine, prs, monkeypatch):
+    reads = []
+    known = begin_from(machine, prs, monkeypatch, [{"step": "worker", "result": "done"}, {"ended": "done", "again": ""},
+                                              {"step": "cleanup", "result": "ok"}], reads)
+    assert known.ended and len(reads) == 1
+
+
+def test_again_when_ended_entry(machine, prs, monkeypatch):
+    reads = []
+    known = begin_from(machine, prs, monkeypatch, [{"step": "merge", "result": "ok"}, {"ended": "done", "again": ""},
+                                              {"step": "cleanup", "result": "ok"}, {"step": "worker", "result": "done"},
+                                              {"ended": "done", "again": ""}], reads)
+    assert not known.ended and not reads        # the merge belongs to an earlier round; no cleanup after the last ended
+
+
+JOURNALS = Path(__file__).parent / "fixtures" / "journals"
+
+
+def journal_dirs():
+    dirs = [JOURNALS]
+    if os.environ.get("SINGLEPANE_JOURNALS"):
+        dirs.append(Path(os.environ["SINGLEPANE_JOURNALS"]))
+    return dirs
+
+
+def test_ended_journals_classified_without_reads(monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError("a tracker call")
+    monkeypatch.setattr(run, "read", refuse)
+    files = [file for folder in journal_dirs() for file in sorted(folder.rglob("*.jsonl"))]
+    assert files
+    for file in files:
+        entries = [json.loads(line) for line in file.read_text().splitlines() if line.strip()]
+        assert daemon.journal_class(entries) in ("ended", "cleaned", "open"), file
+    expected = {"ended-task": "ended", "ended-pr": "ended", "cleaned-open": "cleaned"}
+    for name, kind in expected.items():
+        entries = [json.loads(line) for line in (JOURNALS / f"{name}.jsonl").read_text().splitlines()]
+        assert daemon.journal_class(entries) == kind, name
+
+
 def test_twenty_references_with_unchanged_versions_are_read_once_each_over_two_polls(machine, prs):
     machine.set(PR_WORKFLOW)
     machine.by_ref = lambda engine, ref: Outcome(Wait("x"))

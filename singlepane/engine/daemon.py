@@ -267,6 +267,21 @@ class Known:
         return self.ref.repository
 
 
+def journal_class(entries):
+    """`ended` (the last round delivered or closed its task and was cleaned up: nothing to read), `cleaned` (cleaned up after its end, but
+    it may be open: the tracker says) or `open`. By the `run.STEPS` specs; no read."""
+    end = last_ended(entries)
+    if not any(e.get("step") == "cleanup" and e.get("result") in ("ok", run.KEPT) for e in entries[end + 1:]):
+        return "open"
+    if end < 0:
+        return "cleaned"
+    for entry in entries[last_ended(entries[:end]) + 1:end]:
+        spec = run.STEPS.get(entry.get("step"))
+        if entry.get("result") == "ok" and spec is not None and (spec.closes_task or spec.delivers):
+            return "ended"
+    return "cleaned"
+
+
 class Daemon:
     def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
                  now=datetime.now, log=print, load=settings.load, checkout=None, funnel_run=funnel.execute,
@@ -725,9 +740,9 @@ class Daemon:
     def add_begun(self, engine, ref):
         """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
         entries = self.journal(engine, ref).read()
-        cleaned = any(e.get("step") == "cleanup" and e.get("result") in ("ok", run.KEPT) for e in entries[last_ended(entries) + 1:])
+        kind = journal_class(entries)
         found = self.add(ref, "journal")
-        if cleaned and run.read(engine, ref, entries).closed:
+        if kind == "ended" or kind == "cleaned" and run.read(engine, ref, entries).closed:
             found.ended = True
             self.woken.pop(ref.text(), None)
 
