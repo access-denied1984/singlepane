@@ -13,6 +13,7 @@ from singlepane.engine import decide, inbox, run, settings
 from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Ask, Step
 from singlepane.engine.ports import read_facts
+from tests.engine.golden import oracle
 
 def shared_fakes():
     """The fakes of test_run.py, loaded by path: tests/engine is no package."""
@@ -51,7 +52,7 @@ def at_merge_question(tmp_path):
 def next_decision(tmp_path, engine):
     entries = journal(tmp_path).read()
     facts = read_facts(engine.tracker, engine.host, NUMBER, engine.git.branch(None), "main", engine.git)
-    return decide.decide(Workflow.from_settings(LOADED, "task", run.STEPS), facts, entries)
+    return decide.decide(Workflow.from_settings(oracle.settings(), "task", run.STEPS), facts, entries)
 
 
 def test_the_round_limit_is_an_entry_with_the_three_options_of_the_settings(tmp_path):

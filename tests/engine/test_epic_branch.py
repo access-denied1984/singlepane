@@ -15,6 +15,7 @@ from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, Pr, Task, Thread
+from tests.engine.golden import oracle
 from singlepane.engine.refs import Ref
 from singlepane.engine.vocabulary import ENGINE_OWN
 from tests.engine import test_run as base
@@ -147,8 +148,7 @@ def _machine_with(loaded, line):
 
 def shipped(name, steps):
     """The shipped table `name` cut down to `steps`: its waits, routes, limits and per-fact steps are the shipped ones."""
-    loaded = settings.load("demo", _machine_with(None, ""))
-    full = Workflow.from_settings(loaded, name, run.STEPS, "demo")
+    full = Workflow.from_settings(oracle.settings(), name, run.STEPS, "demo")
     return Workflow(name, tuple(steps), full.on, {fact: tuple(s for s in listed if s in steps) for fact, listed in full.per.items()}, full.again_on,
                     full.starts_when, full.waits, full.rounds, {s: full.passes[s] for s in steps}, full.conflict_rounds,
                     {**ENGINE_OWN, **{s: run.STEPS[s] for s in steps if s in run.STEPS}})
@@ -367,8 +367,7 @@ def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_m
 
 
 def test_a_shipped_merge_waits_on_the_first_fact_that_is_true():
-    loaded = settings.load("demo", _machine_with(None, ""))
-    flow = Workflow.from_settings(loaded, "task local", run.STEPS, "demo")
+    flow = Workflow.from_settings(oracle.settings(), "task local", run.STEPS, "demo")
     done = [{"step": s, "result": r, "head": "h"} for s, r in (("take task", "ok"), ("branch", "ok"), ("merge base", "ok"))]
     facts = Facts(task=Task(7, "t", "open", None), head="h", base="master", pr=None, checks="none", closed=False, earlier_members_pending=True)
     journal = done + [{"step": "worker", "result": "done", "head": "h"}, {"step": "reviewer", "result": "go", "head": "h"},
@@ -392,7 +391,7 @@ def _entries(*pairs, head="h"):
 
 @pytest.mark.parametrize("name, delivering", (("task", "merge"), ("task local", "merge locally")))
 def test_a_changed_delivery_in_the_shipped_tables_goes_back_through_merge_base_reviewer_checks_and_the_yes(name, delivering):
-    flow = Workflow.from_settings(settings.load("demo", _machine_with(None, "")), name, run.STEPS, "demo")
+    flow = Workflow.from_settings(oracle.settings(), name, run.STEPS, "demo")
     facts = lambda head: Facts(task=Task(7, "t", "open", None), head=head, base="master", pr=None, checks="passed", closed=False)
     base = [("take task", "ok"), ("branch", "ok"), ("merge base", "ok")]
     if name == "task":
