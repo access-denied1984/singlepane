@@ -279,6 +279,16 @@ def test_merge_waits_for_unanswered_threads_in_the_shipped_task_workflow():
     assert decide_task(facts(**PR), journal) == plain(Step("merge"))
 
 
+def test_merge_does_not_wait_for_threads_when_the_setting_is_off():
+    class Off(candidate.OracleLive):
+        def setting(self, key):
+            return False if key == "merge_waits_for_threads" else super().setting(key)
+
+    given = facts(needs_work=(("t", "c", "u"),), **PR)
+    journal = CHECKED + [e("owner yes on merge", "yes", "h1", "owner")]
+    assert decide_task(given, journal, live=Off(LIVE.settings)) == plain(Step("merge"))
+
+
 def test_push_failures_route_back_to_the_worker_in_the_shipped_workflow():
     assert decide_task(facts(), EARLY[:4] + [e("push", "moved", "h1")]) == plain(Step("worker"))
     assert decide_task(facts(), EARLY[:4] + [e("push", "changed", "h1")]) == plain(Step("worker"))
@@ -419,3 +429,25 @@ def test_the_asks_and_the_status_moves_keep_their_names():
         assert SCHEME.nodes[id].kind == "ask"
     assert (SCHEME.nodes["take task"].do, SCHEME.nodes["take task"].args) == ("set status", {"status": "taken"})
     assert (SCHEME.nodes["task status: done"].do, SCHEME.nodes["task status: done"].args) == ("set status", {"status": "done"})
+
+
+RETRIED = [e("worker", "ask_owner", "h1"), e("worker", "retry", "h1", "owner", action="retry")]
+FIRST_MERGES = {
+    "the first merge was clean": CHECKED[:5],
+    "the first merge was a conflict, so the worker never had a visit": CHECKED[:2] + CONFLICT_RUN + [e("merge base", "ok")] + CHECKED[4:5],
+}
+
+
+@pytest.mark.parametrize("name", FIRST_MERGES)
+def test_a_conflict_of_a_later_merge_of_the_base_does_not_skip_the_retried_worker(name):
+    behind = FIRST_MERGES[name] + CHECKED[5:] + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "behind", "h1")]
+    journal = behind + CONFLICT_RUN + [e("merge base", "ok")]
+    assert decide_task(facts(**PR), journal) == plain(Step("worker"))
+    assert decide_task(facts(**PR), journal + RETRIED[:1]) == plain(Ask("worker", {}))
+    assert decide_task(facts(**PR), journal + RETRIED) == plain(Step("worker"))
+
+
+def test_a_conflict_of_a_redone_merge_before_the_worker_ran_does_not_skip_the_worker():
+    journal = EARLY[:3] + CONFLICT_RUN + [e("merge base", "ok", via="redo")]
+    assert decide_task(facts(), journal) == plain(Step("worker"))
+    assert decide_task(facts(), journal + RETRIED) == plain(Step("worker"))

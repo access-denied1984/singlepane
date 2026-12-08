@@ -177,10 +177,11 @@ when = "passed() && in_epic_branch"
 order = 1
 
 # A conflict of the first merge of the base: the worker ran as an excursion (no visit), so the merge that follows goes on to the push, not to the worker again.
+# Only that merge: a later one (`merge: behind`) or a first one that went through (the conflict was a redo's) goes on to the worker, also after the owner's `retry` zeroed its visits.
 [workflows."task".edges."merge base: resolved"]
 from = "merge base"
 to = "push"
-when = "fired('conflict') > 0 && visits('worker') == 0"
+when = "fired('conflict') > 0 && after_abort('merge base') && visits('merge base') == 1 && visits('worker') == 0"
 order = 1
 
 [workflows."task".edges."merge: behind"]
