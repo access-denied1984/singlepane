@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, telegram_auth, webhooks
+from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, take, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
 
@@ -157,7 +157,8 @@ def get_inbox(server, query, headers, body):
 def get_queue(server, query, headers, body):
     from . import daemon
     rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state, server.daemon.facts())
-    return 200, api_json.queue(server.loaded, rows)
+    engines = server.daemon.engines()
+    return 200, api_json.queue(server.loaded, rows, take.report(server.loaded, engines, getattr(server.daemon, "trees", {})))
 
 
 def post_answer(server, query, headers, body):
@@ -372,24 +373,29 @@ def get_look(server, query, headers, body):
 
 
 def put_queue(server, query, headers, body):
-    """`PUT /api/queue {order?, mode?, parallel?}`: the keys go into the machine's engine.toml (one line each, the rest of the
+    """`PUT /api/queue {order?, rows?, mode?, parallel?}`: `order` replaces `queue.order`; `rows` (instead of it: the queue's rows as the
+    owner moved them) rewrites it by `take.moved`. The keys go into the machine's engine.toml (one line each, the rest of the
     file stays); the daemon's settings are read again, then `queue` is appended to the event log (C2.1)."""
     queue = settings.SPEC.keys["queue"].keys
     try:
         given = json.loads(body or b"{}")
-        if not isinstance(given, dict) or not given or set(given) - {"order", "mode", "parallel"}:
+        if not isinstance(given, dict) or not given or set(given) - {"order", "rows", "mode", "parallel"} or {"order", "rows"} <= set(given):
             raise ValueError
         if "mode" in given and given["mode"] not in queue["mode"].enum:
             return 400, {"error": f"mode is one of {', '.join(queue['mode'].enum)}"}
         if "parallel" in given and (type(given["parallel"]) is not int or given["parallel"] < queue["parallel"].minimum):
             return 400, {"error": f"parallel is a whole number of at least {queue['parallel'].minimum}"}
-        if "order" in given:
-            if not (isinstance(given["order"], list) and all(isinstance(item, str) and item for item in given["order"])):
-                raise ValueError
-            for item in given["order"]:
-                api_json.parse_ref(server.loaded, item)
+        for key in ("order", "rows"):
+            if key in given:
+                if not (isinstance(given[key], list) and all(isinstance(item, str) and item for item in given[key])):
+                    raise ValueError
+                for item in given[key]:
+                    api_json.parse_ref(server.loaded, item)
     except ValueError:
-        return 400, {"error": "expected {order?: [ref], mode?: str, parallel?: int} with at least one key"}
+        return 400, {"error": "expected {order?: [ref] or rows?: [ref], mode?: str, parallel?: int} with at least one key"}
+    if "rows" in given:
+        server.daemon.reload()      # the names are rewritten from the order as the file has it now
+        given["order"] = take.moved(server.loaded, server.daemon.engines(), getattr(server.daemon, "trees", {}), given.pop("rows"))
     try:
         machine_file.set_values(settings.engine_file(server.daemon.machine_file), given, server.loaded.value("api.edit_retries"))
     except machine_file.Busy:

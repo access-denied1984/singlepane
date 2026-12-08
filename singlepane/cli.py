@@ -2219,7 +2219,7 @@ def run_engine_setup(args):
 def run_engine_lists(args):
     """`engine tasks|queue|inbox|report`: the running daemon's local API answers; with none (or none that answers), the lists are built
     from the journals and `<state>/daemon/facts.json` (with the time of the last read). Neither asks the tracker or the code host."""
-    from .engine import api, daemon, inbox, journal, settings, store
+    from .engine import api, daemon, inbox, journal, settings, store, take
     from .engine import run as engine_run
     from .engine.daemon import Row
     from .ports.tracker import TrackerError
@@ -2239,7 +2239,7 @@ def run_engine_lists(args):
             if args.action == "tasks":
                 lines = daemon.render_tasks(tasks(asked))
             elif args.action == "queue":
-                lines = daemon.render_queue(found.loaded, tasks(asked["tasks"]))
+                lines = daemon.render_queue(found.loaded, tasks(asked["tasks"]), asked)
             elif args.action == "inbox":
                 lines = inbox.render([inbox.Item(i["ref"], i["id"], i["title"], i["step"], i["options"], i["pr"], i["output"] or "", i["head"],
                                                  i["workflow"], i["number"]) for i in asked]) or ["the inbox is empty"]
@@ -2251,7 +2251,8 @@ def run_engine_lists(args):
             lines = [f"last read: {store.read_time(facts)} (from {store.path_of(state)}; no daemon answers)"]
             if args.action in ("tasks", "queue"):
                 rows = daemon.task_rows(found.loaded, found.engines(), state, facts)
-                lines += daemon.render_queue(found.loaded, rows) if args.action == "queue" else daemon.render_tasks(rows)
+                lines += (daemon.render_queue(found.loaded, rows, take.report(found.loaded, found.engines(), store.load(state).queues))
+                          if args.action == "queue" else daemon.render_tasks(rows))
             elif args.action == "inbox":
                 engines = {}
 

@@ -55,7 +55,8 @@ line_max = 300                   # characters of a `done` or `not_done` line
 parallel = 2                     # tasks running at once
 mode = "always"                  # always | schedule | pause: pause starts nothing new and lets a running task finish its step
 schedule = []                    # mode schedule: the windows work may start in, local time, e.g. ["22:00-07:00"]
-order = []                       # the owner's order, e.g. ["acme/app#12", "acme/app#9"]: tasks and epics; the others follow as the tracker lists them
+order = []                       # the owner's order, e.g. ["acme/app#12", "acme/app#9"]: tasks and epics
+take = "status"                  # which cards make the queue: status = every card in the queue status (`order` first, the others as the tracker lists them) | order = only the cards `order` names, whatever their status; `repositories.<r>.queue_take` wins
 workflow_order = ["pr comments", "task", "pr review"]   # the workflows in the order their woken references are stepped, across repositories; one not listed goes last
 
 # The daemon (`singlepane engine daemon`): what it reads and when. Seconds.

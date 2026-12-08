@@ -84,6 +84,8 @@ class QueueTree:
     entries: tuple              # root entry numbers in queue order
     nodes: dict                 # number -> Node
     read_at: float              # epoch seconds of the last full rebuild
+    unnamed: tuple = ()         # `queue.take = "order"`: (reference, title) of the cards of the queue status the order does not name
+    unresolved: tuple = ()      # the same: (reference, reason) of the names that resolve to nothing
 
 
 @dataclass(frozen=True)
@@ -100,12 +102,14 @@ def encode_epic(entry):
 
 
 def encode_tree(tree):
-    return {"entries": list(tree.entries), "nodes": {str(n): asdict(node) for n, node in tree.nodes.items()}, "read_at": tree.read_at}
+    return {"entries": list(tree.entries), "nodes": {str(n): asdict(node) for n, node in tree.nodes.items()}, "read_at": tree.read_at,
+            "unnamed": [list(one) for one in tree.unnamed], "unresolved": [list(one) for one in tree.unresolved]}
 
 
 def decode_tree(found):
     return QueueTree(tuple(int(n) for n in found["entries"]), {int(n): build(Node, node) for n, node in found["nodes"].items()},
-                     float(found["read_at"]))
+                     float(found["read_at"]), tuple(tuple(one) for one in found.get("unnamed", ())),
+                     tuple(tuple(one) for one in found.get("unresolved", ())))
 
 
 def decode_listed(found):
