@@ -739,7 +739,7 @@ class Daemon:
                 else:
                     is_epic = task.subtasks > 0
                 if is_epic:
-                    entry = QueueEntry("epic", epic=Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated))
+                    entry = QueueEntry("epic", epic=Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated, task.labels))
             if entry.kind == "epic":
                 rows = tracker.epic_members(entry.epic.id)
                 members[entry.epic.id] = rows
