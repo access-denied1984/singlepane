@@ -1,11 +1,11 @@
-"""The staged schemes `mention`, `pr review`, `pr comments` (task 18), `task local` and `epic local` (task 20) as candidates against the old engine."""
+"""The staged schemes `mention`, `pr review`, `pr comments` (task 18), `task local` and `epic local` (task 20), `epic` (task 21) as candidates against the old engine."""
 import tomllib
 
 from singlepane.engine import scheme, scheme_check
 from tests.engine.golden import candidate, compare, corpus
 from tests.engine.golden.candidate import SCHEMES, SchemeCandidate, live
 
-WORKFLOWS = ("mention", "pr review", "pr comments", "task local", "epic local")
+WORKFLOWS = ("mention", "pr review", "pr comments", "task local", "epic local", "epic")
 
 
 def test_the_staged_schemes_pass_scheme_check():
@@ -15,7 +15,7 @@ def test_the_staged_schemes_pass_scheme_check():
         assert [p for p in problems if p.level == "error"] == []
 
 
-def test_golden_of_the_five_staged_schemes_have_no_differences():
+def test_golden_of_the_six_staged_schemes_have_no_differences():
     assert set(WORKFLOWS) <= set(compare.CANDIDATES)
     journals = [j for j in corpus.synthetic_journals() if j.workflow in WORKFLOWS]
     assert {j.workflow for j in journals} == set(WORKFLOWS)
@@ -82,4 +82,20 @@ def test_a_gate_before_a_delivering_step_is_interruptible_only_for_checks_and_ch
             if "delivers" in loaded.nodes[after_gates(loaded, gate)].tags:
                 seen += 1
                 assert gate.interruptible == ("checkout_busy" in gate.until), f"{name}: {gate.id}"
-    assert seen == 4
+    assert seen == 5
+
+
+def test_epic_pushes_per_commit_and_opens_a_pull_request_behind_a_gate():
+    nodes = tomllib.loads(SCHEMES["epic"].read_text(encoding="utf-8"))["workflows"]["epic"]["nodes"]
+    assert nodes["push"]["per"] == ["commit"]
+    assert (nodes["open PR gate"]["kind"], nodes["open PR gate"]["until"]) == ("wait", "!members_not_ready")
+    assert nodes["open PR"]["do"] == "open PR"
+    assert nodes["merge"]["tags"] == ["delivers", "final"]
+    assert "merge locally" not in nodes and "checkout gate" not in nodes
+
+
+def test_epic_routes_push_checks_and_merge_back_to_the_merge_of_the_base():
+    edges = tomllib.loads(SCHEMES["epic"].read_text(encoding="utf-8"))["workflows"]["epic"]["edges"]
+    for source, result in (("push", "moved"), ("push", "changed"), ("checks", "changed"), ("merge", "behind"), ("merge", "changed")):
+        edge = edges[f"{source}: {result}"]
+        assert (edge["from"], edge["to"], edge["when"]) == (source, "merge base", f"result == '{result}'")
