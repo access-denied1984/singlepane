@@ -16,7 +16,7 @@ import pytest
 from tests.engine.numbered import Numbered
 from singlepane.engine import decide, providers, run, settings
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decide import Ask, End, Step, Wait
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
 from singlepane.engine.refs import Ref
@@ -1130,3 +1130,223 @@ def test_stop_during_both_mode_command(tmp_path):
             break
         time.sleep(0.05)
     assert stop_command(engine, started["handle"])[0] == ["gone"]
+
+
+# ---- the step `setup`: a command run in the new worktree before every role
+
+def setup_engine(tmp_path, command, script=None, extra=""):
+    from singlepane.engine.adapters.command_check import CommandCheck
+    setting = f"setup = {json.dumps(command)}\n" if command is not None else ""
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\n{setting}{extra}')
+    world, agent, engine = build(tmp_path, script or SCRIPT)
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.command = CommandCheck(state=tmp_path / "commands")
+    return world, agent, engine
+
+
+def sha(text):
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def until_setup_done(engine, limit=200):
+    import time
+    for _ in range(limit):
+        outcome = engine_step(engine)
+        if outcome.result in ("ok", "failed") and outcome.decision == Step("setup"):
+            return outcome
+        time.sleep(0.05)
+    raise AssertionError("setup did not end")
+
+
+def setup_entries(tmp_path):
+    return [e for e in journal(tmp_path).read() if e.get("step") == "setup"]
+
+
+def test_setup_skipped_when_empty(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, None)
+    assert [label(o) for o in drive(engine, 4)][:3] == [("take task", "ok"), ("branch", "ok"), ("merge base", "ok")]
+    assert not [e for e in journal(tmp_path).read() if "setup" in (e.get("step"), e.get("started"))]
+
+
+def test_setup_marker(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, "echo prepared")
+    assert [label(o) for o in drive(engine, 3)] == [("take task", "ok"), ("branch", "ok"), ("setup", "started")]
+    assert agent.started == []
+    assert until_setup_done(engine).result == "ok"
+    entry = setup_entries(tmp_path)[-1]
+    assert entry["result"] == "ok" and entry["per"]["setup"] == sha("echo prepared")        # the value after the marker was written
+    assert (tmp_path / "sp-7" / ".singlepane" / "setup").read_text() == sha("echo prepared")
+    assert label(engine_step(engine)) == ("merge base", "ok")
+
+
+def test_setup_replay_through_decide(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, "echo prepared")
+    drive(engine, 3)
+    until_setup_done(engine)
+    assert label(engine_step(engine)) == ("merge base", "ok")
+    (tmp_path / "sp-7" / ".singlepane" / "setup").unlink()                  # the worktree was recreated
+    assert label(engine_step(engine)) == ("setup", "started")
+    assert until_setup_done(engine).result == "ok"
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nsetup = "echo other"\n')
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")      # the command changed
+    assert label(engine_step(engine)) == ("setup", "started")
+
+
+def test_answer_not_stale_on_setup_only(tmp_path):
+    from singlepane.engine import inbox
+    world, agent, engine = setup_engine(tmp_path, "echo prepared")
+    drive(engine, 3)
+    until_setup_done(engine)
+    asked = {"asked": "worker", "options": {}, "head": None, "commit": world.local, "per": {"setup": sha("echo prepared")}, "source": "role"}
+    journal(tmp_path).append(asked)
+    (tmp_path / "sp-7" / ".singlepane" / "setup").unlink()                   # setup is stale now, nothing else changed
+    ref = TASK
+    assert inbox.stale_fact(engine, ref, asked, journal(tmp_path).read()) is None
+    world.local = "c-other"
+    assert inbox.stale_fact(engine, ref, asked, journal(tmp_path).read()) == "commit"
+
+
+def test_setup_before_conflict_route(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, "echo prepared", script={"worker": [("done", {})] * 3, "reviewer": [("go", {})] * 3})
+    drive(engine, 3)
+    until_setup_done(engine)
+    (tmp_path / "sp-7" / ".singlepane" / "setup").unlink()
+    world.conflict = True                                                   # a base conflict is active and the marker is missing
+    assert label(engine_step(engine)) == ("setup", "started")
+    assert until_setup_done(engine).result == "ok"
+    assert label(engine_step(engine)) == ("worker", "started")              # the worker the conflict routes to
+
+
+def test_setup_in_linked_worktree(tmp_path):
+    main = tmp_path / "main"
+    main.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"],
+                 ["worktree", "add", "-q", str(tmp_path / "sp-7"), "-b", "feat"]):
+        subprocess.run(["git", "-C", str(main), *args], check=True)
+    world, agent, engine = setup_engine(tmp_path, "echo prepared")
+    drive(engine, 3)
+    assert until_setup_done(engine).result == "ok"
+    assert (tmp_path / "sp-7" / ".singlepane" / "setup").exists()
+    assert subprocess.run(["git", "-C", str(tmp_path / "sp-7"), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip() == ""
+
+
+def test_setup_survives_daemon_restart(tmp_path):
+    from singlepane.engine.adapters.command_check import CommandCheck
+    world, agent, engine = setup_engine(tmp_path, "sleep 1; echo x >> $PWD/../runs.txt")
+    drive(engine, 3)
+    assert engine_step(engine).decision == Wait("setup")                    # running
+    engine.command = CommandCheck(state=tmp_path / "commands")              # a new daemon: nothing in memory
+    assert engine_step(engine).decision == Wait("setup")                    # recovered by its handle, not started again
+    assert until_setup_done(engine).result == "ok"
+    assert (tmp_path / "runs.txt").read_text().count("x") == 1
+
+
+def test_setup_in_epic_workflows():
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    for name, before in (("task", "branch"), ("task local", "branch"), ("epic", "epic branch"), ("epic local", "epic branch")):
+        steps = loaded.workflow_value(None, name, "steps")
+        assert steps[steps.index(before) + 1] == "setup", name
+        assert "setup" in loaded.workflow_value(None, name, "per")["setup"]
+        assert loaded.workflow_value(None, name, "passes")["setup"] == ["ok"]
+    assert run.STEPS["setup"].kind == "command" and run.STEPS["setup"].before_conflict and run.STEPS["setup"].skip_if == "no_setup"
+    assert [name for name, spec in run.STEPS.items() if spec.before_conflict] == ["setup"]
+
+
+def launched(tmp_path, engine, **info):
+    """A command run as the engine left it after a crash: its `started` entry journalled and its folder recorded, as `info` says."""
+    handle = "crashed"
+    journal(tmp_path).append({"step": "take task", "result": "ok", "head": None, "source": "engine"})
+    journal(tmp_path).append({"step": "branch", "result": "ok", "head": None, "source": "engine"})
+    journal(tmp_path).append({"started": "setup", "head": None, "source": "engine"})
+    journal(tmp_path).append({"started": "setup", "handle": handle, "runs": "command", "folder": str(tmp_path / "sp-7"), "head": None, "source": "engine"})
+    home = tmp_path / "commands" / handle
+    home.mkdir(parents=True)
+    (home / "run.json").write_text(json.dumps({"folder": str(tmp_path / "sp-7"), "command": "echo prepared", "run_token": "t", **info}))
+    return handle
+
+
+def test_setup_crash_between_spawn_and_pid(tmp_path):
+    import time
+    world, agent, engine = setup_engine(tmp_path, "echo prepared")
+    launched(tmp_path, engine, pid=None, started=None, created=time.time(), launch_wait=30, launch_grace=5)
+    assert engine_step(engine).decision == Wait("setup")                    # may still be recorded: waited for, nothing started again
+    assert len(list((tmp_path / "commands").iterdir())) == 1
+    launched_again = json.loads((tmp_path / "commands" / "crashed" / "run.json").read_text())
+    launched_again["created"] = time.time() - 1000                           # past launch_wait + launch_grace: the command never ran
+    (tmp_path / "commands" / "crashed" / "run.json").write_text(json.dumps(launched_again))
+    assert label(engine_step(engine)) == ("setup", "failed")
+    assert label(engine_step(engine)) == ("setup", "started")               # a retry is safe
+
+
+def test_setup_lost_process_runs_again(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, "echo prepared")
+    launched(tmp_path, engine, pid=2 ** 22 - 1, pgid=2 ** 22 - 1, started="gone", created=0, launch_wait=30, launch_grace=5)
+    assert label(engine_step(engine)) == ("setup", "failed")
+    assert "lost" in setup_entries(tmp_path)[-1]["data"]["reason"]
+    assert label(engine_step(engine)) == ("setup", "started")
+    assert until_setup_done(engine).result == "ok"
+
+
+def test_setup_failure_tail(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, "seq 1 100; exit 3")
+    drive(engine, 3)
+    assert until_setup_done(engine).result == "failed"
+    tail = setup_entries(tmp_path)[-1]["data"]["tail"].splitlines()
+    assert tail == [str(n) for n in range(81, 101)]                         # `daemon.output_tail_lines` = 20
+    assert not (tmp_path / "sp-7" / ".singlepane" / "setup").exists()
+    (tmp_path / "again").mkdir()
+    world, agent, engine = setup_engine(tmp_path / "again", "seq 1 100; exit 3", extra="")
+    (tmp_path / "again" / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[daemon]\noutput_tail_lines = 5\n[repositories.{REPOSITORY}]\nsetup = "seq 1 100; exit 3"\n')
+    engine.loaded = settings.load(None, machine_file=tmp_path / "again" / "machine.toml")
+    drive(engine, 3)
+    until_setup_done(engine)
+    assert Journal(REPOSITORY, NUMBER, tmp_path / "again" / "state").read()[-1]["data"]["tail"].splitlines() == ["96", "97", "98", "99", "100"]
+
+
+def test_no_role_before_setup(tmp_path):
+    world, agent, engine = setup_engine(tmp_path, "exit 1")
+    drive(engine, 3)
+    for _ in range(3):
+        until_setup_done(engine)
+        assert label(engine_step(engine)) == ("setup", "started")
+        engine_step(engine)
+    assert agent.started == [] and not [e for e in journal(tmp_path).read() if e.get("step") in ("worker", "merge base")]
+
+
+def test_setup_timeout(tmp_path):
+    import time
+    world, agent, engine = setup_engine(tmp_path, "sleep 30", extra="")
+    (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[daemon]\nsetup_timeout = 1\n[repositories.{REPOSITORY}]\nsetup = "sleep 30"\n')
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    drive(engine, 3)
+    time.sleep(1.3)
+    handle = [e for e in journal(tmp_path).read() if e.get("handle")][-1]["handle"]
+    assert until_setup_done(engine).result == "failed"
+    assert "timeout" in setup_entries(tmp_path)[-1]["data"]["reason"]
+    for _ in range(100):
+        if engine.command.stop(handle) == "gone":                          # the group is killed
+            break
+        time.sleep(0.05)
+    assert engine.command.stop(handle) == "gone"
+
+
+def test_stop_during_setup(tmp_path):
+    import time
+    world, agent, engine = setup_engine(tmp_path, "trap '' TERM; sleep 30 & wait")
+    drive(engine, 3)
+    handle = [e for e in journal(tmp_path).read() if e.get("handle")][-1]["handle"]
+    assert [e for e in journal(tmp_path).read() if e.get("handle")][-1]["runs"] == "command"
+    time.sleep(0.4)
+    entries = journal(tmp_path).read()
+    stopping = {"stopping": [{"step": "setup", "handle": handle}]}
+    assert run.stop_handles(engine, entries, stopping, False) == ["signalled"]
+    journal(tmp_path).append({**stopping, "source": "owner"})
+    assert engine_step(engine).decision == Wait("stopping")
+    assert not setup_entries(tmp_path)
+    assert run.stop_handles(engine, entries, stopping, True) == ["signalled"]
+    for _ in range(100):
+        if run.stop_handles(engine, entries, stopping, False) == ["gone"]:
+            break
+        time.sleep(0.05)
+    assert run.stop_handles(engine, entries, stopping, False) == ["gone"]
