@@ -64,6 +64,7 @@ class World(existing.World):
 
 class Tracker(Recorded, existing.Tracker):
     kind = "Tracker"
+    statuses = {"queue": "queue"}       # event -> the tracker's status name, as the real trackers carry it
 
     def task(self, number):
         if number >= 100:                                   # a part of a split: queued, as `split task` wrote it

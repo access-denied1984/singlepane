@@ -272,12 +272,11 @@ def write_members(ctx, what):
     return Done("partial", {"failed": failed}, note=f"{len(failed)} of the epic's tasks were not written") if failed else Done("ok")
 
 
-PART_QUEUED, PART_HELD = "queue", "backlog"      # the events of the settings' statuses: a part that waits on no other part is queued, the others held
+PART_QUEUED = "queue"      # the event of the settings' status of a part: the queue itself holds a task back while a blocker is open, so a part that needs others is queued too
 
 
 def run_split(ctx, node):
-    """The parts enter the queue in order: a blocker for each of a part's `needs`, every task the split task blocks blocked by every part, the parts with
-    no `needs` queued and the others held, then the split task closed. Each write is read back; the ones that failed make the result `partial` (written
+    """The parts enter the queue in order: a blocker for each of a part's `needs`, every task the split task blocks blocked by every part, every part queued (one with `needs` waits on its blockers there), then the split task closed. Each write is read back; the ones that failed make the result `partial` (written
     again at the next step: what is already as wanted is skipped), and the split task stays open until every write stands."""
     tasks = split_tasks(ctx.entries)
     if not tasks:
@@ -299,9 +298,9 @@ def run_split(ctx, node):
 
     for number, blocker in edges:
         attempt(f"#{number} blocked by #{blocker}", lambda: ctx.tracker.add_blocker(number, blocker), lambda: blocker in ctx.tracker.blockers(number))
-    for part, task in zip(parts, tasks):
-        event = PART_HELD if task["needs"] else PART_QUEUED
-        attempt(f"#{part} status", lambda: ctx.tracker.set_status(part, event), lambda: ctx.tracker.task(part).status == getattr(ctx.tracker, "statuses", {}).get(event, event))
+    for part in parts:
+        attempt(f"#{part} status", lambda part=part: ctx.tracker.set_status(part, PART_QUEUED),
+                lambda part=part: ctx.tracker.task(part).status == ctx.tracker.statuses[PART_QUEUED])
     if failed:
         return Done("partial", {"tasks": parts, "failed": failed}, note=f"{len(failed)} writes of the split were not made")
     reason = "split into " + ", ".join(f"#{part}" for part in parts)

@@ -12,6 +12,7 @@ class Tracker:
         self.dependents = list(blocking)
         self.fail = fail            # a write that raises once: ("add_blocker", (number, blocker)) | ("set_status", number) | ("close", number)
         self.created = []
+        self.statuses = {"queue": "Queue", "backlog": "Backlog"}      # event -> the tracker's status name
 
     def split(self, number, tasks):
         if not self.created:
@@ -37,8 +38,9 @@ class Tracker:
 
     def set_status(self, number, event):
         self._maybe_fail(("set_status", number))
-        changed = self.status.get(number) != event
-        self.status[number] = event
+        status = self.statuses[event]
+        changed = self.status.get(number) != status
+        self.status[number] = status
         return changed
 
     def close(self, number, reason):
@@ -74,7 +76,7 @@ def test_split_moves_dependents_to_parts():
 def test_split_parts_queued_or_held():
     tracker = Tracker()
     run.run_split(ctx_for(tracker, tasks(None, [0], None)), "split task")
-    assert tracker.status == {100: run.PART_QUEUED, 101: run.PART_HELD, 102: run.PART_QUEUED}
+    assert tracker.status == {100: "Queue", 101: "Queue", 102: "Queue"}      # a part held by its needs waits in the queue, not in the backlog the owner unqueues to
 
 
 def test_split_closes_parent_with_parts():
@@ -97,7 +99,7 @@ def test_split_without_needs_runs_parts_in_parallel():
     tracker = Tracker()
     run.run_split(ctx_for(tracker, tasks(None, None, None)), "split task")
     assert tracker.edges == set()
-    assert set(tracker.status.values()) == {run.PART_QUEUED}
+    assert set(tracker.status.values()) == {"Queue"}
 
 
 def test_split_ignores_needs_that_name_no_part():
