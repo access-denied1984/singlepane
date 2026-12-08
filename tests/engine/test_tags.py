@@ -95,3 +95,35 @@ def test_pr_body_reads_by_tag():
     same = [{**e, "step": {"build": "worker", "verify": "checks", "critic": "reviewer"}[e["step"]]} for e in entries]
     assert pr_body.render("{summary}|{checks}|{review}", same, "h", task, "", 20, "/w", "/h", TASK) == body
     assert pr_body.render("{summary}", same, "h", task, "", 20, "/w", "/h", UNTAGGED) == "none\n"
+
+
+def tagged_flow(**by_node):
+    return SimpleNamespace(tags=lambda node: frozenset(by_node.get(node, ())))
+
+
+def test_epics_delivering_and_finished_read_the_tags(monkeypatch):
+    from singlepane.engine import epics
+    flow = tagged_flow(ship={"delivers", "final"})            # a node no registry knows by name
+    assert epics.delivering(flow, entry("ship", "ok"))
+    assert not epics.delivering(flow, entry("ship", "failed"))
+    assert not epics.delivering(flow, entry("merge", "ok"))
+    assert not epics.delivering(UNTAGGED, entry("ship", "ok"))
+    monkeypatch.setattr(epics, "pair", lambda engine, epic: ("master", "epic"))
+    monkeypatch.setattr(epics, "subject_id", lambda subject: 1)
+    monkeypatch.setattr(epics.targets, "ref_of", lambda *args: "master")
+    ctx = SimpleNamespace(flow=flow, entries=[{**entry("ship", "ok"), "head": "h"}], engine=SimpleNamespace(repository="r"), facts=SimpleNamespace(subject=1),
+                          local=lambda: False, git=SimpleNamespace(contains=lambda head, ref, flag: head == "h"),
+                          loaded=SimpleNamespace(repository_value=lambda repository, key: "origin"))
+    assert epics.finished(ctx)
+    ctx.flow = UNTAGGED
+    assert not epics.finished(ctx)
+
+
+def test_last_output_finds_a_codehost_node_by_its_kind(monkeypatch):
+    from singlepane.engine import epics, inbox
+    kinds = {"publish": "codehost", "worker": "role", "gate": "git"}
+    flow = SimpleNamespace(node_kind=lambda node: kinds.get(node))
+    monkeypatch.setattr(epics, "flow_of", lambda engine: flow)
+    engine = SimpleNamespace(loaded=SimpleNamespace(names=lambda table: ["worker"]))
+    entries = [entry("worker", "ok", replies=[]), entry("publish", "ok"), entry("gate", "ok")]
+    assert inbox.last_output(engine, entries).splitlines() == ["worker: ok {\"replies\": []}", "publish: ok"]

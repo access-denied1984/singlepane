@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import agents, api_json, refs, run
+from . import agents, api_json, epics, refs, run
 from .per import PER
 from .rounds import begun, last_ended
 from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
@@ -230,9 +230,9 @@ def last_output(engine, entries):
     if chosen:
         data = f" {json.dumps(chosen['data'], ensure_ascii=False)}" if chosen.get("data") else ""
         lines.append(f"{chosen['step']}: {chosen['result']}{data}")
-    latest = {}
+    latest, flow = {}, epics.flow_of(engine)
     for entry in entries[last_ended(entries) + 1:]:
-        if entry.get("step") in run.STEPS and run.STEPS[entry["step"]].kind == "codehost":
+        if "step" in entry and flow.node_kind(entry["step"]) == "codehost":
             latest[entry["step"]] = entry
     if chosen and "replies" in (chosen.get("data") or {}):
         lines += [f"{step}: {entry['result']}" for step, entry in latest.items()]
