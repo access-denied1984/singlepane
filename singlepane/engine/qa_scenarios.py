@@ -44,6 +44,16 @@ class Selection:
     errors: list[str] = field(default_factory=list)
 
 
+class _LiteralCompiler(Compiler):
+    """The library substitutes `<header>` with the header read as a regex: `(s)` stays unsubstituted, a lone `(` raises."""
+
+    def _interpolate(self, name, variable_cells, value_cells):
+        if name is not None:
+            for header, value in zip(variable_cells, value_cells):
+                name = name.replace(f"<{header['value']}>", value["value"])
+        return name
+
+
 def select(body: str, features: dict[str, str], subject_tag: str, live_tag: str) -> Selection:
     sel = Selection()
     wanted = {_tag(subject_tag), _tag(live_tag)}
@@ -109,8 +119,12 @@ def _read(sel: Selection, source: str, text: str, offset: int, wanted: set[str] 
     except ParserError as e:
         sel.errors.extend(_parse_errors(source, e, offset, inserted))
         return
+    # under the inserted Feature line, what is not a keyword parses as its description and would be dropped
+    if inserted and (stray := document["feature"]["description"].strip()):
+        sel.errors.append(f"{source}:{inserted + offset}: expected a scenario, got '{stray.splitlines()[0]}'")
+        return
     document["uri"] = source
-    for pickle in Compiler().compile(document):
+    for pickle in _LiteralCompiler().compile(document):
         if wanted is not None and not wanted <= {t["name"] for t in pickle["tags"]}:
             continue
         steps = [Step(_KEYWORDS.get(p["type"], "*"), _step_text(p)) for p in pickle["steps"]]

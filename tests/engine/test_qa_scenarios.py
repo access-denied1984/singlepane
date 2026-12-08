@@ -180,3 +180,40 @@ def test_section_with_its_own_tagged_feature_line():
     sel = select("## QA\n# note\n@x\nFeature: mine\n  Scenario: s\n    Then t\n", {}, SUBJECT, LIVE)
     assert sel.errors == []
     assert names(sel) == ["s"]
+
+
+@pytest.mark.parametrize("header", ["time (s)", "a(", "x+y", "[n"])
+def test_examples_header_is_substituted_literally(header):
+    text = feature(body=f"Scenario Outline: o <{header}>\n    Then <{header}>\n      | <{header}> |\n"
+                        f"    Examples:\n      | {header} |\n      | 5\\\\d |\n")
+    sel = select("", {"a.feature": text}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert names(sel) == ["o 5\\d"]
+    assert kinds(sel) == [("Then", "5\\d\n| 5\\\\d |")]
+
+
+@pytest.mark.parametrize("lead", ["Scenaro: typo\n  Then lost\n", "Given g\nThen lost\n"])
+@pytest.mark.parametrize("rest", ["", "\nScenario: fine\n  Then t\n"])
+def test_section_text_before_the_first_scenario_is_error(lead, rest):
+    sel = select(f"intro\n## QA\n\n# note\n{lead}{rest}", {}, SUBJECT, LIVE)
+    assert len(sel.errors) == 1 and sel.errors[0].startswith("body:5:"), sel.errors
+    assert sel.scenarios == []
+
+
+def test_description_under_an_own_feature_line_is_allowed():
+    sel = select("## QA\nFeature: mine\n  What it is about.\n  Scenario: s\n    Then t\n", {}, SUBJECT, LIVE)
+    assert sel.errors == []
+    assert names(sel) == ["s"]
+
+
+@pytest.mark.parametrize("body, features, where", [
+    ("x\n## QA\n\nScenario: lonely\n  Given g\n", {}, "body:4:"),
+    ("## QA\n# note\n@a\nScenario: lonely\n  Given g\n", {}, "body:4:"),
+    ("## QA\nFeature: mine\n  Scenario: lonely\n    Given g\n", {}, "body:3:"),
+    ("", {"a.feature": feature(body="Scenario: lonely\n    Given g\n")}, "a.feature:3:"),
+    ("", {"a.feature": feature(body="Scenario Outline: lonely\n    Given <v>\n    Examples:\n      | v |\n      | 1 |\n")},
+     "a.feature:7:"),
+])
+def test_no_then_error_names_the_line(body, features, where):
+    sel = select(body, features, SUBJECT, LIVE)
+    assert len(sel.errors) == 1 and sel.errors[0].startswith(where), sel.errors

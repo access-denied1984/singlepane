@@ -7,7 +7,7 @@ name = "singlepane"
 version = "0.1.0"
 description = "Runs tracker cards with separate agent role sessions under the subscription limits."
 requires-python = ">=3.11"
-dependencies = ["gherkin-official"]
+dependencies = ["gherkin-official>=43.1"]
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist", "jsonschema>=4"]
