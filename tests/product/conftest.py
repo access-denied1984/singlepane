@@ -30,7 +30,7 @@ def pytest_make_collect_report(collector):
     report = yield
     for item in report.result or []:
         marks = {mark.name for mark in item.iter_markers()}
-        if "target" in marks and not any(m.startswith("task-") and m[5:].isdigit() for m in marks):
+        if {"feature_example", "target"} <= marks and not any(m.startswith("task-") and m[5:].isdigit() for m in marks):
             report.outcome, report.longrepr = "failed", f"{item.nodeid}: a @target example needs a @task-<n> tag"
             report.result = []
             break

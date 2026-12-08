@@ -147,6 +147,19 @@ def test_only_feature_examples_are_deselected_by_tag(loader, args):
     loader.run_loader(*args).assert_outcomes(passed=1, deselected=1)
 
 
+def test_target_mark_outside_the_features_needs_no_task(loader):
+    (loader.path / "tests" / "product" / "test_other.py").write_text(
+        "import pytest\n\n@pytest.mark.target\ndef test_marked_elsewhere():\n    pass\n")
+    loader.run_loader().assert_outcomes(passed=1)
+
+
+def test_deselection_holds_when_the_run_starts_above_the_folder(loader):
+    """The normal command names no folder: `testpaths = ["tests"]`, so the conftest loads during the collection."""
+    loader.makeini("[pytest]\naddopts = -p no:cacheprovider\ntestpaths = tests\n")
+    loader.feature("l.feature", GOOD + "  @live\n  Scenario: outside\n    Given a bound step\n")
+    loader.runpytest_subprocess("-p", "no:xdist").assert_outcomes(passed=1, deselected=1)
+
+
 def test_loader_runs_in_normal_command():
     paths = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["testpaths"]
     assert any(p == "tests" or p == "tests/product" for p in paths)
