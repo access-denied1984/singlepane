@@ -1,7 +1,8 @@
 """Replay of a round onto a scheme: the path the journal walked, from the journal alone.
 
 An entry whose node is a node of the scheme is a visit; a node visited again cuts the path back to it. The owner's `stop` ends the replay,
-`retry` cuts the path back to its node and zeroes its visits. An entry with `via` is an excursion for an interrupt: no visit, no cut, it
+`retry` cuts the path back to its node and zeroes its visits.
+An entry with a `token` belongs to that branch of a fork; the replay of the main token ignores it, and `view(token)` is the replay of one branch. An entry with `via` is an excursion for an interrupt: no visit, no cut, it
 only counts for `fired`. The owner's answer at the `on_limit` ask of a node zeroes that node's visits. Every other entry (torn, unknown, `started`, `asked`, `scheme`, ...) is ignored.
 """
 from dataclasses import dataclass
@@ -28,8 +29,8 @@ class Visit:
 
 
 class Replay:
-    def __init__(self, scheme, entries, live):
-        self.scheme, self.live = scheme, live
+    def __init__(self, scheme, entries, live, token=""):
+        self.scheme, self.live, self.token = scheme, live, token
         self.entries: list[dict] = entries
         self.path: list[Visit] = []
         self.ended: str | None = None
@@ -38,7 +39,37 @@ class Replay:
         self._fired: dict[str, int] = {}
         self._aborted: set[str] = set()      # nodes aborted since their previous entry
         self._abort_open = ""                # the node of the last `aborted` while no result has followed it
+        self._owners = self._tokens()
         self._walk()
+
+    def _tokens(self) -> list[str]:
+        """The token of each entry: its `token`; a `retry` without one belongs to the token that last journalled its node."""
+        owner: dict[str, str] = {}
+        out = []
+        for entry in self.entries:
+            node = self.node_of(entry) if isinstance(entry, dict) else None
+            token = entry.get("token") if isinstance(entry, dict) else None
+            if not self._branch(token):
+                token = ""
+            if isinstance(entry, dict) and entry.get("action") == RETRY and not token:
+                token = owner.get(node, "")
+            elif token and node:
+                owner[node] = token
+            out.append(token)
+        return out
+
+    def _branch(self, token) -> bool:
+        """Whether `token` names a branch of the scheme (`<fork id>/<edge id>`); any other value is no token."""
+        fork, _, edge = token.partition("/") if isinstance(token, str) else ("", "", "")
+        return fork in self.scheme.nodes and self.scheme.nodes[fork].kind == "fork" and any(
+            e.from_ == fork and e.id == edge for e in self.scheme.edges)
+
+    def view(self, token: str) -> "Replay":
+        """The replay of one branch: the main path up to the fork visit (the last main visit), then the entries of `token` after it."""
+        cut = self.path[-1].index if self.path else -1
+        mine = [e for i, e in enumerate(self.entries)
+                if isinstance(e, dict) and ((self._owners[i] == "" and i <= cut) or (self._owners[i] == token and i > cut))]
+        return Replay(self.scheme, mine, self.live, token)
 
     def _walk(self):
         for index, entry in enumerate(self.entries):
@@ -48,6 +79,8 @@ class Replay:
             if entry.get("action") == STOP:
                 self.ended = STOPPED
                 return
+            if self._owners[index] not in ("", self.token):
+                continue
             if isinstance(entry.get("aborted"), str):
                 self._aborted.add(entry["aborted"])
                 self._abort_open = entry["aborted"]
