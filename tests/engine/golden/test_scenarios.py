@@ -21,6 +21,8 @@ LOCAL_NAMES = ["usual", "checks-changed", "merge-behind", "merge-changed", "chec
 
 EPIC_NAMES = ["usual", "members-not-ready-then-ready", "merge-behind", "merge-changed", "checks-changed", "base-conflict-retry", "base-conflict-stop",
               "tasks-status-partial-then-ok", "close-tasks-limit-more", "owner-no", "owner-stop"]
+EPIC_WORKFLOWS = {"epic local": EPIC_NAMES, "epic": [*EPIC_NAMES, "push-moved"]}      # the epic over the code host has the push of the branch too
+EVERY_EPIC = [(workflow, name) for workflow, names in EPIC_WORKFLOWS.items() for name in names]
 
 
 PR_NAMES = {
@@ -132,23 +134,27 @@ def test_every_fake_method_a_task_local_scenario_calls_has_a_line_in_recordings(
     assert [name for name in sorted(called) if f"`{name}`" not in text] == []
 
 
-def test_the_scenarios_of_epic_local_are_the_ones_the_card_names():
-    assert [s.name for s in scenarios_epic.SCENARIOS] == EPIC_NAMES
-    assert all(s.workflow == "epic local" and 5 <= len(s.moves) <= 24 for s in scenarios_epic.SCENARIOS)
+@pytest.mark.parametrize("workflow", EPIC_WORKFLOWS)
+def test_the_scenarios_of_an_epic_workflow_are_the_ones_the_card_names(workflow):
+    found = scenarios_epic.scenarios(workflow)
+    assert [s.name for s in found] == EPIC_WORKFLOWS[workflow]
+    assert all(s.workflow == workflow and 5 <= len(s.moves) <= 24 for s in found)
 
 
-@pytest.mark.parametrize("name", EPIC_NAMES)
-def test_every_epic_local_scenario_replays_to_its_committed_journal(name):
-    scenario = next(s for s in scenarios_epic.SCENARIOS if s.name == name)
-    assert committed(name, "epic local"), f"{name}: no committed journal"
-    assert project(play(scenario)) == project(committed(name, "epic local"))
+@pytest.mark.parametrize("workflow,name", EVERY_EPIC)
+def test_every_epic_scenario_replays_to_its_committed_journal(workflow, name):
+    scenario = next(s for s in scenarios_epic.scenarios(workflow) if s.name == name)
+    assert committed(name, workflow), f"{workflow}/{name}: no committed journal"
+    assert project(play(scenario)) == project(committed(name, workflow))
 
 
-def test_every_route_of_the_frozen_epic_local_workflow_occurs():
-    """The routes, but one limit: the card names `close tasks`; the limits of `merge base` and `tasks status: done` are those of `task`."""
-    entries = [e for name in EPIC_NAMES for e in committed(name, "epic local")]
-    for key, target in oracle.workflow("epic local").on.items():
-        if key.endswith("round limit") and not key.startswith("close tasks"):
+@pytest.mark.parametrize("workflow", EPIC_WORKFLOWS)
+def test_every_route_of_the_frozen_epic_workflow_occurs(workflow):
+    """The routes, but the limits: the card names `close tasks`; the limits of `merge base` and `tasks status: done` are those of `task`; and `push: changed`
+    (the owner's yes on a push: the epic has none)."""
+    entries = [e for name in EPIC_WORKFLOWS[workflow] for e in committed(name, workflow)]
+    for key, target in oracle.workflow(workflow).on.items():
+        if (key.endswith("round limit") and not key.startswith("close tasks")) or key == "push: changed":
             continue
         step, _, result = key.rpartition(": ") if ": " in key else (key, "", "")
         assert any(e.get("asked") == key or (e.get("step") == step and e.get("result") == result) for e in entries), key
@@ -156,18 +162,25 @@ def test_every_route_of_the_frozen_epic_local_workflow_occurs():
             assert any(e.get("step") == step and e.get("answer") == option for e in entries), (key, option)
 
 
-def test_every_started_of_epic_local_has_a_result():
-    for name in EPIC_NAMES:
-        entries = committed(name, "epic local")
-        started = [e["started"] for e in entries if "started" in e]
-        done = {e["step"] for e in entries if "step" in e} | {e["aborted"] for e in entries if "aborted" in e}
-        assert all(step in done for step in started), name
+def test_the_epic_over_the_code_host_opens_a_pr_and_merges_it():
+    entries = committed("usual", "epic")
+    assert [e["result"] for e in entries if e.get("step") in ("open PR", "merge")] == ["ok", "ok"]
+    assert {e.get("step") for e in entries if "step" in e} >= {"push", "checks", "open PR", "merge"}
 
 
-def test_every_fake_method_an_epic_local_scenario_calls_has_a_line_in_recordings():
+@pytest.mark.parametrize("workflow,name", EVERY_EPIC)
+def test_every_started_of_an_epic_workflow_has_a_result(workflow, name):
+    entries = committed(name, workflow)
+    started = [e["started"] for e in entries if "started" in e]
+    done = {e["step"] for e in entries if "step" in e} | {e["aborted"] for e in entries if "aborted" in e}
+    assert all(step in done for step in started), (workflow, name)
+
+
+@pytest.mark.parametrize("workflow", EPIC_WORKFLOWS)
+def test_every_fake_method_an_epic_scenario_calls_has_a_line_in_recordings(workflow):
     text = (HERE / "RECORDINGS.md").read_text()
     called = set()
-    for scenario in scenarios_epic.SCENARIOS:
+    for scenario in scenarios_epic.scenarios(workflow):
         called |= world.calls_of(scenario)
     assert [name for name in sorted(called) if f"`{name}`" not in text] == []
 
@@ -227,7 +240,7 @@ def test_every_fake_method_a_scenario_calls_has_a_line_in_recordings():
 
 def test_the_source_of_the_journals_is_a_commit_per_workflow():
     lines = (corpus.JOURNALS / "SOURCE").read_text().splitlines()
-    for workflow in ("task", "task local", "pr review", "pr comments", "mention"):
+    for workflow in ("task", "task local", "epic local", "epic", "pr review", "pr comments", "mention"):
         assert any(re.fullmatch(workflow + r" [0-9a-f]{40}", line) for line in lines), workflow
 
 
