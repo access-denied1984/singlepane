@@ -133,26 +133,28 @@ export function register(PAGES, { el, button, guard, show }) {
   PAGES.report = {
     tab: "report", lists: true, title: () => t("page.report"),
     async render(root) {
+      const again = () => PAGES.report.render(root);      // a new read of the page, not a second write of this one
       const load = async () => {
         if (period === "custom" && !custom) period = "week";
         const [from, to] = range();
         let found = null, failed = null;
         try { found = await SP.get("/api/report?from=" + ymd(from) + "&to=" + ymd(to)); } catch (error) { failed = error; }
-        const step = (change) => () => guard(() => { offset += change; return load(); });
+        const step = (change) => () => guard(() => { offset += change; return again(); });
         const arrows = period === "custom";
         root.replaceChildren(
           el("ion-segment", { value: period, onionChange: (event) => guard(async () => {
             const value = event.detail.value;
             if (value === period) return;
-            if (value === "custom") { await pick(load); return; }
-            period = value; offset = 0; await load();
+            if (value === "custom") { await pick(again); return; }
+            period = value; offset = 0; await again();
           }) }, ["day", "week", "month", "custom"].map((name) => el("ion-segment-button", { value: name }, el("ion-label", {}, el("span", {}, PERIODS[name]()))))),
           el("div", { class: "row" },
             el("ion-button", Object.assign({ "data-nav": "prev", fill: "clear", onclick: step(-1) }, arrows ? { disabled: "" } : {}), el("ion-icon", { slot: "icon-only", name: "chevron-back" })),
-            el("span", { "data-range": "", onclick: () => { if (arrows) guard(() => pick(load)); } }, rangeText()),
+            el("span", { "data-range": "", onclick: () => { if (arrows) guard(() => pick(again)); } }, rangeText()),
             el("ion-button", Object.assign({ "data-nav": "next", fill: "clear", onclick: step(1) }, arrows || offset >= 0 ? { disabled: "" } : {}), el("ion-icon", { slot: "icon-only", name: "chevron-forward" }))),
           // A read that failed takes the figures' place: the page root still holds what was drawn before, maybe by another tab.
-          ...(failed ? [block(t("report.failed"), "", el("p", { class: "muted" }, failed.message))]
+          ...(failed ? [block(t("report.failed"), "", [el("p", { class: "muted" }, failed.message),
+              failed.status ? el("p", { class: "muted" }, t("api.http_error", { status: failed.status })) : null].filter(Boolean))]
             : [...done(found), ...limits(found), ...stuck(found), more(found)].filter(Boolean)));
       };
       await load();

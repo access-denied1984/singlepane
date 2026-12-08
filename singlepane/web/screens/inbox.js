@@ -63,7 +63,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
       count(items);
       const item = items.find((one) => one.qid === qid);
       if (!item) {
-        footer(null);
+        footer(null, root);
         root.replaceChildren(el("p", { class: "muted" }, t("inbox.already_answered")));
         return;
       }
@@ -107,7 +107,7 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
       asked ? radio(OWN, t("inbox.own_answer")) : null);
 
       sync();
-      footer(send);
+      footer(send, root);
       root.replaceChildren(...[
         el("ion-list", { inset: "true" },
           el("ion-item", {}, el("ion-label", {}, el("h2", {}, item.title), el("p", {}, item.ref + " · " + item.step), epicLine(row))),
