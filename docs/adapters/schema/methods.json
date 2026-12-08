@@ -203,6 +203,32 @@
     }
    }
   },
+  "create_task": {
+   "params": {
+    "title": {
+     "type": "string"
+    },
+    "body": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "integer"
+   }
+  },
+  "attach": {
+   "params": {
+    "parent": {
+     "type": "integer"
+    },
+    "child": {
+     "type": "integer"
+    }
+   },
+   "result": {
+    "type": "boolean"
+   }
+  },
   "mentions": {
    "params": {
     "me": {

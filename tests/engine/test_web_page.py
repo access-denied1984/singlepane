@@ -335,6 +335,18 @@ def test_now_groups_by_epic_with_the_asking_rows_first(tasks_screen):
     assert tasks_screen["tap_opens"] == ["task", "o/r#3"]
 
 
+def test_the_queue_names_what_the_order_leaves_out(tasks_screen):
+    shown = tasks_screen["picked_text"]
+    assert "Not in the order" in shown and "o/r#20" in shown and "left out" in shown
+    assert "o/r#21" in shown and "no open task" in shown
+    assert "Not in the order" not in tasks_screen["queue_text"]
+
+
+def test_moving_rows_under_the_order_sends_the_rows_moved(tasks_screen):
+    assert tasks_screen["picked_reorder_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#4", "o/r#6"]}]
+    assert tasks_screen["picked_top_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#6"]}]
+
+
 def test_a_row_without_a_step_leaves_no_empty_part(tasks_screen):
     assert tasks_screen["no_step_line"].startswith("o/r#3 · ") and "·  ·" not in tasks_screen["no_step_line"]
 
