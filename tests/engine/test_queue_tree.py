@@ -15,8 +15,8 @@ def plain(*numbers, **counts):
     return [QueueEntry("task", task=row(n, **counts.get(f"t{n}", {}))) for n in numbers]
 
 
-def node(number, state="open", open_blockers=None, total=None, blockers=None, members=(), outside=False):
-    return Node(number, f"task {number}", state, (), f"u{number}", open_blockers, total, blockers, members, outside)
+def node(number, state="open", open_blockers=None, total=None, blockers=None, members=(), outside=False, epic=False):
+    return Node(number, f"task {number}", state, (), f"u{number}", open_blockers, total, blockers, members, outside, epic)
 
 
 def tree(*nodes, entries=None):
@@ -139,7 +139,7 @@ def test_blockers_due_cases(given, due):
 
 
 def test_blockers_due_skips_an_epic():
-    assert qt.blockers_due(tree(node(9, members=(1,)), node(1, open_blockers=0))) == []
+    assert qt.blockers_due(tree(node(9, members=(1,), epic=True), node(1, open_blockers=0))) == []
 
 
 def test_unknown_blockers_fail_closed():
@@ -210,7 +210,6 @@ def test_closed_node_blockers_are_not_outside_due():
     assert qt.outside_due(tree(node(1, "closed", blockers=(9,)))) == []
 
 
-@pytest.mark.xfail(strict=True, reason="a tree node does not say it is an epic: an epic without members reads as a plain task")
 def test_ordered_matches_queued_tasks_for_an_epic_without_members():
     world = World([("epic", 9), ("task", 4)], {}, {"9": []})
     assert qt.ordered(world.tree()) == works_on.queued_tasks(world.queue_tracker())

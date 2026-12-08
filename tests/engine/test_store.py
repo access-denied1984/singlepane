@@ -84,6 +84,14 @@ def test_tree_round_trip(tmp_path):
     assert store.decode_tree(store.encode_tree(tree())) == tree()
 
 
+def test_node_epic_flag_round_trips_and_an_old_node_is_no_epic():
+    empty = store.Node(9, "empty", "open", (), "u", None, None, None, (), False, True)
+    assert store.decode_tree(store.encode_tree(store.QueueTree((9,), {9: empty}, 0))).nodes[9].epic is True
+    old = store.encode_tree(store.QueueTree((9,), {9: empty}, 0))
+    del old["nodes"]["9"]["epic"]
+    assert store.decode_tree(old).nodes[9].epic is False
+
+
 def test_file_without_queues_loads_empty(tmp_path):
     put(tmp_path, json.dumps({"version": 2, "references": {}, "epics": {}, "tasks": {}}))
     assert store.load(tmp_path).queues == {}

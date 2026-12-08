@@ -1,5 +1,5 @@
 """The queue tree as pure functions: no reads, no clock. The tree is `store.QueueTree`; the engine reads the tracker and hands
-the rows over. An epic is a node with members (a tracker lists every member of an epic, closed ones too, so an epic has some)."""
+the rows over. An epic is a node with `epic` set."""
 from dataclasses import replace
 
 from .store import Node, QueueTree
@@ -32,7 +32,7 @@ def build(entries, members, kept, now):
             continue
         number = _number(entry.epic.id)
         rows = members.get(entry.epic.id)
-        if number is None or (not rows and not (rows is None and old.get(number) and old[number].members)):
+        if number is None or (rows is None and not (old.get(number) and old[number].epic)):
             continue
         if rows is None:    # the members were not read: the kept ones stay
             held = old[number]
@@ -42,7 +42,8 @@ def build(entries, members, kept, now):
                     nodes.setdefault(member, old[member])
         else:
             epic = entry.epic
-            nodes[number] = Node(number, epic.title, epic.state, (), epic.updated, None, None, None, tuple(t.number for t in rows))
+            nodes[number] = Node(number, epic.title, epic.state, (), epic.updated, None, None, None, tuple(t.number for t in rows),
+                                 epic=True)
             for task in rows:
                 nodes.setdefault(task.number, _node(task, old.get(task.number)))
         roots.append(number)
@@ -55,7 +56,7 @@ def build(entries, members, kept, now):
 def blockers_due(tree):
     """The open nodes whose blockers must be read: counted open blockers not read yet, or no count at all (due at every poll)."""
     return [n.number for n in tree.nodes.values()
-            if n.state == "open" and not n.outside and not n.members
+            if n.state == "open" and not n.outside and not n.epic
             and (n.open_blockers is None or (n.open_blockers > 0 and n.blockers is None))]
 
 
@@ -123,7 +124,7 @@ def ordered(tree):
     numbers, epics, plain, slots = [], {}, [], []
     for number in tree.entries:
         node = tree.nodes[number]
-        if not node.members:
+        if not node.epic:
             plain.append(number)
             slots.append(len(numbers))
             numbers.append(None)
