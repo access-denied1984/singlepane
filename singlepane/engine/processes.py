@@ -10,9 +10,11 @@ CLI's name of it), `{effort}` `{folder}` `{prompt}` `{role}` `{provider}` and th
 `{config_dir}`) are replaced in each argument, so a prompt needs no quoting; `{permission_mode}` is the role's `write_args`
 or `read_args` as one word, and the argument `{sandbox_args}` is replaced by those arguments, one word each.
 """
+import hashlib
 import json
 import logging
 import os
+import secrets
 import shlex
 import signal
 import subprocess
@@ -65,6 +67,39 @@ def write_json(path, value):
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
         json.dump(value, out)
     os.replace(out.name, path)
+
+
+HIDDEN_FILE = "hidden.json"
+
+
+def _digest(salt, value):
+    return hashlib.sha256((salt + value).encode()).hexdigest()
+
+
+def write_hidden(home, env):
+    """`<home>/hidden.json` (mode 0600): for each name of `env` a salt and sha256(salt + value), so a later reader can tell that a value
+    is the one the role was given without the file holding it."""
+    found = {}
+    for name, value in env.items():
+        salt = secrets.token_hex(16)
+        found[name] = {"salt": salt, "sha256": _digest(salt, value)}
+    path = Path(home) / HIDDEN_FILE
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as out:
+        json.dump(found, out)
+
+
+def hidden_unchanged(home, env):
+    """Whether `env` (name -> value now) still holds, for every name `<home>/hidden.json` lists, the value the role was given. No file:
+    nothing was given, so nothing changed; a file that cannot be read counts as changed."""
+    path = Path(home) / HIDDEN_FILE
+    if not path.exists():
+        return True
+    try:
+        given = json.loads(path.read_text())
+        return all(name in env and _digest(entry["salt"], env[name]) == entry["sha256"] for name, entry in given.items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def process_start(pid):
@@ -317,6 +352,8 @@ class ProcessAgent:
         handle = handle or uuid.uuid4().hex
         home = self.state / handle
         home.mkdir(parents=True)               # FileExistsError: the handle is used
+        if env:
+            write_hidden(home, env)            # what the role was given, as hashes: its result is checked against them
         info = {"pid": None, "started": None, "folder": folder, "role": role, "model": model,
                 **new_launch(self.launch_wait, self.launch_grace, self.clock)}
         write_json(home / "agent.json", info)     # before the process: a start cut off here is a lost agent, not a second one
@@ -395,6 +432,14 @@ class ProcessAgent:
         finally:
             found.close()
 
+    @staticmethod
+    def hide(done, hidden):
+        from .settings_view import redact_all
+        if not hidden:
+            return done
+        data = redact_all(done["data"], hidden)
+        return {**done, "data": data, "session": redact_all(done["session"], hidden) if isinstance(done.get("session"), str) else done.get("session")}
+
     def stop(self, handle, force=False):
         """`gone`, `signalled` or `unknown` (the port, singlepane/engine/agent.py); a handle never started has nothing to stop."""
         try:
@@ -403,11 +448,14 @@ class ProcessAgent:
             return "gone"
         return stop_run(info, force, self.clock())
 
-    def result(self, handle) -> AgentResult:
+    def result(self, handle, hidden=()) -> AgentResult:
+        """The result; `data` and `session` have every form of every `hidden` value masked before `result.json` is written (and
+        again when it is read)."""
+        hidden = [text for text in hidden if text]
         home = self.state / handle
         stored = home / "result.json"
         if stored.exists():
-            return json.loads(stored.read_text())
+            return self.hide(json.loads(stored.read_text()), hidden)
         if self.poll(handle) != FINISHED:
             raise RuntimeError(f"agent {handle} is still running")
         info = json.loads((home / "agent.json").read_text())
@@ -419,7 +467,7 @@ class ProcessAgent:
             tail = (home / "err.txt").read_text(errors="replace")[-200:].strip()
             reason = (LOST_CAPTURE if info.get("capture") else "agent was killed or lost") if code is None else f"agent exited with code {code}"
             verdict, data = FAILED, {"reason": reason + (f": {tail}" if tail else "")}
-        done = {"verdict": verdict, "data": data, "session": session, "usage": usage}
+        done = self.hide({"verdict": verdict, "data": data, "session": session, "usage": usage}, hidden)
         with tempfile.NamedTemporaryFile("w", dir=home, delete=False) as handle_out:
             json.dump(done, handle_out)
         os.replace(handle_out.name, stored)

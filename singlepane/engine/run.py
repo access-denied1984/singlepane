@@ -45,7 +45,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, epics, guard, probe, providers, refs, settings, skills, targets
+from . import agents, epics, guard, probe, processes, providers, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import flow as flow_module
@@ -1186,6 +1186,9 @@ def answered(data, snapshot):
     return {**data, "replies": kept, **({"dropped": dropped} if dropped else {})}
 
 
+WITHHELD_REASON = "the live-check values changed before the result was read; the output is withheld"
+
+
 def role_recover(ctx, step, started):
     begun = [e for e in started if e.get("handle")]
     if not begun:
@@ -1198,7 +1201,17 @@ def role_recover(ctx, step, started):
         return None             # the engine died before the agent was started: nothing runs under this handle
     if state != FINISHED:
         return Pending(f"agent {info['handle']} is running")
-    found = ctx.agent.result(info["handle"])
+    try:
+        values = live_check_env(ctx, step)        # read again on every read of the result, also after a restart
+    except LiveCheckError:
+        values = None
+    home = getattr(ctx.agent, "home", None)
+    if values is None or (home is not None and not processes.hidden_unchanged(home(info["handle"]), values)):
+        return Done("failed", {"reason": WITHHELD_REASON}, info.get("head"), "role", None, None, info.get("model"))     # nothing of the output is read
+    try:
+        found = ctx.agent.result(info["handle"], hidden=list(values.values())) if values else ctx.agent.result(info["handle"])
+    except AgentError as error:
+        return Done("failed", {"reason": str(error)}, info.get("head"), "role", None, None, info.get("model"))
     verdict, data, head = found["verdict"], found["data"], info.get("head")
     if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
@@ -1398,6 +1411,17 @@ def stop_handles(engine, entries, stopping, force):
     return [STOPPERS[runs_of(entries, item["step"], item["handle"])](engine, item["handle"], force) for item in stopping["stopping"]]
 
 
+def redacted(ctx, step, data):
+    """`data` of a step with the live-check values of its role masked: the adapter did it already, this is the journal's own check."""
+    if not isinstance(data, dict):
+        return data
+    try:
+        values = [text for text in live_check_env(ctx, step).values() if text]
+    except LiveCheckError:
+        return data
+    return settings_view.redact_all(data, values) if values else data
+
+
 def record(ctx, step, done):
     head = done.head if done.head is not None else ctx.fresh_head()
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
@@ -1406,7 +1430,7 @@ def record(ctx, step, done):
     if per := ctx.per(head):
         entry["per"] = per
     if done.data:
-        entry["data"] = done.data
+        entry["data"] = redacted(ctx, step, done.data)
     if done.session:
         entry["session"] = done.session
     if done.usage:

@@ -3,6 +3,7 @@
 The role writes `.singlepane/result.json` in its folder: `{"verdict": "...", "data": {...}}`. An agent that left no
 such file, an invalid one, or ended badly has the verdict `failed`, with the reason in `data["reason"]`.
 """
+from collections.abc import Iterable
 from typing import Literal, Protocol, TypedDict
 
 RESULT_FILE = ".singlepane/result.json"
@@ -37,8 +38,9 @@ class Agent(Protocol):
         started: the adapter keeps its state before the process begins, so nothing runs under an unknown handle."""
         ...
 
-    def result(self, handle: str) -> AgentResult:
-        """The result of a finished agent; the same answer on every call."""
+    def result(self, handle: str, hidden: Iterable[str] = ()) -> AgentResult:
+        """The result of a finished agent; the same answer on every call. Every form of each `hidden` value (raw and JSON-escaped; in text
+        and dict keys) is masked in `data` before the result is stored (an adapter that cannot raises `AgentError("hidden not supported")`)."""
         ...
 
     def stop(self, handle: str, force: bool = False) -> Stopped:
