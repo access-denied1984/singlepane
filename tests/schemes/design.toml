@@ -1,0 +1,126 @@
+# The design workflow: an architect drafts a plan, a command checks it, a critic judges it, the tasks are made.
+start = "architect"
+
+[nodes.architect]
+kind = "role"
+role = "architect"
+
+[nodes.plan-check]
+kind = "command"
+run = ["plan-check"]
+repeat = "safe"
+max_visits = 3
+on_limit = "stuck"
+
+[nodes.critic]
+kind = "role"
+role = "critic"
+
+[nodes."owner yes"]
+kind = "ask"
+text = "The critic agrees with the plan. Make the tasks?"
+options = ["yes", "no"]
+
+[nodes.stuck]
+kind = "ask"
+text = "The design does not converge. Another round?"
+options = ["one more round", "stop"]
+
+[nodes."make tasks"]
+kind = "action"
+do = "create_tasks"
+
+[nodes.designed]
+kind = "end"
+reason = "designed"
+
+[nodes.stopped]
+kind = "end"
+reason = "stopped"
+
+[edges."architect: done"]
+from = "architect"
+to = "plan-check"
+when = "result == 'done'"
+
+[edges."plan-check: ok"]
+from = "plan-check"
+to = "critic"
+when = "result == 'ok'"
+
+[edges."plan-check: failed"]
+from = "plan-check"
+to = "architect"
+return = true
+
+[edges."critic: repeats"]
+from = "critic"
+to = "stuck"
+when = "result == 'no_go' && repeats('critic', 'topic')"
+order = 1
+
+[edges."critic: no_go"]
+from = "critic"
+to = "architect"
+when = "result == 'no_go'"
+order = 2
+return = true
+
+[edges."critic: go with owner"]
+from = "critic"
+to = "owner yes"
+when = "result == 'go' && setting('design.owner_yes') == 'true'"
+order = 3
+
+[edges."critic: go"]
+from = "critic"
+to = "make tasks"
+when = "result == 'go'"
+order = 4
+
+[edges."owner yes: yes"]
+from = "owner yes"
+to = "make tasks"
+when = "result == 'yes'"
+
+[edges."owner yes: no"]
+from = "owner yes"
+to = "architect"
+when = "result == 'no'"
+return = true
+
+[edges."stuck: more"]
+from = "stuck"
+to = "architect"
+when = "result == 'one more round'"
+return = true
+
+[edges."stuck: stop"]
+from = "stuck"
+to = "stopped"
+when = "result == 'stop'"
+
+[edges."make tasks: ok"]
+from = "make tasks"
+to = "designed"
+when = "result == 'ok'"
+
+[edges."architect: else"]
+from = "architect"
+to = "@owner"
+
+[edges."critic: else"]
+from = "critic"
+to = "@owner"
+
+[edges."owner yes: else"]
+from = "owner yes"
+to = "@owner"
+
+[edges."stuck: else"]
+from = "stuck"
+to = "@owner"
+
+[edges."make tasks: else"]
+from = "make tasks"
+to = "@owner"
