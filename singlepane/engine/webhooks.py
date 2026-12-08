@@ -58,6 +58,8 @@ class Concerns:
     branches: tuple = ()        # branches: the references whose PR is on one
     heads: tuple = ()           # commits: the references whose head is one
     targets: tuple = ()         # branches: the references that deliver into one
+    epics: tuple = ()           # epic numbers: their members are read again
+    dependencies: tuple = ()    # issue numbers: their blockers are read again
     discover: bool = False      # a reference may be new (a task queued, a PR opened, a mention): the sources are asked, not only the known read
     poll: bool = False          # the whole repository is polled once
 
@@ -75,7 +77,12 @@ def issue(payload):
 
 
 def sub_issue(payload):
-    return Concerns(tasks=_numbers(payload.get("parent_issue"), payload.get("sub_issue"), payload.get("issue")), discover=True)
+    return Concerns(tasks=_numbers(payload.get("sub_issue"), payload.get("issue")), epics=_numbers(payload.get("parent_issue")), discover=True)
+
+
+def issue_dependencies(payload):
+    """A blocked-by edge was added or removed: the blocked issue's blockers are read again (the blocking one's row does not change)."""
+    return Concerns(dependencies=_numbers(payload.get("blocked_issue")), discover=True)
 
 
 def comment(payload):
@@ -110,7 +117,7 @@ def push(payload):
 
 
 EVENTS = {
-    "issues": issue, "sub_issues": sub_issue, "issue_comment": comment,
+    "issues": issue, "sub_issues": sub_issue, "issue_dependencies": issue_dependencies, "issue_comment": comment,
     "pull_request": pull, "pull_request_review": pull, "pull_request_review_comment": pull, "pull_request_review_thread": pull,
     "check_run": head_of("check_run"), "check_suite": head_of("check_suite"), "status": commit_status,
     "push": push,
@@ -122,6 +129,7 @@ FORGEJO_EVENTS = {
     "push": push,
 }
 HOOK_EVENTS = tuple(EVENTS)         # what the repository's hook is asked to send
+NODE_EVENTS = ("issues", "sub_issues", "issue_dependencies")      # events that name tree nodes: the node is read, the sources are not (unless a task has no node)
 QUIET = ("ping",)                   # sent by GitHub to test a hook: nothing to read
 
 
@@ -199,6 +207,10 @@ def matches(found, works_on, known):
     """Whether the reference `known` (the daemon's `Known`) is one `found` concerns; `works_on` is its workflow's."""
     ref, facts, pr = known.ref, known.facts, known.pr
     if works_on in ("task", "epic") and ref.id.isdigit() and int(ref.id) in found.tasks:
+        return True
+    if works_on == "epic" and ref.id.isdigit() and int(ref.id) in found.epics:
+        return True
+    if works_on == "task" and ref.id.isdigit() and int(ref.id) in found.dependencies:
         return True
     number = int(ref.id) if works_on == "pr" and ref.id.isdigit() else (pr.number if pr is not None else getattr(facts, "pr", None))
     if number is not None and number in found.prs:

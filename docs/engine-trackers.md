@@ -271,12 +271,16 @@ with a valid signature (GitHub: `X-Hub-Signature-256`; Forgejo: `X-Forgejo-Signa
 
 | Event | Wakes |
 |---|---|
-| `issues`, `sub_issues` | the references of the task (and of its sub-issue); the sources are asked for new tasks |
+| `issues` | the references of the task; its node in the queue tree is read again (its blockers when its counts changed); a task with no node: the sources are asked |
+| `sub_issues` | the references of the task (and of its sub-issue); the epic's members are read again; an epic with no node: the sources are asked |
+| `issue_dependencies` | the references of the blocked task; its blockers are read again; a task with no node: the sources are asked |
 | `issue_comment` | the task's references, the PR's when it is a PR's comment; the sources are asked (a new mention) |
 | `pull_request`, `pull_request_sync`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | the references whose PR number or PR branch it is |
 | `check_run`, `check_suite`, `status` | the references whose head is the SHA |
 | `push` | the references whose target is the branch |
 | any other | one poll of that repository |
+
+A hook installed before `issue_dependencies` was listed does not get that event until `engine webhook on` is run again.
 
 With the webhook on, the daemon polls the repository only every `daemon.webhook_poll_interval`; at its start, and when the clock jumped
 more than twice that interval since the last poll, every repository is polled at once (cheap with the ETag cache).
