@@ -59,6 +59,17 @@ class Question:
 
 
 @dataclass(frozen=True)
+class Custom:
+    """An option of an ask that is no question: a button that answers with the engine action `action` and `text` as the owner's own answer."""
+    key: str                # "c:<n>", the n-th option of the ask
+    label: str
+    detail: str
+    recommended: bool
+    action: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Item:
     reference: str              # Ref.text()
     id: str                     # the reference's id; "0" for a notice of the daemon
@@ -76,47 +87,132 @@ class Item:
     question: Question | None = None    # a role's structured question, when its data holds a valid one
     recommended: str | None = None      # the option (a role's option id, or a key of the settings' ask) to show first
     kind: str = "question"              # "question", "merge" (a step of kind `ask` that delivers) or "notice" (a daemon's entry of journal 0)
+    reason: str | None = None           # why a role's ask is no question
+    custom: tuple = ()                  # the `Custom` options of such an ask
 
 
-def _bounded(value, longest):
-    return isinstance(value, str) and 0 < len(value) <= longest
+QUESTION_KEYS = ("question", "text", "ask", "prompt")
+OPTIONS_KEYS = ("options", "choices")
+ID_KEYS = ("id", "key", "value")
+LABEL_KEYS = ("label", "title", "text", "name")
+DETAIL_KEYS = ("detail", "description")
+NESTED_KEYS = ("data", "metadata", "question", "summary", "text", "ask")     # where a role puts the whole ask
 
 
-def _lines(value, longest):
-    """The tuple of lines of a `done` / `not_done` value (absent: none), or None when it is no list of bounded texts."""
-    if value is None:
-        return ()
-    return tuple(value) if isinstance(value, list) and all(_bounded(line, longest) for line in value) else None
+class _Unreadable(Exception):
+    """Why an ask is no question."""
+
+
+def _first(found, keys):
+    return next((found[key] for key in keys if found.get(key) is not None), None)
+
+
+def _json_in(value):
+    """`value`, or the JSON object a text holds (alone, fenced or among prose); None when there is none."""
+    if not isinstance(value, str):
+        return value if isinstance(value, dict) else None
+    for brace in re.finditer(r"\{", value):
+        try:
+            return json.JSONDecoder().raw_decode(value, brace.start())[0]
+        except (ValueError, RecursionError):
+            continue
+    return None
+
+
+def _holder(value, depth=3):
+    """The object of `value` that has the options, with the question and lines written beside it; None when none has."""
+    found = _json_in(value)
+    if found is None or any(key in found for key in OPTIONS_KEYS):
+        return found
+    for key in NESTED_KEYS if depth else ():
+        if (inner := _holder(found.get(key), depth - 1)) is not None:
+            beside = {k: found[k] for k in ("question", "done", "not_done", "recommended", "recommendation") if k in found and k != key}
+            return {**beside, **inner}
+    return None
+
+
+def _raw_options(ask):
+    """The options of an ask as a list of objects `{id, label, detail, recommended}`, whatever keys and form the role used."""
+    raw = _first(ask, OPTIONS_KEYS)
+    if isinstance(raw, dict):
+        raw = [{"id": key, **(one if isinstance(one, dict) else {"label": one})} for key, one in raw.items()]
+    if not isinstance(raw, list):
+        return None
+    named = _first(ask, ("recommended", "recommendation"))
+    found = []
+    for one in raw:
+        if isinstance(one, str):
+            one = {"label": one}
+        if not isinstance(one, dict):
+            found.append({})
+            continue
+        ident, detail, recommended = _first(one, ID_KEYS), _first(one, DETAIL_KEYS), one.get("recommended", False)
+        found.append({"id": ident, "label": _first(one, LABEL_KEYS), "detail": "" if detail is None else detail,
+                      "recommended": True if named is not None and named == ident else recommended})
+    return found
+
+
+def _bounded(loaded, value, setting, what):
+    if not (isinstance(value, str) and value):
+        raise _Unreadable(f"{what} is not a text")
+    if len(value) > loaded.value(f"inbox.{setting}"):
+        raise _Unreadable(f"{what} is longer than inbox.{setting}")
+    return value
+
+
+def _lines(loaded, ask, key):
+    """The tuple of lines of a `done` / `not_done` value (absent: none; one text: one line)."""
+    value = ask.get(key)
+    value = [] if value is None else [value] if isinstance(value, str) else value
+    if not isinstance(value, list):
+        raise _Unreadable(f"`{key}` is not a list of texts")
+    return tuple(_bounded(loaded, line, "line_max", f"a line of `{key}`") for line in value)
+
+
+def _question(loaded, data):
+    ask = _holder(data) or _json_in(data) or {}
+    text = _first(ask, QUESTION_KEYS)
+    if text is None:
+        raise _Unreadable("the data holds no `question`")
+    text = _bounded(loaded, text, "question_max", "`question`")
+    raw = _raw_options(ask)
+    if not raw:
+        raise _Unreadable("the data holds no `options`")
+    if len(raw) > loaded.value("inbox.options_max"):
+        raise _Unreadable("there are more options than inbox.options_max")
+    options = []
+    for number, one in enumerate(raw, 1):
+        label = _bounded(loaded, one.get("label"), "label_max", f"the label of option {number}")
+        ident = one.get("id")
+        if ident is None:       # a bare text: it is its own id when the pattern takes it
+            ident = label if re.fullmatch(loaded.value("inbox.option_id"), label) else f"option-{number}"
+        if not (isinstance(ident, str) and re.fullmatch(loaded.value("inbox.option_id"), ident)):
+            raise _Unreadable(f"the id of option {number} does not match inbox.option_id")
+        detail, recommended = one["detail"], one["recommended"]
+        if not (isinstance(detail, str) and len(detail) <= loaded.value("inbox.detail_max")):
+            raise _Unreadable(f"the detail of option {number} is no text within inbox.detail_max")
+        if not isinstance(recommended, bool):
+            raise _Unreadable(f"`recommended` of option {number} is not true or false")
+        options.append(Option(ident, label, detail, recommended))
+    if len({o.id for o in options}) != len(options):
+        raise _Unreadable("two options have the same id")
+    if sum(o.recommended for o in options) > 1:
+        raise _Unreadable("more than one option is recommended")
+    return Question(text, _lines(loaded, ask, "done"), _lines(loaded, ask, "not_done"), tuple(options))
 
 
 def question_of(loaded, data):
     """The `Question` that a role's `ask_owner` data holds (C3), or None when it holds no valid one: the bounds are the `inbox.*` settings."""
-    if not isinstance(data, dict):
+    try:
+        return _question(loaded, data)
+    except _Unreadable:
         return None
-    done, not_done = _lines(data.get("done"), line_max := loaded.value("inbox.line_max")), _lines(data.get("not_done"), line_max)
-    raw = data.get("options")
-    if not (_bounded(data.get("question"), loaded.value("inbox.question_max")) and done is not None and not_done is not None
-            and isinstance(raw, list) and 1 <= len(raw) <= loaded.value("inbox.options_max")):
-        return None
-    options = []
-    for one in raw:
-        if not isinstance(one, dict):
-            return None
-        detail, recommended = one.get("detail", ""), one.get("recommended", False)
-        if not (isinstance(one.get("id"), str) and re.fullmatch(loaded.value("inbox.option_id"), one["id"])
-                and _bounded(one.get("label"), loaded.value("inbox.label_max"))
-                and isinstance(detail, str) and len(detail) <= loaded.value("inbox.detail_max") and isinstance(recommended, bool)):
-            return None
-        options.append(Option(one["id"], one["label"], detail, recommended))
-    if len({o.id for o in options}) != len(options) or sum(o.recommended for o in options) > 1:
-        return None
-    return Question(data["question"], done, not_done, tuple(options))
 
 
-def asked_question(loaded, entries, asked):
-    """The structured question behind the open ask `asked` (`{asked: <step>}` with no options of the settings), or None: the ask shows as
-    today. It is that of the latest entry of the step before the ask in the round, written by a role with a result nothing passes; None
-    when that data holds no valid question, or an entry of the step came after the ask."""
+def _role_ask(loaded, entries, asked):
+    """The role's entry behind the open ask `asked` (`{asked: <step>}` with no options of the settings): the latest entry of the step
+    before the ask in the round, written by a role with a result nothing passes. None when there is none, or an entry of the step came
+    after the ask."""
     if asked is None or asked.get("options"):
         return None
     step = asked["asked"]
@@ -127,7 +223,36 @@ def asked_question(loaded, entries, asked):
     entry = next((e for e in reversed(entries[start:at]) if e.get("step") == step), None)
     if entry is None or entry.get("source") != "role" or entry.get("result") in (FAILED, *loaded.value(f"roles.{run.role_of_entry(entry)}.passes", [])):
         return None
-    return question_of(loaded, entry.get("data"))
+    return entry
+
+
+def asked_question(loaded, entries, asked):
+    """The structured question behind the open ask `asked` (see `_role_ask`), or None."""
+    entry = _role_ask(loaded, entries, asked)
+    return None if entry is None else question_of(loaded, entry.get("data"))
+
+
+def unreadable_of(loaded, entries, asked, options):
+    """`(reason, custom)` of a role's ask that is no question: why, and a `Custom` button per option it names, when the question's
+    `options` have the setting `inbox.custom_option_action`. `(None, ())` for a question, and for an ask no role wrote."""
+    entry = _role_ask(loaded, entries, asked)
+    if entry is None:
+        return None, ()
+    try:
+        _question(loaded, entry.get("data"))
+        return None, ()
+    except _Unreadable as error:
+        reason = str(error)
+    action, longest = loaded.value("inbox.custom_option_action"), loaded.value("inbox.label_max")
+    custom = []
+    for number, one in enumerate(_raw_options(_holder(entry.get("data")) or {}) or [] if action in options else []):
+        ident, label, detail = ("" if one.get(key) is None else str(one[key]).strip() for key in ("id", "label", "detail"))
+        if not (shown := label or ident):
+            continue
+        text = f"{ident}: {label}" if ident and label and ident != label else shown
+        shown = shown if len(shown) <= longest else shown[:longest - 1] + "…"
+        custom.append(Custom(f"c:{number}", shown, detail, one["recommended"] is True, action, text))
+    return reason, tuple(custom)
 
 
 def workflow_of(engine, ref):
@@ -290,7 +415,9 @@ def item_of(engine, ref, entries, read=None):
     if asked is None:
         return None
     question = asked_question(engine.loaded, entries, asked)
-    more = {"question": question, "recommended": recommended_of(workflow_of(engine, ref), asked, question), "kind": kind_of(asked)}
+    reason, custom = unreadable_of(engine.loaded, entries, asked, options_of(engine, ref, asked))
+    more = {"question": question, "recommended": recommended_of(workflow_of(engine, ref), asked, question), "kind": kind_of(asked),
+            "reason": reason, "custom": custom}
     if refs.idle(engine.loaded, engine.repository, ref, entries):       # not stepped: nothing is read from the code host for it
         return Item(ref.text(), ref.id, ref.name(), asked["asked"], options_of(engine, ref, asked), None,
                     asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref), **more)
@@ -356,6 +483,7 @@ def render(items):
     lines = []
     for item in items:
         lines += [f"{item.reference}  {item.title}", f"  asked: {item.step}", f"  options: {', '.join(item.options) or 'none'}",
+                  *([f"  not a question: {item.reason}"] if item.reason else []),
                   f"  pr: {item.pr or 'none'}", f"  last output: {item.output or 'none'}",
                   *([f"  from: {item.author}", f"  text: {item.text}", f"  url: {item.url}"] if item.text else []),
                   f"  answer: singlepane engine answer {item.reference} <option> [text]"]
@@ -467,6 +595,19 @@ def record_choice(engine, qid, option_id, text):
         data = {**({"option": chosen.id, "label": chosen.label} if chosen else {}), **({"text": text} if text else {})}
         step = node_of(asking_flow(engine, ref, entries), asked)
         journal_of(engine, ref).append({"step": step, "result": RETRY, "action": RETRY, "head": asked.get("head"), "source": "owner", "data": data})
+    under_question(engine, qid, write)
+
+
+def record_custom(engine, qid, key):
+    """The answer by the `Custom` button `key` (the `answer_qid` path): its action with its text. `BadOption` when the ask has no such button."""
+    def write(ref, entries):
+        asked = open_ask(entries)
+        _, custom = unreadable_of(engine.loaded, entries, asked, options_of(engine, ref, asked))
+        chosen = next((c for c in custom if c.key == key), None)
+        if chosen is None:
+            keys = [c.key for c in custom]
+            raise BadOption(f"{key!r} is not an option of the question (options: {', '.join(keys) or 'none'})", keys)
+        record(engine, ref, chosen.action, chosen.text)
     under_question(engine, qid, write)
 
 
