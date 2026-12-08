@@ -43,3 +43,4 @@ added here first.
 | **visit** | one result entry of a node; a node visited again cuts the path back to it | `worker`, `reviewer: no_go`, `worker` again: the path is `worker` |
 | **interrupt** | a scheme-level rule: when its condition holds at the frontier, go to that node first | a closed task, a base conflict |
 | **token** | a position of a run in a scheme, one per active branch; never stored, derived from the journal | the two reviewers of a fork: `fork/a` and `fork/b`, each with its own decision |
+| **pin** | the copy of a scheme's structure a round keeps in its journal; later edits of the settings do not change a round already begun | a task that keeps its edge while the owner edits it for new tasks |
