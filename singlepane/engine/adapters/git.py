@@ -341,6 +341,9 @@ class GitAdapter:
             run_git(self.repo, "fetch", self.remote)
         return self._ancestor(ancestor, head)
 
+    def changed_paths(self, base, head):
+        return run_git(self.repo, "diff", "--name-only", f"{base}...{head}").splitlines()
+
     def fetch(self, *refs):
         run_git(self.repo, "fetch", self.remote, *refs)
 
