@@ -14,6 +14,8 @@ or the end. The first true one by `(order, id)` wins; with `return` it is a `Ste
 A *return edge* leads to a node on the path; when the node it counts (`limit_of`, else its `from`) has used its `max_visits`
 (a role node's `rounds` by default), the chain takes that node's `on_limit` instead.
 """
+from dataclasses import replace
+
 from . import cel, journal_facts  # noqa: F401  (registers the journal facts)
 from .agent import FAILED
 from .decisions import Ask, End, Step, Wait
@@ -86,19 +88,27 @@ def current_round(scheme, facts, journal):
     return entries, None
 
 
-def active_tokens(scheme, facts, journal):
-    return [""]
+def active_tokens(scheme, facts, journal, live=None):
+    """The tokens that have a decision now: `""` is the main token, a branch is `"<fork id>/<edge id>"`; derived, never stored."""
+    if not any(n.kind == "fork" for n in scheme.nodes.values()):
+        return [""]
+    return list(dict.fromkeys(getattr(d, "token", "") for d in decide(scheme, facts, journal, live)))
 
 
-def _held(journal):
-    """The question of the daemon or the guard (an `asked` entry) that no step or start has followed since, else None."""
-    for entry in reversed(journal):
+def _mine(journal, token):
+    """The entries of one token; an entry without `token` is the main token's."""
+    return [x for x in journal if (x.get("token") if isinstance(x.get("token"), str) else "") == token]
+
+
+def _held(journal, token=""):
+    """The question of the daemon or the guard (an `asked` entry) of `token` that no step or start has followed since, else None."""
+    for entry in reversed(_mine(journal, token)):
         if not isinstance(entry, dict):
             continue
         if "step" in entry or "started" in entry:
             return None
         if "asked" in entry:
-            return Ask(entry["asked"], dict(entry.get("options") or {})) if entry.get("source") in HELD else None
+            return Ask(entry["asked"], dict(entry.get("options") or {}), token) if entry.get("source") in HELD else None
     return None
 
 
@@ -109,6 +119,8 @@ class _Chain:
         self.scheme, self.facts, self.r = scheme, facts, r
         self.question = False
         self.holding = False
+        self.forked = ""        # the fork the token arrived at
+        self.joined = ""        # the join the token arrived at
         self.source = ""
 
     def enter(self, node):
@@ -134,7 +146,11 @@ class _Chain:
                     return self._owner(node)
                 self.source, node = node, target
                 continue
-            return Wait(node)       # fork and join arrive with the tokens (task 15)
+            if spec.kind == "fork":
+                self.forked = node
+            elif spec.kind == "join":
+                self.joined = node
+            return Wait(node)
         return Ask(node, {})
 
     def _reason(self, node):
@@ -212,6 +228,51 @@ def _after(scheme, facts, r, chain, decision):
     return _interrupt(scheme, facts, r, "after", chain.holding) or decision
 
 
+def _branch(scheme, facts, r, journal, fork, edge):
+    """`(the decision of the token of `edge`, whether it arrived at its join)`; the decision is None for a token waiting at the join."""
+    token = f"{fork}/{edge.id}"
+    view = r.view(token)
+    chain = _Chain(scheme, facts, view)
+    last = view.path[-1] if view.path else None
+    if held := _held(journal, token):
+        return held, False
+    if last is not None and last.entry.get("token") == token:
+        decision = chain.leave(last.node)
+    else:
+        chain.source = fork
+        decision = chain.enter(edge.to)
+    if chain.joined:
+        return None, True
+    return (decision if isinstance(decision, End) else replace(decision, token=token)), False
+
+
+def _tokens(scheme, facts, r, journal, chain):
+    """The decisions of the tokens of the fork the main chain arrived at: one per active branch; when every branch is at the join,
+    the main chain continues from the join's edges."""
+    fork = chain.forked
+    out, arrived = [], 0
+    branches = scheme.edges_from(fork)
+    for edge in branches:
+        decision, at_join = _branch(scheme, facts, r, journal, fork, edge)
+        if isinstance(decision, End):
+            return [decision]
+        arrived += at_join
+        if decision is not None:
+            out.append(decision)
+    join = next((id for id in sorted(scheme.nodes) if scheme.nodes[id].kind == "join" and scheme.nodes[id].join_of == fork), fork)
+    if branches and arrived == len(branches):
+        chain.forked = ""
+        ahead = chain.leave(join)
+        if chain.forked:
+            return _tokens(scheme, facts, r, journal, chain)
+        return [ahead] if chain.question else [_after(scheme, facts, r, chain, ahead)]
+    return out or [Wait(join)]
+
+
+def _finish(scheme, facts, r, journal, chain, decision):
+    return _tokens(scheme, facts, r, journal, chain) if chain.forked else [_after(scheme, facts, r, chain, decision)]
+
+
 def decide(scheme, facts, journal, live):
     journal = [x for x in journal if isinstance(x, dict)]
     if stopping_of(journal):
@@ -239,15 +300,15 @@ def decide(scheme, facts, journal, live):
     if before := _interrupt(scheme, facts, r, "before"):
         return [before]
     if not r.path:
-        return [_after(scheme, facts, r, chain, ahead)]
+        return _finish(scheme, facts, r, journal, chain, ahead)
     if ended:
         return [ahead]      # the end of a round ignores `per`
     edge = chain.choose(last.node)
     returned = edge is not None and chain.is_return(edge)
     cut = _stale(scheme, facts, r, entries, len(r.path) - 1 if returned else len(r.path))
     if cut is None:
-        return [_after(scheme, facts, r, chain, ahead)]
+        return _finish(scheme, facts, r, journal, chain, ahead)
     node = r.path[cut].node
     del r.path[cut:]
     chain = _Chain(scheme, facts, r)
-    return [_after(scheme, facts, r, chain, chain.enter(node))]
+    return _finish(scheme, facts, r, journal, chain, chain.enter(node))
