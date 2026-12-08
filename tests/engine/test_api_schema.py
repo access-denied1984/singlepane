@@ -1,0 +1,138 @@
+"""The API schema (C5): it covers every JSON route and event kind, every object in it is closed, and real answers fit it."""
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import jsonschema
+import pytest
+
+from singlepane.engine import api, chat, daemon, events, settings, watch
+from singlepane.engine.journal import Journal
+from tests.engine.conftest import problems, schema, validator
+
+ENGINE = Path(api.__file__).parent
+
+
+def test_every_json_route_has_schema():
+    expected = {f"{method} {path}" for method, path in api.ROUTES if path != "/api/events"} | {"GET /health", "POST /api/session"}
+    assert set(schema()["routes"]) == expected
+    for key, statuses in schema()["routes"].items():
+        assert any(status.startswith("2") for status in statuses), key
+
+
+def test_every_event_kind_has_schema():
+    appended = {kind for file in ENGINE.rglob("*.py") for kind in re.findall(r'\.append\("([a-z_]+)", \{', file.read_text())}
+    assert {"journal", "queue", "chat", "settings", "webhook"} <= appended
+    assert set(schema()["events"]) == appended | {events.RESET}
+
+
+def nodes(found):
+    if isinstance(found, dict):
+        yield found
+        found = list(found.values())
+    if isinstance(found, list):
+        for one in found:
+            yield from nodes(one)
+
+
+def test_schemas_closed():
+    assert set(schema()) == {"routes", "events", "$defs"}
+    for node in nodes(schema()):
+        kinds = node.get("type", [])
+        if "object" in ([kinds] if isinstance(kinds, str) else kinds) or "properties" in node or "patternProperties" in node:
+            assert node.get("additionalProperties") is False, node
+    for section in ("routes", "events"):
+        for name, found in schema()[section].items():
+            for one in (found.values() if section == "routes" else [found]):
+                jsonschema.Draft202012Validator.check_schema({**one, "$defs": schema()["$defs"]})
+
+
+@pytest.fixture
+def loaded(tmp_path, monkeypatch):
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n')
+    return settings.load(None, machine_file=tmp_path / "machine.toml")
+
+
+@pytest.fixture
+def server(loaded, tmp_path):
+    engine = SimpleNamespace(loaded=loaded, state=tmp_path, repository="a/b")
+    found = api.Server(SimpleNamespace(engines=lambda: {"a/b": engine}, state=tmp_path, facts=dict), loaded, ports=(0, 0))
+    found.start()
+    yield found
+    found.stop()
+
+
+def ask(server, path, method="GET", token=True):
+    headers = {"host": f"127.0.0.1:{server.local_port}", **({"authorization": f"Bearer {server.token}"} if token else {})}
+    status, _, body = api.route("local", method, path, {}, headers, b"")
+    return status, json.loads(body)
+
+
+def test_answers_validate(server, api_contract):
+    assert ask(server, "/health")[0] == 200
+    assert ask(server, "/api/look")[0] == 200
+    assert ask(server, "/api/look", token=False)[0] == 401
+    assert ask(server, "/api/roles/worker/instruction", "PUT", token=False)[0] == 401
+    assert api.ROUTES[("GET", "/api/task")](server, {"ref": "bad"}, {}, b"")[0] == 400
+    assert api_contract == []
+
+
+def test_renamed_field_fails(server, api_contract, monkeypatch):
+    status, found = ask(server, "/api/look")
+    assert status == 200 and problems("GET /api/look", 200, found) == []
+    renamed = {("colours" if key == "theme" else key): value for key, value in found.items()}
+    assert problems("GET /api/look", 200, renamed)
+    monkeypatch.setattr(api, "look", lambda *args: renamed)
+    assert ask(server, "/api/look")[0] == 200
+    assert api_contract and all("GET /api/look 200" in one for one in api_contract)
+    api_contract.clear()
+
+
+def test_an_unlisted_status_fails():
+    assert problems("GET /api/look", 418, {"error": "x"}) == ["GET /api/look 418: no schema"]
+
+
+def test_chat_answers_validate(server, tmp_path, api_contract):
+    engine = server.daemon.engines()["a/b"]
+    ref = api.api_json.parse_ref(engine.loaded, "a/b#3")
+    chat.record(engine, ref, chat.outbox(engine, ref), {"id": "m1", "text": "hello", "state": chat.QUEUED})
+    status, found = api.ROUTES[("GET", "/api/chat")](server, {"ref": "a/b#3", "id": "m1"}, {}, b"")
+    assert status == 200 and found["text"] == "hello"
+    assert api.ROUTES[("GET", "/api/chat")](server, {"ref": "a/b#3", "id": "none"}, {}, b"")[0] == 404
+    assert api_contract == []
+
+
+def test_epic_rows_validate():
+    row = daemon.Row(reference="a/b#5", title="t", step="queued", state="queued", since="", last_output="", pr="none", number=5)
+    for epic, position in ((None, None), ({"ref": "a/b#e-1", "read": False}, None),
+                           ({"ref": "a/b#e-1", "title": "E", "done": 1, "all": 2, "read": True}, 1)):
+        found = api.api_json.task(daemon.replace(row, epic=epic, position=position))
+        assert problems("GET /api/tasks", 200, [found]) == []
+
+
+def event_problems(event):
+    return [error.message for error in validator("events", event["kind"]).iter_errors(event)]
+
+
+def test_events_validate(loaded, tmp_path):
+    """Each kind as its producer writes it, read back from the log."""
+    engine = SimpleNamespace(loaded=loaded, state=tmp_path, repository="a/b")
+    ref = api.api_json.parse_ref(loaded, "a/b#3")
+    log = events.Log(tmp_path, 100)
+    watcher = watch.Watcher(tmp_path)
+    watcher.publish(log)
+    Journal("a/b", "3", tmp_path).append({"step": "worker", "result": "done"})
+    watcher.publish(log)
+    chat.record(engine, ref, chat.outbox(engine, ref), {"id": "m1", "text": "hello", "state": chat.SENDING})
+    daemon.Daemon.record_wake(SimpleNamespace(event_log=log), "a/b", None, "push", None, "poll")
+    log.append("queue", {"queue": api.api_json.queue(loaded, [])})
+    log.append("settings", {"version": "abc"})
+    found = log.after(0)
+    assert {one["kind"] for one in found} == set(schema()["events"]) - {events.RESET}
+    for one in found:
+        assert event_problems(one) == [], one
+    frame = next(events.stream(log, 999, keepalive=1, interval=0, clock=lambda: 0, closing=lambda: False)).decode()
+    assert f"event: {events.RESET}\ndata: {{}}\n" in frame
+    assert list(validator("events", events.RESET).iter_errors({})) == []
