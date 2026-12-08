@@ -3,6 +3,8 @@ import { t } from "../strings.js";
 
 export function register(PAGES, { el, button, guard, notice, refresh, show, footer, state }) {
   const asking = (task) => task.state.startsWith("asks");
+  // Under `queue.take = "order"` the order says what is taken: the server is told which rows moved and keeps the names (an epic, a closed card).
+  const byOrder = (found) => Object.values(found.take || {}).includes("order");
   let view = "now", taskView = "log", taskRef = null;
 
   const segment = (value, labels, change) => el("ion-segment", { value, onionChange: (event) => change(event.detail.value) },
@@ -66,7 +68,7 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
       refs.splice(to, 0, refs.splice(from, 1)[0]);
       complete();
       const queuedSet = new Set(refs);
-      return edit({ order: [...found.order.filter((ref) => !queuedSet.has(ref)), ...refs] });
+      return edit(byOrder(found) ? { rows: refs } : { order: [...found.order.filter((ref) => !queuedSet.has(ref)), ...refs] });
     };
     const remove = (task) => (event) => {
       event.stopPropagation();
@@ -141,7 +143,8 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
     if (row.kind === "queued" || row.state === "queued") {
       return action(t("button.top"), () => guard(async () => {
         const found_ = await SP.get("/api/queue");
-        await SP.put("/api/queue", { order: [ref, ...found_.order.filter((one) => one !== ref)] });
+        const moved = [ref, ...found_.order.filter((one) => one !== ref)];
+        await SP.put("/api/queue", byOrder(found_) ? { rows: moved } : { order: moved });
         await refresh();
       }));
     }

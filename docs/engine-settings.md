@@ -73,8 +73,13 @@ A run already under way finishes whatever the setting becomes; a change applies 
 `no open task`); `singlepane engine queue` prints the same.
 
 Under `order` the queue screen's "add" and "remove" still change only a card's status, so they move it into or out of "not in
-the order", not into or out of the queue. Dragging a row (or "move to top") writes `queue.order` from the rows shown: an epic
-named by its number is then written as the rows of its tasks, and names that resolve to nothing are dropped.
+the order", not into or out of the queue. Dragging a row (or "move to top") moves the names, it does not change them: an epic stays
+one name, placed where the first of its tasks' rows is, a name with no row moved (closed, unknown, an epic with no open task) keeps
+its place, and a card that no name stands for is not added. When any repository takes by order, the screen sends the moved rows as
+`PUT /api/queue {"rows": [...]}` for this; `{"order": [...]}` replaces `queue.order` as given.
+
+A task that already works against its epic's branch (`epic_branch`) keeps that epic, also when the epic leaves `queue.order` or the
+queue status. A name that is no card (a pull request, a comment) orders its own source and is not listed as unresolved.
 
 ## `daemon.queue_refresh`
 

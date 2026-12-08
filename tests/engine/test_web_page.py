@@ -342,6 +342,11 @@ def test_the_queue_names_what_the_order_leaves_out(tasks_screen):
     assert "Not in the order" not in tasks_screen["queue_text"]
 
 
+def test_moving_rows_under_the_order_sends_the_rows_moved(tasks_screen):
+    assert tasks_screen["picked_reorder_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#4", "o/r#6"]}]
+    assert tasks_screen["picked_top_put"] == ["/api/queue", {"rows": ["o/r#5", "o/r#1", "o/r#2", "o/r#3", "o/r#4", "o/r#6"]}]
+
+
 def test_done_lists_the_delivered(tasks_screen):
     assert tasks_screen["done_titles"] == ["task 7"]
 

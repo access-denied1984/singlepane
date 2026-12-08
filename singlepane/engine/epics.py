@@ -143,19 +143,18 @@ class Route:
 
 
 def in_queue(engine, ref, number, epic, chosen):
-    """Whether the queue takes the epic: it is in the queue status, or with `queue.take = "order"` it is named. A task that already works
-    against the epic's branch keeps its epic when either holds, whatever the take became since."""
+    """Whether the task goes with its epic: a task that already works against the epic's branch does, whatever the take or the order became since;
+    another one when the queue takes the epic: it is named (`queue.take = "order"`), else it is in the queue status."""
     from . import take
-    begun = bool(chosen) and any((e.get("data") or {}).get("epic_branch") == chosen[1]
-                                 for e in Journal(engine.repository, f"{ref.prefix}{number}", engine.state).read())
-    by_order = take.mode(engine.loaded, engine.repository) == take.ORDER
-    if (by_order or begun) and epic in take.named_ids(engine.loaded, engine.repository):
+    if chosen and any((e.get("data") or {}).get("epic_branch") == chosen[1] for e in Journal(engine.repository, f"{ref.prefix}{number}", engine.state).read()):
         return True
-    return (not by_order or begun) and epic in {entry.epic.id for entry in engine.tracker.queue() if entry.kind == "epic"}
+    if take.mode(engine.loaded, engine.repository) == take.ORDER:
+        return epic in take.named_ids(engine.loaded, engine.repository)
+    return epic in {entry.epic.id for entry in engine.tracker.queue() if entry.kind == "epic"}
 
 
 def route(engine, ref, number, local):
-    """The `Route` of task `number`: None when `epic_branch` is off, the task has no epic, its epic is not in the tracker's queue or is delivered already."""
+    """The `Route` of task `number`: None when `epic_branch` is off, the task has no epic, the queue does not take its epic (and the task has not begun against its branch) or the epic is delivered already."""
     if not enabled(engine):
         return None
     epic = engine.tracker.epic_of(number)

@@ -139,6 +139,8 @@ const DETAIL = (state, over) => Object.assign({ ref: `${R}#1`, title: "task 1", 
   const picked = await render(w, "tasks");
   await choose(picked, "queue");
   out.picked_text = text(picked);
+  await tagged(picked, "ion-reorder-group")[0].listeners.ionItemReorder({ detail: { from: 0, to: 1, complete: () => {} } }); await settle();
+  out.picked_reorder_put = puts(w).pop();
 
   // --- Done
   w = await start();
@@ -178,6 +180,11 @@ const DETAIL = (state, over) => Object.assign({ ref: `${R}#1`, title: "task 1", 
   await render(w, "task", `${R}#5`);
   await tagged(w.footers[w.footers.length - 1], "ion-button")[0].listeners.click(); await settle();
   out.top_put = puts(w).pop();
+
+  w = await start({ detail: DETAIL("queued"), picked: { take: { "o/r": "order" } } });
+  await render(w, "task", `${R}#5`);
+  await tagged(w.footers[w.footers.length - 1], "ion-button")[0].listeners.click(); await settle();
+  out.picked_top_put = puts(w).pop();
 
   // --- Log: history, failures marked
   w = await start({ detail: DETAIL("running") });

@@ -132,6 +132,33 @@ def taken_ids(loaded, repository, tree):
     return found
 
 
+def moved(loaded, engines, trees, rows):
+    """`queue.order` after the owner moved the queue's `rows` (references, in their new order). A name stays what it is: an epic is one name,
+    placed where the first of its tasks' rows is; a name no row stands for keeps its place. A row that no name stands for is added, but not a
+    card of a repository that takes by order: moving rows does not change what is taken."""
+    order = list(dict.fromkeys(loaded.value("queue.order")))
+    placed = []
+    for row in rows:
+        repository = row.rpartition("#")[0]
+        engine = engines.get(repository)
+        card = card_of(engine.loaded, repository, row) if engine is not None else None
+        if card is None:
+            placed.append(row)
+            continue
+        names = {name: found[0] for name in order if (found := card_of(engine.loaded, repository, name))}
+        name = next((name for name, id in names.items() if id == card[0]), None)
+        if name is None and (tree := trees.get(repository)) is not None:
+            name = next((name for name, id in names.items() if (node := tree.nodes.get(queue_tree.key(id))) is not None
+                         and node.epic and card[0] in map(str, node.members)), None)
+        if name is not None:
+            placed.append(name)
+        elif mode(engine.loaded, repository) != ORDER:
+            placed.append(row)
+    placed = list(dict.fromkeys(placed))
+    moving, following = set(placed), iter(placed)
+    return [next(following) if name in moving else name for name in order] + list(following)
+
+
 def report(loaded, engines, trees):
     """What the queue screens show beside the rows: `take` per repository; for those that take by order, the cards of the queue status
     that are `not_in_order` and the names that are `unresolved`. From the settings and the stored trees: nothing is read."""

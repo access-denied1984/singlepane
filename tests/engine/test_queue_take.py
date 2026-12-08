@@ -1,5 +1,6 @@
 """`queue.take`: which cards make the queue: every card in the queue status, or only those `queue.order` names."""
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -251,3 +252,75 @@ def test_an_epic_named_by_its_workflows_reference_takes_its_tasks(machine):
     found.tick()
     assert machine.calls == [1, 2]
     assert queue_of(found)["unresolved"] == []
+
+
+@pytest.mark.parametrize("take", ["order", "status"])
+def test_a_begun_member_keeps_its_epic_after_the_epic_leaves_the_order(machine, take):
+    machine.set(queue_toml("order", ["demo#10"]))
+    machine.engine_file.write_text(machine.engine_file.read_text().replace('engine = "new"\n', 'engine = "new"\nepic_branch = true\n'))
+    machine.tracker.add(10, status="backlog")
+    machine.tracker.add(1, status="backlog")
+    machine.tracker.members[10] = [1]
+    machine.tracker.epic_of = lambda number: "10"
+    engine = machine.connect(settings.load("demo", machine.machine), "demo")
+    epics.journal(engine, "10").append({"target": "main", "epic_branch": "epic/10", "source": "engine"})
+    machine.journal(1).append({"step": "branch", "result": "ok", "data": {"target": "main", "epic": "10", "epic_branch": "epic/10"},
+                              "source": "engine"})
+    text = machine.engine_file.read_text()
+    machine.engine_file.write_text(text.replace("'demo#10'", "").replace('take = "order"', f'take = "{take}"'))
+    changed = machine.connect(settings.load("demo", machine.machine), "demo")
+    assert changed.loaded.value("queue.order") == []
+    assert epics.route(changed, Ref("demo", "task", "1", ""), 1, False).branch == "epic/10"
+
+
+def put_of(found, given):
+    server = api.Server(found, found.loaded, log=events.Log(found.state, 100))
+    status, _ = api.ROUTES[("PUT", "/api/queue")](server, {}, {}, json.dumps(given).encode())
+    return status, list(found.loaded.value("queue.order"))
+
+
+def ordered(machine, take, order):
+    """A daemon that has read: epic 10 (tasks 1, 2), task 5, the ready card 7 and the closed task 8."""
+    machine.set(queue_toml(take, order, parallel=1))
+    machine.tracker.add(10, status="backlog" if take == "order" else "queue")
+    for number in (1, 2, 5):
+        machine.tracker.add(number, status="backlog" if take == "order" else "queue")
+    machine.tracker.add(7)
+    machine.tracker.add(8, state="closed")
+    machine.tracker.members[10] = [1, 2]
+    found = machine.daemon()
+    found.tick()
+    return found
+
+
+def test_moved_rows_keep_the_epic_and_the_names_without_a_row(machine):
+    found = ordered(machine, "order", ["demo#10", "demo#8", "demo#99", "demo#5", "nowhere#3"])
+    assert put_of(found, {"rows": ["demo#5", "demo#1", "demo#2"]}) == (200, ["demo#5", "demo#8", "demo#99", "demo#10", "nowhere#3"])
+    assert put_of(found, {"rows": ["demo#2", "demo#5", "demo#1"]}) == (200, ["demo#10", "demo#8", "demo#99", "demo#5", "nowhere#3"])
+
+
+def test_moved_rows_leave_a_name_whose_rows_were_not_moved_in_its_place(machine):
+    found = ordered(machine, "order", ["demo#5", "demo#10"])
+    assert put_of(found, {"rows": ["demo#2", "demo#1"]}) == (200, ["demo#5", "demo#10"])
+
+
+def test_moved_rows_name_no_card_the_order_does_not_take(machine):
+    found = ordered(machine, "order", ["demo#epic-10", "demo#5"])
+    assert put_of(found, {"rows": ["demo#7", "demo#pr-3", "demo#5", "demo#1"]}) == (200, ["demo#pr-3", "demo#5", "demo#epic-10"])
+
+
+def test_a_task_named_beside_its_epic_moves_by_itself(machine):
+    found = ordered(machine, "order", ["demo#10", "demo#2"])
+    assert put_of(found, {"rows": ["demo#2", "demo#1"]}) == (200, ["demo#2", "demo#10"])
+
+
+def test_moved_rows_of_a_repository_that_takes_by_status_are_written(machine):
+    found = ordered(machine, "status", ["demo#10"])
+    assert put_of(found, {"rows": ["demo#7", "demo#2", "demo#5", "demo#1"]}) == (200, ["demo#7", "demo#10", "demo#5"])
+
+
+def test_order_is_written_as_given_and_not_beside_rows(machine):
+    found = ordered(machine, "order", ["demo#10", "demo#5"])
+    assert put_of(found, {"order": ["demo#5"], "rows": ["demo#5"]})[0] == 400
+    assert put_of(found, {"rows": [""]})[0] == 400
+    assert put_of(found, {"order": ["demo#5"]}) == (200, ["demo#5"])
