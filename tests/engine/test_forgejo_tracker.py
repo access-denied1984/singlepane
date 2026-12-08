@@ -220,6 +220,8 @@ class Server:
                 self.edges.add((number, data["index"]))
                 return 201, self.issues[number]
             return 200, [self.issues[b] for a, b in sorted(self.edges) if a == number]
+        if found := re.fullmatch(r"/issues/(\d+)/blocks", path):
+            return 200, [self.issues[a] for a, b in sorted(self.edges) if b == int(found.group(1))]
         if path == "/labels":
             return 200, [{"id": i, "name": n} for i, n in self.labels.items()]
         if found := re.fullmatch(r"/issues/(\d+)/labels(?:/(\d+))?", path):
@@ -383,3 +385,40 @@ def test_forgejo_epic_members_from_all():
     assert all((t.open_blockers, t.blockers_total, t.subtasks) == (None, None, None) for t in tasks)
     assert replay.seen == [("GET", repo_url("/issues?state=all&type=issues&limit=50"))]     # `_all()` once, nothing by number
     assert tracker.epic_members("2") == []
+
+
+# ---- the order of tasks: add_blocker and blocking (the server is the small stateful one above; its `blocks` is built, the
+# real one is recorded for #1)
+
+def test_forgejo_add_blocker_posts_and_reads_back():
+    tracker, server = served()
+    assert tracker.add_blocker(N["plain"], N["blocker"]) is True
+    assert (N["plain"], N["blocker"]) in server.edges
+    assert server.writes == [("POST", f"/issues/{N['plain']}/dependencies", {"owner": "anon", "repo": "harness-sandbox", "index": N["blocker"]})]
+
+
+def test_forgejo_add_blocker_existing_is_false():
+    tracker, server = served()
+    assert tracker.add_blocker(N["c1"], N["blocker"]) is False
+    assert server.writes == []
+
+
+def test_forgejo_add_blocker_not_kept_is_an_error():
+    tracker, server = served()
+    original = server.handle
+    server.handle = lambda method, path, query, data: (201, {}) if method == "POST" else original(method, path, query, data)
+    with pytest.raises(forgejo.TrackerError, match="not there"):
+        tracker.add_blocker(N["plain"], N["blocker"])
+
+
+def test_forgejo_blocking():
+    tracker, server = served()
+    server.edges.add((N["plain"], N["blocker"]))
+    assert tracker.blocking(N["blocker"]) == [N["plain"], N["c1"]]
+    server.issues[N["plain"]]["state"] = "closed"
+    assert tracker.blocking(N["blocker"]) == [N["c1"]]        # a closed one is no longer blocked
+
+
+def test_forgejo_blocking_of_a_child_leaves_out_its_parent():
+    tracker, _ = served()
+    assert tracker.blocking(N["c1"]) == []        # the edge (1, 4) is "the epic depends on its child", not a block

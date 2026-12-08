@@ -192,6 +192,20 @@ const methods = {
       const data = load();
       return (task(data, number).blockers || []).filter((other) => task(data, other).state === "open");
     },
+    add_blocker: ({number, blocker}) => {
+      const data = load();
+      const wanted = task(data, number);
+      task(data, blocker);
+      if ((wanted.blockers || []).includes(blocker)) return false;
+      wanted.blockers = [...(wanted.blockers || []), blocker];
+      save(data);
+      return true;
+    },
+    blocking: ({number}) => {
+      const data = load();
+      task(data, number);
+      return data.tasks.filter((one) => one.state === "open" && (one.blockers || []).includes(number)).map((one) => one.number);
+    },
     close: ({number}) => {
       const data = load();
       const changed = close(task(data, number));
