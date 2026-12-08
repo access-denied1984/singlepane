@@ -23,7 +23,7 @@ def test_every_facts_attribute_is_registered_or_unexposed():
     assert not set(FACTS) & (set(UNEXPOSED) - {"threads"})
     assert all(reason for reason in UNEXPOSED.values())
     assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_open", "members_in", "members_pending",
-                              "wait_note", "blocked"}
+                              "wait_note", "blocked", "changed_paths"}
     assert FACTS["threads"].type == "string"
 
 

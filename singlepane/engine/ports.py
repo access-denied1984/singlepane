@@ -137,6 +137,7 @@ class Facts:
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
     target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
     checkout_busy: bool = False     # the checkout a local merge updates is not on the target or has changes (read only for a workflow with a step that waits on it)
+    changed_paths: tuple = ()       # the paths the head changes against the base (`git diff --name-only base...head`; read only for a workflow whose expressions name `touched`)
     epic: str | None = None         # the id of the epic in the queue (and not delivered) whose branch the task is delivered into, when the setting `epic_branch` is on
     in_epic_branch: bool = False    # the task is delivered into its epic's branch (the epic has chosen it): its statuses and closing wait for the epic
     epic_branch_ready: bool = False     # the epic's branch exists where the workflow reads its base from
@@ -272,6 +273,7 @@ class Git(Protocol):
     def recover_merge(self, target: str, old: str, new: str, checkout: str) -> str: ...    # applied | not applied | checkout not updated
     def checkout_state(self, target: str, checkout: str) -> bool | None: ...   # None: `checkout` is not on `target`; else whether its files are the target's head
     def contains(self, ancestor: str, head: str, fetch: bool) -> bool: ...       # `head` has the commit `ancestor` in its history (`git fetch` first only when `fetch`)
+    def changed_paths(self, base: str, head: str) -> list[str]: ...   # `git diff --name-only <base>...<head>`: the paths `head` changes since it left `base`
     def fetch(self, *refs: str) -> None: ...                          # `git fetch <remote> <refs>`
     def build_merge(self, base: str, head: str, message: str) -> str | None: ...   # a merge commit of exactly `base` and `head`, written to no ref; None on conflict
     def push_merge(self, target: str, expected: str, new: str) -> bool: ...   # `new` over the remote `target` that holds exactly `expected`; RemoteMoved, PushRefused
