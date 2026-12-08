@@ -285,14 +285,14 @@ class ProcessAgent:
         self.launch_wait, self.launch_grace, self.clock = launch_wait, launch_grace, clock
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
-    def start(self, role, model, folder, prompt, effort="medium", handle=None):
+    def start(self, role, model, folder, prompt, effort="medium", handle=None, env=None):
         provider, _, name = model.partition(":")
         folder = str(Path(folder).resolve())
         words = {"provider": provider, "model": self.models.get(name, name), "folder": folder, "prompt": prompt,
                  "role": role, "effort": effort, **self.context(provider)}
         args = self.write_args if self.writes_code(role) else self.read_args
         argv = command_words(self.command, words, args)
-        env = {key: value.format(**words) for key, value in self.env.items()}
+        added = {key: value.format(**words) for key, value in self.env.items()}
         (Path(folder) / RESULT_FILE).unlink(missing_ok=True)    # an old file is no answer to this run
         handle = handle or uuid.uuid4().hex
         home = self.state / handle
@@ -303,7 +303,7 @@ class ProcessAgent:
         with (home / "out.jsonl").open("wb") as out, (home / "err.txt").open("wb") as err:
             process = subprocess.Popen(["sh", "-c", command_for(self.launch_wait), "sh", *argv], cwd=folder, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=err, start_new_session=True,
-                                       env={**os.environ, **{k: v for k, v in env.items() if v}, "AGENT_DIR": str(home),
+                                       env={**os.environ, **{k: v for k, v in added.items() if v}, **(env or {}), "AGENT_DIR": str(home),
                                             TOKEN_ENV: info["run_token"]})
         record_started(home, info, process, "agent.json")
         self.children[handle] = process
