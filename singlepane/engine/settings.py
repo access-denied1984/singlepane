@@ -210,6 +210,7 @@ SKILL_PLACES = Table({
 })
 
 TAKE = ("status", "order")        # `queue.take`
+BUDGET_PAGES = ("inbox", "tasks", "queue", "report", "settings", "providers")      # the pages `web.budget_ms` and `web.budget_kb` name
 SPEC = Table({
     "skills": Table({
         "adapter": Leaf("str", enum=tuple(SKILL_SETS), description="The skill set the roles use: one of the registry's (singlepane/engine/skills.py); none = no practices."),
@@ -256,6 +257,11 @@ SPEC = Table({
         "api_url": _text(machine=True),                                      # the https URL of the Funnel the page reaches the API by; unset: no notifications
         "settings_edit": Leaf("list", machine=True, empty=True, enum=LISTENERS, description="The listeners that accept settings writes."),
         "public_readonly": Leaf("list", machine=True, empty=True, description="Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."),
+        "budget_ms": Table({page: Leaf("int", minimum=1, description=f"The time budget in milliseconds of the reads of the {page} page; a test holds the engine to it.")
+                            for page in BUDGET_PAGES}),
+        "budget_kb": Table({page: Leaf("int", minimum=1, description=f"The size budget in KB (1024 bytes) of the answers the {page} page reads; a test holds the engine to it.")
+                            for page in BUDGET_PAGES}),
+        "row_output_chars": Leaf("int", minimum=1, description="The most characters of a task's last output a row of the page's lists carries (`GET /api/tasks?view=page`)."),
         "first_screen_ms": Leaf("int", minimum=1, description="The time budget in milliseconds of the reads the first screen of the Settings tab makes; a test holds the engine to it."),
     }),
     "look": Table({
@@ -649,9 +655,23 @@ def settings_repo(machine_file):
     return Path(value).expanduser() if isinstance(value, (str, os.PathLike)) and value else None
 
 
+def _drops(name):
+    def write(self, *args, **kwargs):
+        self.memo = None
+        return getattr(dict, name)(self, *args, **kwargs)
+    return write
+
+
+class _Values(dict):
+    """The merged values with what was derived from them (`Settings.derived`); a write drops that."""
+    memo = None
+    __setitem__, __delitem__, __ior__ = _drops("__setitem__"), _drops("__delitem__"), _drops("__ior__")
+    pop, popitem, clear, update, setdefault = (_drops(name) for name in ("pop", "popitem", "clear", "update", "setdefault"))
+
+
 class Settings:
     def __init__(self, values, files, repo, segments=None, history=None):
-        self.values = values        # {path: (value, layer)}
+        self.values = _Values(values)      # {path: (value, layer)}
         self.history = history if history is not None else {path: [(layer, value)] for path, (value, layer) in values.items()}
         # {path: [(layer, value), ...]}: what every layer set, the lowest first; `values` keeps the last
         self.files = files          # {layer: the file}
@@ -659,6 +679,18 @@ class Settings:
         self.segments = segments if segments is not None else {path: tuple(path.split(".")) for path in values}
         self.problems = []          # the errors of a scheme workflow after the first (which `check` raises)
         self.warnings = []          # the warnings of the scheme check: `scheme_check.Problem`s
+
+    def derived(self, key, make):
+        """`make()`, made once per `key` until `values` change: the lists ask for the same things once per row. The caller changes
+        nothing of what it gets (or copies it). Of values put in place of the loaded ones nothing is kept."""
+        values = self.values
+        if not isinstance(values, _Values):
+            return make()
+        if values.memo is None:
+            values.memo = {}
+        if key not in values.memo:
+            values.memo[key] = make()
+        return values.memo[key]
 
     def value(self, path, default=None):
         return self.values[path][0] if path in self.values else default
@@ -716,26 +748,28 @@ class Settings:
     def table(self, path):
         """The leaves directly under `path` (a table whose keys the owner chooses, e.g. `agents.codex.models`): `{key: value}`."""
         prefix = f"{path}."
-        return {key[len(prefix):]: value for key, (value, _) in self.values.items() if key.startswith(prefix)}
+        return dict(self.derived(("table", path), lambda: {key[len(prefix):]: value for key, (value, _) in self.values.items() if key.startswith(prefix)}))
 
     def layer(self, path):
         return self.values[path][1]
 
     def names(self, table):
         """The names under `[<table>]` (roles, providers, workflows, repositories), in first-seen order."""
-        seen = []
-        for path in self.values:
-            parts = self.segments[path]
-            name = parts[1] if len(parts) > 1 else None
-            if parts[0] == table and name not in seen:
-                seen.append(name)
-        return seen
+        def find():
+            seen = []
+            for path in self.values:
+                parts = self.segments[path]
+                name = parts[1] if len(parts) > 1 else None
+                if parts[0] == table and name not in seen:
+                    seen.append(name)
+            return seen
+        return list(self.derived(("names", table), find))
 
     def where(self, path):
         return self.files[self.layer(path)]
 
     def is_scheme(self, repository, workflow):
-        return self.scheme_table(repository, workflow) is not None
+        return self.derived(("is_scheme", repository, workflow), lambda: self.scheme_table(repository, workflow) is not None)
 
     def fail(self, path, message, repository=None):
         raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)

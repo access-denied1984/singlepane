@@ -230,11 +230,11 @@ def last_output(engine, entries):
     if chosen:
         data = f" {json.dumps(chosen['data'], ensure_ascii=False)}" if chosen.get("data") else ""
         lines.append(f"{chosen['step']}: {chosen['result']}{data}")
-    latest, flow = {}, epics.flow_of(engine)
-    for entry in entries[last_ended(entries) + 1:]:
-        if "step" in entry and flow.node_kind(entry["step"]) == "codehost":
-            latest[entry["step"]] = entry
     if chosen and "replies" in (chosen.get("data") or {}):
+        latest, flow = {}, epics.flow_of(engine)
+        for entry in entries[last_ended(entries) + 1:]:
+            if "step" in entry and flow.node_kind(entry["step"]) == "codehost":
+                latest[entry["step"]] = entry
         lines += [f"{step}: {entry['result']}" for step, entry in latest.items()]
     return "\n".join(lines)
 
@@ -294,7 +294,7 @@ def listing(state, engine_of, read=None):
     is the stored `Entry` of a reference: the facts and the PR are taken from it and the host is not asked."""
     items = []
     for repository, name in Journal.all(state, notices=True):
-        entries = Journal(repository, name, state).read()
+        entries = Journal(repository, name, state).listed()
         asked = open_ask(entries)
         if name != NOTICES and (engine := engine_of(repository)) is not None:
             try:
@@ -325,7 +325,7 @@ def listing(state, engine_of, read=None):
             ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal no workflow of the settings names: nothing to ask
             continue
-        if item := find(engine, ref, read):
+        if item := item_of(engine, ref, entries, read):
             items.append(item)
     return items
 

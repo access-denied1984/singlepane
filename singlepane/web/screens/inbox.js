@@ -23,8 +23,10 @@ export function register(PAGES, { el, guard, notice, refresh, show, back, footer
   // not touch either, so it stops after a read once a newer render took over.
   const stale = (root) => !!root.live && !root.live();
 
-  // The epic line of an item: its task's row names the epic and the position (the row is none for a notice).
+  // The epic line of an item: the item names the epic and the position; of an older engine, which does not, its task's row does
+  // (the row is none for a notice).
   async function rowOf(item) {
+    if (item.epic !== undefined) return item;
     if (item.kind === "notice") return null;
     try { return (await SP.get("/api/task" + SP.ref(item.ref))).row || null; } catch (error) { return null; }
   }
