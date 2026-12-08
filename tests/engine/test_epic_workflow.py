@@ -442,9 +442,9 @@ def test_a_successor_waits_for_a_blocker_merged_by_squash_or_rebase_and_starts_a
 def test_the_shipped_epic_tables_are_complete_disabled_and_pass_the_settings_check():
     loaded = settings.load("demo", _machine_with(None, ""))
     for name, base_from, fetch, steps in (
-            ("epic", "remote", True, ["epic branch", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done",
+            ("epic", "remote", True, ["epic branch", "setup", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done",
                                       "close tasks", "task status: done", "close task"]),
-            ("epic local", "local", False, ["epic branch", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done",
+            ("epic local", "local", False, ["epic branch", "setup", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done",
                                             "close tasks", "task status: done", "close task"])):
         value = lambda key, default=None: loaded.workflow_value("demo", name, key, default)
         assert (value("works_on"), value("starts_from"), value("prefix"), value("base_from"), value("fetch")) == ("epic", "epics", "epic-", base_from, fetch)

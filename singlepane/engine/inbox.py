@@ -360,13 +360,13 @@ def step_lock(journal, wait):
 
 
 def stale_fact(engine, ref, asked, entries):
-    """The first fact (`head`, `commit`, or a `per` fact of the workflow) whose value now is not the one the question recorded,
+    """The first fact (`head`, `commit`, or a `per` fact of the workflow that answers go stale on) whose value now is not the one the question recorded,
     else None. A question that recorded no `commit` is of an older engine: nothing is compared."""
     if "commit" not in asked:
         return None
     facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
     now = {"head": facts.head, "commit": run.approved_commit(workflow, engine, facts, asked["asked"])}
-    now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {})})
+    now.update({fact: PER[fact](facts, current_round(workflow, facts, entries)[0]) for fact in (asked.get("per") or {}) if PER[fact].answers_stale})
     return next((fact for fact, value in now.items()
                  if (asked.get(fact) if fact in ("head", "commit") else asked["per"][fact]) != value), None)
 

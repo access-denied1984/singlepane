@@ -987,8 +987,8 @@ class Daemon:
             return
         if isinstance(decision, (Ask, Wait)):
             known.retry = isinstance(decision, Wait) and bool(outcome.note)      # a wait for a model, or for a busy lock
-        elif outcome.result is None:                                              # the step was refused
-            self.fail(reference, decision.name, outcome.note or "refused")
+        elif outcome.result is None or (outcome.result == FAILED and getattr(run.STEPS.get(decision.name), "retries_failed", False)):
+            self.fail(reference, decision.name, outcome.note or outcome.result or "refused")      # refused, or a step the registry has tried again: counted
         else:
             self.wake(reference, "next step")
 
