@@ -64,6 +64,7 @@ python = "python3"               # the unit's interpreter: a name = the first on
 poll_interval = 60               # the trackers and code hosts are read; a task whose facts changed is woken
 quiet_poll_interval = 300        # a task whose facts did not change at the last read is read again only this often (a change is followed at `poll_interval`)
 http_cache_entries = 2000        # GitHub answers kept with their ETag: a repeated read is conditional and a 304 costs no rate limit
+idle_notice = 900                # seconds a repository with a free slot and a task that could start may start nothing before one inbox notice says the queue stands still; 0 = off
 rate_reserve = 500               # GitHub requests left under which the poll reads nothing until the reset time GitHub gave; steps that write still run
 token_lifetime = 300             # the code host login (`gh auth token`, a process each time) is asked for again after this many seconds
 webhook_poll_interval = 1800     # a repository whose webhook is on (`webhooks.<provider>`) is polled this often instead of `poll_interval`: the events wake what they concern, the poll is the safety pass
