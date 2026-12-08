@@ -10,7 +10,7 @@ after a `failed` result: it is stale with the `per` facts of its node like any v
 
 An *interrupt* is a scheme-level rule by phase: `first` before any stop or question, `before` after a question and before the chain,
 `after` the chain unless it ended at a holding wait (a `wait` that is not `interruptible` and whose `until` is false), a question
-or the end. The first true one by `(order, id)` wins; with `return` it is a `Step(to, via=<id>)`, an excursion, else `to` is entered as a node.
+or the end. The first true one by `(order, id)` wins; with `return` it is a `Step(to, via=<its via, else its id>)`, an excursion counted under that name, else `to` is entered as a node.
 A *return edge* leads to a node on the path; when the node it counts (`limit_of`, else its `from`) has used its `max_visits`
 (a role node's `rounds` by default), the chain takes that node's `on_limit` instead.
 """
@@ -218,7 +218,7 @@ def _interrupt(scheme, facts, r, phase, waiting=False):
     for one in sorted(scheme.interrupts, key=lambda i: (i.order, i.id)):
         if one.phase == phase and _true(one.when, env):
             if one.return_ and scheme.nodes[one.to].kind in RUNS:
-                return Step(one.to, via=one.id)
+                return Step(one.to, via=one.via or one.id)
             return _Chain(scheme, facts, r).enter(one.to)
     return None
 

@@ -245,6 +245,8 @@ class _Scope:
             if not (isinstance(arg, cel.Lit) and isinstance(arg.value, str)):
                 raise cel.CelError(f"{name}: a {kind} argument is a string literal", arg.at)
             self.argument(name, kind, arg)
+        if name == "setting" and isinstance(self.live.setting(args[0].value), bool):
+            return cel.Sig("bool")      # the value is read as it is: a boolean setting is no string
         # a call cannot be guarded by `!= null`, so its result is checked as the plain type
         return cel.Sig(found.type, enum=found.enum)
 
