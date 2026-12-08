@@ -175,6 +175,7 @@ class Ctx:
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
         self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
+        self.via = ""       # the interrupt the step being run is an excursion for
 
     def source(self):
         """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
@@ -863,7 +864,7 @@ def generation(ctx, field):
     roles, start = ctx.loaded.names("roles"), last_ended(ctx.entries) + 1
     for index in range(len(ctx.entries) - 1, start - 1, -1):
         entry = ctx.entries[index]
-        if entry.get("step") in roles and field in (entry.get("data") or {}):
+        if role_of_entry(entry) in roles and field in (entry.get("data") or {}):
             started = next((e for e in reversed(ctx.entries[:index]) if e.get("started") == entry["step"]), {})
             return index, entry, started.get("snapshot") or {}
     return None
@@ -940,7 +941,7 @@ def host_resolve(ctx, step):
 
 def consumed(ctx, field):
     """`field` of `data` of the round's last role entry that has it, else None."""
-    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if e.get("step") in ctx.loaded.names("roles")
+    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if role_of_entry(e) in ctx.loaded.names("roles")
                  and (e.get("data") or {}).get(field)), None)
 
 
@@ -983,7 +984,7 @@ def host_recover(ctx, step, started):
 def merge_recover(ctx, step, started):
     """A `merge` found started: one that pushed (`via push`) is settled by the remote target (`new`: it landed, read the PR back; `base`: not pushed,
     run again; else unchecked); one by the host's button by the PR: merged -> checked against the target read before it."""
-    info = next((e for e in reversed(started) if e.get("via")), None)
+    info = next((e for e in reversed(started) if e.get("via") and "target" in e), None)
     pr = ctx.host.pr_for_branch(ctx.branch)
     if info and info["via"] == "push":
         if ctx.source()[1]:
@@ -1036,7 +1037,10 @@ def shown(ctx, step):
 
 
 def ask_run(ctx, step):
-    question(ctx, step, {})
+    """The question of an ask node: a scheme's records the node's options (a list), text and recommended option."""
+    node = ctx.flow.scheme.nodes.get(step) if isinstance(ctx.flow, SchemeFlow) else None
+    more = {"text": node.text, "recommended": node.recommended} if node else {}
+    question(ctx, step, list(node.options) if node else {}, **more, **shown(ctx, step))
     return Pending("waiting for the owner")
 
 
@@ -1070,10 +1074,23 @@ REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for t
                 "for each thread listed above; a reply to another thread is dropped.")
 
 
+def role_of_entry(entry):
+    """The role of a journal entry: its `role` (a scheme's role node), else its step (an old workflow's step is named as its role)."""
+    return entry.get("role") or entry.get("step")
+
+
+def marks(ctx, step):
+    """What the entries of a scheme's step say besides its node: the `role` of a role node, the `via` of an excursion."""
+    if not isinstance(ctx.flow, SchemeFlow):
+        return {}
+    role = ctx.flow.role_of_node(step)
+    return {**({"role": role} if role else {}), **({"via": ctx.via} if ctx.via else {})}
+
+
 def history(entries, role):
     """What was recorded since this role last ran (its last entry of `source: role`): the other steps' findings and
     reasons, and the owner's answers, with their text, to this role's own questions."""
-    mine = [i for i, e in enumerate(entries) if e.get("step") == role and e.get("source") == "role"]
+    mine = [i for i, e in enumerate(entries) if role_of_entry(e) == role and e.get("source") == "role"]
     seen = entries[mine[-1] + 1:] if mine else entries
     lines = [f"- {e['step']}: {e.get('result') or e.get('answer')}" + (f" {json.dumps(e['data'], ensure_ascii=False)}" if e.get("data") else "")
              for e in seen if e.get("step") and (e.get("data") or e.get("source") == "owner")]
@@ -1238,7 +1255,7 @@ def role_prompt(ctx, role, folder, answers=False, selection=None):
 
 
 def role_ready(ctx, step):
-    pick = ctx.engine.choose(step, ctx.loaded, ctx.engine.now())
+    pick = ctx.engine.choose(ctx.flow.role_of_node(step), ctx.loaded, ctx.engine.now())
     if isinstance(pick, providers.Wait):
         until = f"; reopens {providers.when(pick.until)}" if pick.until else ""
         return Pending("no model is open: " + "; ".join(pick.reasons) + until)
@@ -1248,13 +1265,14 @@ def role_ready(ctx, step):
 
 def skills_missing(ctx, step):
     """The role's skills that the agent adapter of its model has not installed: nothing starts, the owner is told which and how."""
-    port, names = skills.connect(ctx.loaded), role_skills(ctx.loaded, step)
+    role = ctx.flow.role_of_node(step)
+    port, names = skills.connect(ctx.loaded), role_skills(ctx.loaded, role)
     adapter = agents.adapter_name(ctx.loaded, ctx.model.partition(":")[0])
     missing = port.ready(adapter, names)
     if not missing:
         return None
     how = port.install(adapter)
-    reason = f"{step} needs skills the {adapter} agent has not installed: {', '.join(missing)}." + (f" Install: {how}" if how else "")
+    reason = f"{role} needs skills the {adapter} agent has not installed: {', '.join(missing)}." + (f" Install: {how}" if how else "")
     question(ctx, f"{step}: missing skills", {}, source="skills", reason=reason)
     return Pending(reason)
 
@@ -1284,30 +1302,32 @@ def snapshot_of(ctx, role):
 
 
 def role_run(ctx, step):
+    role = ctx.flow.role_of_node(step)
     folder = workspace(ctx)
     keep_result_out_of_git(folder)
     remote = remote_head(ctx) if ctx.branch else None
     handle = uuid.uuid4().hex
-    snapshot = snapshot_of(ctx, step)
+    snapshot = snapshot_of(ctx, role)
     try:
-        env = live_check_env(ctx, step)
-        selection = qa_selection(ctx, step, folder)
+        env = live_check_env(ctx, role)
+        selection = qa_selection(ctx, role, folder)
         if selection is not None and (selection.errors or not selection.scenarios):       # nothing is started
             errors = selection.errors or [f"no scenario found: none under `## QA` and none in the feature files for {ctx.ref.text()}"]
             return Done(NO_SCENARIO, {"errors": errors}, ctx.facts.head)
-        prompt = role_prompt(ctx, step, folder, bool(snapshot), selection)
+        prompt = role_prompt(ctx, role, folder, bool(snapshot), selection)
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
              if fact != "head" and not PER[fact].at_end and PER[fact].applies(ctx.facts)}             # however long it runs
     ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
-                        **untouched_start(ctx, step, folder),
+                        **untouched_start(ctx, role, folder),
+                        **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
                         **({"per": bound} if bound else {})})        # known before the agent exists
     try:
-        ctx.agent.start(step, ctx.model, folder, prompt,
-                        ctx.loaded.value(f"roles.{step}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
+        ctx.agent.start(role, ctx.model, folder, prompt,
+                        ctx.loaded.value(f"roles.{role}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
     except AgentError as error:
         return Done("failed", {"reason": str(error)})
     return Pending(f"agent {handle} on {ctx.model}", started=True)
@@ -1331,10 +1351,10 @@ def scrub_folder(ctx, handle, values):
     return True if scrub is None else bool(scrub(handle, hidden=list(values.values()) if values else None))
 
 
-def untouched_start(ctx, step, folder):
+def untouched_start(ctx, role, folder):
     """What a role that writes no code finds in its worktree (journalled with its start): the local head and the paths git lists
     outside `.singlepane/`, which the role is not blamed for."""
-    if ctx.loaded.value(f"roles.{step}.writes_code") or not Path(folder).is_dir():
+    if ctx.loaded.value(f"roles.{role}.writes_code") or not Path(folder).is_dir():
         return {}
     return {"local": ctx.git.commit(ctx.branch), "dirty": ctx.git.status_outside(folder, MARKER_DIR)}
 
@@ -1354,14 +1374,14 @@ def role_recover(ctx, step, started):
         return None
     if stopping_of(ctx.entries):
         return Pending("stopping")          # the owner stopped the round: no result is recorded for an agent being stopped
-    info = begun[-1]
+    info, role = begun[-1], ctx.flow.role_of_node(step)
     state = ctx.agent.poll(info["handle"])
     if state == UNKNOWN:
         return None             # the engine died before the agent was started: nothing runs under this handle
     if state != FINISHED:
         return Pending(f"agent {info['handle']} is running")
     try:
-        values = live_check_env(ctx, step)        # read again on every read of the result, also after a restart
+        values = live_check_env(ctx, role)        # read again on every read of the result, also after a restart
     except LiveCheckError:
         values = None
     home = getattr(ctx.agent, "home", None)
@@ -1378,7 +1398,7 @@ def role_recover(ctx, step, started):
     if values and not scrub_folder(ctx, info["handle"], values):        # the raw files and result.json: the result is journalled after
         return Pending(f"agent {info['handle']} is being scrubbed")
     verdict, data, head = found["verdict"], found["data"], info.get("head")
-    if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
+    if ctx.loaded.value(f"roles.{role}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
     elif "local" in info:
         moved = untouched(ctx, info)
@@ -1589,20 +1609,21 @@ def scrub_stopped(engine, entries, stopping):
     for item in stopping["stopping"]:
         if runs_of(entries, item["step"], item["handle"]) != "agent":
             continue
+        role = next((e["role"] for e in reversed(entries) if e.get("handle") == item["handle"] and "role" in e), item["step"])
         try:
-            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine), item["step"])
+            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine), role)
         except LiveCheckError:
             values = None
         found = bool(scrub(item["handle"], hidden=list(values.values()) if values else None)) and found
     return found
 
 
-def redacted(ctx, step, data):
+def redacted(ctx, role, data):
     """`data` of a step with the live-check values of its role masked: the adapter did it already, this is the journal's own check."""
     if not isinstance(data, dict):
         return data
     try:
-        values = [text for text in live_check_env(ctx, step).values() if text]
+        values = [text for text in live_check_env(ctx, role).values() if text]
     except LiveCheckError:
         return data
     return settings_view.redact_all(data, values) if values else data
@@ -1613,11 +1634,14 @@ def record(ctx, step, done):
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
     if done.commit is not None:
         entry["commit"] = done.commit
-    bound = {fact: value for started in unfinished(ctx.journal.read()).get(step, ()) for fact, value in started.get("per", {}).items()}
+    begun = unfinished(ctx.journal.read()).get(step, ())
+    last = next((e for e in reversed(begun) if "target" not in e), {})      # a merge's own entries (with `target`) say `via` of another thing
+    entry.update({key: last[key] for key in ("role", "via") if key in last})
+    bound = {fact: value for started in begun for fact, value in started.get("per", {}).items()}
     if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
         entry["per"] = per
     if done.data:
-        entry["data"] = redacted(ctx, step, done.data)
+        entry["data"] = redacted(ctx, entry.get("role", step), done.data)
     if done.session:
         entry["session"] = done.session
     if done.usage:
@@ -1685,7 +1709,7 @@ def run_step(ctx, step):
     if kind.ready and (stop := kind.ready(ctx, step)):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
-    ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine"})
+    ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)})
     try:
         found = kind.run(ctx, step)
     except guard.Forbidden as error:
@@ -1850,6 +1874,7 @@ def step(engine, ref):
                 return busy
             if kind_of(ctx, decision.name) == "role":
                 wait_for_chat(engine, ref)
+            ctx.via = decision.via
             return run_step(ctx, decision.name)
         if isinstance(decision, Wait) and (auto := workflow.auto_yes(decision.step)) \
                 and engine.loaded.repository_value(engine.repository, auto):
@@ -1860,7 +1885,9 @@ def step(engine, ref):
             return Outcome(decision)
         if isinstance(decision, (Ask, Wait)):
             options = decision.options if isinstance(decision, Ask) else {}
-            if isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask":
+            if isinstance(workflow, SchemeFlow) and workflow.node_kind(decision.step) == "ask":
+                ask_run(ctx, decision.step)
+            elif isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask":
                 question(ctx, decision.step, options, **shown(ctx, decision.step))
             if isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask" or workflow.waiting(decision):
                 release_branch(ctx)
