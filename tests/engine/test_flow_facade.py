@@ -109,7 +109,7 @@ def test_reads_names_a_fact_of_a_wait_or_a_wait_while_of_a_listed_step():
 
 def test_wakes_needs_host_again_when_on_end():
     assert TASK.wakes(facts()) == ()
-    assert TASK.needs_host() == ("checks", "open_pr", "merge")
+    assert TASK.needs_host() == ("checks", "open_pr", "merge", "threads")
     assert COMMENTS.needs_host() == ("checks", "reply")
     assert COMMENTS.again_when() == "threads" and TASK.again_when() == ""
     assert TASK.on_end() == "cleanup"

@@ -68,6 +68,7 @@ from .journal import Journal, state_root
 from .rounds import begun, last_ended
 from . import works_on
 from .works_on import SOURCES, Found
+from .vocabulary import CLEANUP, own
 from .ports import Epic, NotifyError, QueueEntry, blocked_reason
 from .adapters import github
 
@@ -269,11 +270,11 @@ class Known:
         return self.ref.repository
 
 
-def journal_class(entries):
+def journal_class(entries, on_end=own(CLEANUP)):
     """`ended` (the last round delivered or closed its task and was cleaned up: nothing to read), `cleaned` (cleaned up after its end, but
     it may be open: the tracker says) or `open`. By the `run.STEPS` specs; no read."""
     end = last_ended(entries)
-    if not any(e.get("step") == "cleanup" and e.get("result") in ("ok", run.KEPT) for e in entries[end + 1:]):
+    if not any(e.get("step") == on_end and e.get("result") in ("ok", run.KEPT) for e in entries[end + 1:]):
         return "open"
     if end < 0:
         return "cleaned"
@@ -877,7 +878,7 @@ class Daemon:
     def add_begun(self, engine, ref):
         """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
         entries = self.journal(engine, ref).read()
-        kind = journal_class(entries)
+        kind = journal_class(entries, run.workflow_of(engine, ref).on_end())
         found = self.add(ref, "journal")
         if kind == "ended" or kind == "cleaned" and run.read(engine, ref, entries).closed:
             found.ended = True
@@ -1379,7 +1380,7 @@ def step_of(engine, ref, entries, facts=None):
     if inbox.held(asked):
         return f"asks: {asked['asked']}"
     facts = facts or run.read(engine, ref, entries)
-    decision = decide(run.workflow_of(engine, ref), facts, entries)
+    decision = run.workflow_of(engine, ref).decisions(facts, entries)[0]
     if isinstance(decision, Step):
         return decision.name
     if isinstance(decision, End):
@@ -1387,11 +1388,11 @@ def step_of(engine, ref, entries, facts=None):
     return ("asks: " if isinstance(decision, Ask) else "waits: ") + decision.step
 
 
-def round_ended(entries):
+def round_ended(entries, on_end=own(CLEANUP)):
     """Whether the work of the journal has ended and was cleaned up, and no new round has begun since: the task is not in work."""
     last = last_ended(entries)
     after = entries[last + 1:]
-    cleaned = any(e.get("step") == "cleanup" and e.get("result") in ("ok", run.KEPT) for e in after)
+    cleaned = any(e.get("step") == on_end and e.get("result") in ("ok", run.KEPT) for e in after)
     return last >= 0 and cleaned and not begun(after)
 
 
@@ -1419,7 +1420,7 @@ def task_rows(loaded, engines, state, facts):
             entries = Journal(repository, ref.name(), engine.state).read()
             entry = facts.get(ref.text())
             known = entry.facts if entry is not None else None
-            if known is not None and known.closed or round_ended(entries):
+            if known is not None and known.closed or round_ended(entries, run.workflow_of(engine, ref).on_end()):
                 continue
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
