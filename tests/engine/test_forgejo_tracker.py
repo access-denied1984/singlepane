@@ -147,6 +147,11 @@ def test_epic_reads_the_issue_as_an_epic():
     assert (epic.id, epic.title, epic.state, epic.status) == ("1", "Epic: sandbox plan", "open", "ready")
 
 
+def test_epic_of_task_keeps_the_labels():
+    task = ports.Task(number=1, title="t", state="open", status="ready", labels=("qa", "status/ready"))
+    assert forgejo.epic_of_task(task).labels == ("qa", "status/ready")
+
+
 def test_closing_reference():
     tracker, _ = make()
     assert tracker.closing_reference(7) == "Closes #7"

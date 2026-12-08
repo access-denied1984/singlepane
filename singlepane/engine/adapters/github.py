@@ -132,7 +132,7 @@ def mention_of(where, row):
 
 def epic_of_task(task):
     """The epic an issue with sub-issues is: its id is the number as text."""
-    return Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated)
+    return Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated, task.labels)
 
 
 class Listed:

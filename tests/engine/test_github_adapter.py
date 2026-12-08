@@ -1050,6 +1050,11 @@ def test_github_blocking():
     assert tracker.blocking(162) == [170]
 
 
+def test_epic_of_task_keeps_the_labels():
+    task = github.task_of(issue(9, ["qa", "status/ready"]), 9, "status/")
+    assert github.epic_of_task(task).labels == ("qa", "status/ready")
+
+
 # ---- find_marked: recorded in access-denied1984/harness-sandbox (fixtures/github/issues_by_creator.json)
 
 LISTED = json.loads((FIXTURES / "issues_by_creator.json").read_text())

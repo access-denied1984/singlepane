@@ -95,7 +95,7 @@ def task_of(row, prefix):
 
 
 def epic_of_task(task):
-    return Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated)
+    return Epic(str(task.number), task.title, task.state, task.status, task.url, task.body, task.updated, task.labels)
 
 
 def mention_of(row):
