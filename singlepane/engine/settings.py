@@ -244,6 +244,7 @@ SPEC = Table({
         "api_url": _text(machine=True),                                      # the https URL of the Funnel the page reaches the API by; unset: no notifications
         "settings_edit": Leaf("list", machine=True, empty=True, enum=LISTENERS, description="The listeners that accept settings writes."),
         "public_readonly": Leaf("list", machine=True, empty=True, description="Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."),
+        "first_screen_ms": Leaf("int", minimum=1, description="The time budget in milliseconds of the reads the first screen of the Settings tab makes; a test holds the engine to it."),
     }),
     "look": Table({
         "theme": Leaf("str", description="A shipped theme (telegram, linear, github) or the name of a file in <machine folder>/themes/."),
