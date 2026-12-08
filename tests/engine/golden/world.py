@@ -66,12 +66,18 @@ class Tracker(Recorded, existing.Tracker):
     kind = "Tracker"
 
     def task(self, number):
+        if number >= 100:                                   # a part of a split: queued, as `split task` wrote it
+            return Task(number, f"part {number}", "open", "queue", f"https://t/{number}", "")
         if number == NUMBER:
             return super().task(number)
         return Task(number, f"task {number}", "open" if number in self.w.blockers else "closed", "queue", f"https://t/{number}", "")
 
     def blockers(self, number): return list(self.w.blockers)
     def split(self, number, tasks): return [100 + i for i, _ in enumerate(tasks)]
+    def blocking(self, number): return []
+
+    def set_status(self, number, event):
+        return True if number >= 100 else super().set_status(number, event)
 
     # an epic that holds the task under test, in the queue
     def queue_candidates(self): return [Task(EPIC, "the epic", "open", "queue", "https://t/9", "")] if self.w.epic_members else []
