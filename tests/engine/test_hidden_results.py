@@ -245,3 +245,86 @@ def test_removed_secret_withholds_result(tmp_path):
     base.engine_step(found)
     entry = worker_entries(tmp_path)[0]
     assert entry["result"] == "failed" and entry["data"] == WITHHELD and agent.asked == []
+
+
+# the scrub of the agent folder
+
+def folder_text(tmp_path, handle):
+    home = tmp_path / "agents" / handle
+    return "".join(p.read_text() for p in home.iterdir() if p.name not in ("hidden.json", "agent.json") and p.is_file())
+
+
+def noisy(value):
+    return f"echo out {SECRET}; echo err {SECRET} >&2; " + write_result({"verdict": "done", "data": {"note": value}})
+
+
+def test_result_file_scrubbed_before_read(tmp_path):
+    adapter, handle, work = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
+    assert adapter.scrub(handle, [SECRET]) is True
+    assert SECRET not in (work / ".singlepane" / "result.json").read_text()
+    assert (tmp_path / "agents" / handle / "scrubbed").exists()
+    assert adapter.result(handle, hidden=[SECRET])["data"] == {"note": "***"}          # what is read afterwards is the redacted file
+
+
+def test_raw_files_scrubbed_after_read(tmp_path):
+    adapter, handle, work = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
+    adapter.result(handle, hidden=[SECRET])
+    assert SECRET in (work / ".singlepane" / "result.json").read_text()          # reading redacts the answer, not the role's own file
+    assert adapter.scrub(handle, [SECRET])
+    assert SECRET not in folder_text(tmp_path, handle) and SECRET not in (work / ".singlepane" / "result.json").read_text()
+    assert (tmp_path / "agents" / handle / "result.json").exists() and (tmp_path / "agents" / handle / "scrubbed").exists()
+
+
+def test_scrub_deletes_what_cannot_be_verified(tmp_path):
+    adapter, handle, work = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
+    assert adapter.scrub(handle, ["another-value"])                     # the values given are not the ones the role got
+    home = tmp_path / "agents" / handle
+    assert not (home / "out.jsonl").exists() and not (home / "err.txt").exists() and not (work / ".singlepane" / "result.json").exists()
+    assert (home / "scrubbed").exists()
+
+
+def test_scrub_waits_for_the_process_group(tmp_path):
+    adapter = process_agent(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    handle = adapter.start("worker", "p:m", str(work), f"echo {SECRET}; sleep 30", env={"TOKEN": SECRET})
+    try:
+        assert adapter.scrub(handle, [SECRET]) is False
+        assert not (tmp_path / "agents" / handle / "scrubbed").exists()
+    finally:
+        adapter.stop(handle, True)
+
+
+def test_pending_scrubs_after_crash(tmp_path):
+    adapter, handle, _ = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
+    _, plain, _ = run_script(tmp_path, "true", None, adapter)
+    assert adapter.pending_scrubs() == [handle]                         # the one with hidden.json and no `scrubbed`
+    adapter.scrub(handle, None)
+    assert adapter.pending_scrubs() == [] and SECRET not in folder_text(tmp_path, handle)
+
+
+def test_journalled_only_after_scrub(tmp_path):
+    secret_file = tmp_path / "token"
+    secret_file.write_text(SECRET + "\n")
+    found, agent = hiding_engine(tmp_path, secret_file, echo=SECRET)
+    seen = []
+
+    def scrub(handle, hidden=None):
+        seen.append((handle, hidden, worker_entries(tmp_path)))
+        return True
+
+    agent.scrub = scrub
+    live.until_started(found, "worker")
+    base.engine_step(found)
+    assert seen and all(entries == [] and hidden == [SECRET] for _, hidden, entries in seen)
+    assert worker_entries(tmp_path)
+
+
+def test_unscrubbed_result_waits(tmp_path):
+    secret_file = tmp_path / "token"
+    secret_file.write_text(SECRET + "\n")
+    found, agent = hiding_engine(tmp_path, secret_file, echo=SECRET)
+    agent.scrub = lambda handle, hidden=None: False
+    live.until_started(found, "worker")
+    base.engine_step(found)
+    assert worker_entries(tmp_path) == []
