@@ -25,7 +25,9 @@ namespaces = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-n auto"             # parallel by default; `-n 0` (or `-p no:xdist`) runs in one process
-norecursedirs = ["extras"]       # the extras suites run on their own: PYTHONPATH=extras/<name> pytest extras/<name>/tests
+# the extras suites run on their own: PYTHONPATH=extras/<name> pytest extras/<name>/tests
+# the suite of tools/test-affected too: python3 -m unittest discover -s tools/test-affected-tests
+norecursedirs = ["extras", "test-affected-tests"]
 pythonpath = ["."]
 timeout = 120                    # seconds per test; a machine overrides it with PYTEST_TIMEOUT=<s>, a test with @pytest.mark.timeout(<s>)
 timeout_method = "signal"        # fails only that test; also stops a long regex, which `thread` cannot interrupt
