@@ -2,6 +2,7 @@
 the owner may add entries to, the state of each provider and the pick of each role. Nothing a secret key holds leaves this module:
 `secret` says which values those are, `redact` takes any string that quotes one out of an answer."""
 import hashlib
+import json
 import re
 from datetime import datetime
 
@@ -85,6 +86,57 @@ def redact(obj, hidden):
     if isinstance(obj, dict):
         return {key: redact(item, hidden) for key, item in obj.items()}
     return obj
+
+
+WITHHELD = "the output is withheld: it still holds a value that must not leave"
+
+
+def _forms(hidden):
+    """Every way a hidden value can be written in a JSON text: raw, escaped with `\\uXXXX`, escaped with the characters kept; longest first."""
+    found = set()
+    for text in hidden:
+        if text:
+            found.update((text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]))
+    return sorted(found, key=len, reverse=True)
+
+
+def _mask_text(text, forms):
+    for form in forms:
+        text = text.replace(form, MASK)
+    return text
+
+
+def _mask_all(obj, forms):
+    if isinstance(obj, str):
+        return _mask_text(obj, forms)
+    if isinstance(obj, (list, tuple)):
+        return [_mask_all(item, forms) for item in obj]
+    if isinstance(obj, dict):
+        found = {}
+        for key, item in obj.items():
+            key = _mask_text(key, forms) if isinstance(key, str) else key
+            while key in found:                    # two keys that were masked alike stay two keys
+                key = f"{key}_"
+            found[key] = _mask_all(item, forms)
+        return found
+    return obj
+
+
+def redact_all(obj, hidden):
+    """`obj` (JSON data or a text) with every form of every `hidden` value (raw and JSON-escaped) replaced by `***` in strings and dict keys.
+    A form that is left when the result is serialized (a number, say) withholds the whole object: a dict becomes `{"reason": WITHHELD}`,
+    anything else `***`."""
+    forms = _forms(hidden)
+    if not forms:
+        return obj
+    found = _mask_all(obj, forms)
+    if isinstance(found, str):
+        return found if not any(form in found for form in forms) else MASK
+    for ascii_only in (True, False):
+        text = json.dumps(found, ensure_ascii=ascii_only, default=str)
+        if any(form in text for form in forms):
+            return {"reason": WITHHELD} if isinstance(obj, dict) else MASK
+    return found
 
 
 class Refused(Exception):

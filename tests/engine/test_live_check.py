@@ -20,6 +20,9 @@ class EnvAgent(base.Agent):
         self.started[-1]["env"] = env
         return handle
 
+    def result(self, handle, hidden=()):
+        return self.done[handle]
+
 
 def machine(tmp_path, text):
     (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n' + text)
