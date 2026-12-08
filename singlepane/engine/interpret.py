@@ -13,7 +13,7 @@ from .agent import FAILED
 from .decisions import Ask, End, Step, Wait
 from .fact_registry import fact
 from .per import PER, entry_value
-from .replay import STOPPED, Live, replay  # noqa: F401
+from .replay import Live, replay  # noqa: F401  (Live is re-exported)
 from .rounds import NOTHING, begun, last_ended, stopping_of
 from .vocabulary import HELD
 
@@ -97,11 +97,12 @@ def _held(journal):
 
 
 class _Chain:
-    """The decision from a position, with whether it is a question and the edge the last node left by."""
+    """The decision from a position, with whether it is a question."""
 
     def __init__(self, scheme, facts, r):
         self.scheme, self.facts, self.r = scheme, facts, r
         self.question = False
+        self.source = ""
 
     def enter(self, node):
         """The token arrives at `node`: run it, hold, ask, end, or pass through a virtual node."""
@@ -126,8 +127,6 @@ class _Chain:
                 continue
             return Wait(node)       # fork and join arrive with the tokens (task 15)
         return Ask(node, {})
-
-    source = ""
 
     def _reason(self, node):
         last = self.r.path[-1] if self.r.path else None
