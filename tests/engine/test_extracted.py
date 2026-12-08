@@ -72,3 +72,21 @@ def test_no_test_takes_a_decision_type_from_decide():
             if isinstance(node, ast.ImportFrom) and node.module == "singlepane.engine.decide":
                 found += [f"{path.name}: {a.name}" for a in node.names if a.name in types]
     assert found == []
+
+
+def test_no_test_builds_an_old_workflow_from_the_shipped_settings():
+    import ast
+    from pathlib import Path
+
+    tests = Path(__file__).resolve().parents[1]
+    allowed = {tests / "engine" / "test_pr_review.py"}  # until task 32: a machine-layer override of `pr review`
+    bad = []
+    for path in sorted(tests.rglob("*.py")):
+        if "oracle" in path.relative_to(tests).parts[:-1] or path in allowed:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "from_settings" \
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "Workflow":
+                if not node.args or ast.unparse(node.args[0]) != "oracle.settings()":
+                    bad.append(f"{path.relative_to(tests)}:{node.lineno}")
+    assert not bad, bad
