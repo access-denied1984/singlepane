@@ -1,5 +1,5 @@
-"""Keeps the stacks of a timed-out test in an xdist worker. pytest-timeout (method `thread`) writes them to the worker's
-stdout, which xdist discards, and ends the process; here they go to stderr too, which reaches the console."""
+"""Keeps the stacks of a timed-out test's other threads in an xdist worker. pytest-timeout writes them to the worker's
+stdout, which xdist discards; here they go to stderr too, which the failure report carries."""
 import os
 import sys
 
