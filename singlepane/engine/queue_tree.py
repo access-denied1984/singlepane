@@ -6,7 +6,8 @@ from .store import Node, QueueTree
 
 
 def _node(task, kept, blockers=None):
-    keeps = kept is not None and task.blockers_total is not None and kept.blockers_total == task.blockers_total
+    keeps = kept is not None and task.blockers_total is not None and kept.blockers_total == task.blockers_total \
+        and kept.open_blockers == task.open_blockers     # a blocker that closed and opened again changes only this count
     return Node(task.number, task.title, task.state, tuple(task.labels), task.updated, task.open_blockers, task.blockers_total,
                 kept.blockers if keeps else blockers)
 

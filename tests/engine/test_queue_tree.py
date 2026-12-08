@@ -196,3 +196,21 @@ def test_with_blockers_sets_the_numbers_on_a_copy():
     after = qt.with_blockers(start, 1, [4, 2])
     assert after.nodes[1].blockers == (4, 2) and start.nodes[1].blockers is None
     assert qt.with_blockers(start, 99, [1]) == start
+
+
+def test_reopened_blocker_is_not_free_though_the_total_is_unchanged():
+    start = tree(node(1, open_blockers=1, total=1, blockers=(7,)), node(7), entries=[1, 7])
+    after, freed = qt.closed(start, 7)
+    assert freed == [1] and after.nodes[1].open_blockers == 0
+    reopened = qt.build(plain(1, 7, t1={"open_blockers": 1, "total": 1}), {}, after, 2.0)
+    assert not qt.free(reopened, 1) and 1 in qt.blockers_due(reopened)
+
+
+def test_closed_node_blockers_are_not_outside_due():
+    assert qt.outside_due(tree(node(1, "closed", blockers=(9,)))) == []
+
+
+@pytest.mark.xfail(strict=True, reason="a tree node does not say it is an epic: an epic without members reads as a plain task")
+def test_ordered_matches_queued_tasks_for_an_epic_without_members():
+    world = World([("epic", 9), ("task", 4)], {}, {"9": []})
+    assert qt.ordered(world.tree()) == works_on.queued_tasks(world.queue_tracker())
