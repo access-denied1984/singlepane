@@ -453,3 +453,10 @@ def test_settings_shipped():
     assert LOADED.value("report.review_steps") == ["reviewer", "pr reviewer"] and LOADED.value("report.fix_labels") == ["bug"]
     assert LOADED.value("report.calibration_days") == 14
     assert set(LOADED.table("report.causes")) == {"checks_failed", "base_conflict", "review_no_go", "no_model"}
+
+
+def test_by_task_row_has_title(tmp_path):
+    readings = [reading(2, 9, 10.0), reading(2, 12, 16.0)]
+    journals = {"a/b#1": [run_of(2, 10, 300)]}
+    row = get(world(tmp_path, journals, readings), week="2026-W49")["limits"]["by_task"][0]
+    assert row["ref"] == "a/b#1" and row["title"] == "1"

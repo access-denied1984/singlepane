@@ -146,7 +146,7 @@ def rates_of(runs, lines, start, end, days):
     return found
 
 
-def limits_block(entries_by_ref, start, end, tz, loaded, readings, roles):
+def limits_block(entries_by_ref, start, end, tz, loaded, readings, roles, titles=lambda ref: ref.partition("#")[2]):
     lines = [{**line, "_at": moment(line.get("at"), tz)} for line in readings]
     runs = []                                   # (ref, role, moment, provider, model, usage | None)
     for ref, entries in entries_by_ref.items():
@@ -177,7 +177,7 @@ def limits_block(entries_by_ref, start, end, tz, loaded, readings, roles):
         rate = rates.get(next(iter(models))) if len(models) == 1 else None
         return {name: key, "tokens": tokens, "percent_week": percent, "measured_runs": len(measured),
                 "unmeasured_runs": len(items) - len(measured), "rate": rate}
-    out = {"by_task": [total(items, "ref", ref) for ref, items in sorted(rows["ref"].items())],
+    out = {"by_task": [{**total(items, "ref", ref), "title": titles(ref)} for ref, items in sorted(rows["ref"].items())],
            "by_role": [total(items, "role", role) for role, items in sorted(rows["role"].items())]}
     measured = sum(row["measured_runs"] for row in out["by_role"])
     in_window = any(line["_at"] is not None and end - timedelta(days=loaded.value("report.calibration_days", 14)) <= line["_at"] < end for line in lines)
@@ -279,4 +279,4 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
         if at is not None and start <= at < end and labels & set(found.labels):
             stuck["fixes"].append(ref)
     stuck["fixes_since"] = min((found.first_listed for found in (tasks or {}).values()), default=None)
-    return {**out, "done": done, "limits": limits_block(entries_of, start, end, tz, loaded, readings, roles), "stuck": stuck}
+    return {**out, "done": done, "limits": limits_block(entries_of, start, end, tz, loaded, readings, roles, titles), "stuck": stuck}
