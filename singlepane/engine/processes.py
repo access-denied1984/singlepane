@@ -102,6 +102,45 @@ def hidden_unchanged(home, env):
         return False
 
 
+def hidden_covered(home, values):
+    """Whether every name `<home>/hidden.json` lists has one of `values` as its value."""
+    try:
+        given = json.loads((Path(home) / HIDDEN_FILE).read_text())
+        return all(any(_digest(entry["salt"], value) == entry["sha256"] for value in values) for entry in given.values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def unscrubbed(state):
+    """The handles under `state` whose folder holds a `hidden.json` and no `scrubbed`."""
+    try:
+        return sorted(p.name for p in Path(state).iterdir() if (p / HIDDEN_FILE).exists() and not (p / "scrubbed").exists())
+    except OSError:
+        return []
+
+
+def scrub_file(path, values):
+    """`path` rewritten atomically with `values` masked (a JSON file as data, any other as text); deleted when `values` is None or the
+    file cannot be redacted. A missing file stays missing."""
+    from .settings_view import redact_all
+    if not path.exists():
+        return
+    try:
+        if values is None:
+            raise ValueError
+        text = path.read_text(errors="replace")
+        if path.suffix == ".json":
+            text = json.dumps(redact_all(json.loads(text), values))
+        else:
+            text = redact_all(text, values)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
+            out.write(text)
+        os.chmod(out.name, path.stat().st_mode & 0o777)
+        os.replace(out.name, path)
+    except (OSError, ValueError):
+        path.unlink(missing_ok=True)
+
+
 def process_start(pid):
     """The start time of a process in clock ticks, or None when it is gone or a zombie."""
     try:
@@ -206,6 +245,15 @@ def owned(token, since=None):
             else:
                 os.close(fd)
     return found
+
+
+def owned_left(info):
+    """Whether a process of the run may remain (one is found, or the scan could not tell)."""
+    found = owned(info["run_token"], launch_start(info))
+    try:
+        return bool(found.fds) or not found.certain
+    finally:
+        found.close()
 
 
 def service_procs():
@@ -439,6 +487,34 @@ class ProcessAgent:
             return done
         data = redact_all(done["data"], hidden)
         return {**done, "data": data, "session": redact_all(done["session"], hidden) if isinstance(done.get("session"), str) else done.get("session")}
+
+    SCRUBBED = "scrubbed"
+
+    def pending_scrubs(self):
+        """The handles whose folder holds a `hidden.json` and no `scrubbed`."""
+        return unscrubbed(self.state)
+
+    def scrub(self, handle, hidden=None):
+        """Once no process of the run is left: every file that may hold a live-check value (`out.jsonl`, `err.txt`, `result.json`, the worktree's
+        result file) is rewritten with the `hidden` values masked, or deleted when they cannot be verified against `hidden.json` (`hidden`
+        None, or no value for a name it lists, or a file that cannot be redacted); then `scrubbed` is written. True when `scrubbed` exists."""
+        home = self.state / handle
+        if not (home / HIDDEN_FILE).exists():
+            return True             # idempotent: the engine scrubs before it reads the result and again after
+        try:
+            info = json.loads((home / "agent.json").read_text())
+        except (OSError, ValueError):
+            return False
+        if self.poll(handle) == RUNNING:
+            return False
+        if info.get("pid") is not None and info.get("run_token") and owned_left(info):
+            return False
+        values = [text for text in (hidden or []) if text]
+        verified = bool(values) and hidden_covered(home, values)
+        for path in (home / "out.jsonl", home / "err.txt", home / "result.json", Path(info["folder"]) / RESULT_FILE):
+            scrub_file(path, values if verified else None)
+        (home / self.SCRUBBED).touch()
+        return True
 
     def stop(self, handle, force=False):
         """`gone`, `signalled` or `unknown` (the port, singlepane/engine/agent.py); a handle never started has nothing to stop."""

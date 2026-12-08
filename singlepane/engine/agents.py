@@ -74,6 +74,15 @@ class RoutedAgent:
             raise AgentError("hidden not supported")
         return agent.result(handle, hidden=hidden)
 
+    def scrub(self, handle, hidden=None):
+        """The adapter's scrub of the agent folder (see `ProcessAgent.scrub`); an adapter without one has nothing to scrub."""
+        agent = self.of(handle)
+        scrub = getattr(agent, "scrub", None)
+        return True if scrub is None else scrub(handle, hidden)
+
+    def pending_scrubs(self):
+        return processes.unscrubbed(Path(self.state) if self.state else processes.STATE)
+
     def stop(self, handle, force=False):
         agent = self.of(handle)
         return "gone" if agent is None else agent.stop(handle, force)
