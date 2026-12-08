@@ -6,9 +6,9 @@ import json
 import subprocess
 import sys
 
-from tests.engine.golden import corpus, scenarios, scenarios_task
+from tests.engine.golden import corpus, scenarios, scenarios_pr, scenarios_task
 
-WORKFLOWS = {"task": scenarios_task}
+WORKFLOWS = {"task": scenarios_task, "pr review": scenarios_pr, "pr comments": scenarios_pr, "mention": scenarios_pr}
 
 
 def write(workflow):
@@ -16,7 +16,7 @@ def write(workflow):
     if any(folder.glob("*.jsonl")):
         raise SystemExit(f"{folder} holds journals already: they are the record of the old engine and are not regenerated")
     folder.mkdir(parents=True, exist_ok=True)
-    for scenario in WORKFLOWS[workflow].SCENARIOS:
+    for scenario in (s for s in WORKFLOWS[workflow].SCENARIOS if s.workflow == workflow):
         entries = scenarios.normalise(scenarios.play(scenario))
         (folder / f"{scenario.name}.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries), encoding="utf-8")
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=corpus.JOURNALS, capture_output=True, text=True, check=True).stdout.strip()
