@@ -389,6 +389,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "reading_reuse": {
+          "type": "integer",
+          "minimum": 0
+        },
         "readings_keep": {
           "type": "integer",
           "minimum": 1

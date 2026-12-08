@@ -386,3 +386,24 @@ def test_an_unknown_tag_is_a_warning(monkeypatch):
     assert at(run(t), NODE + "work", "tags", "warning")
     t["nodes"]["work"]["tags"] = ["publishes"]
     assert run(t) == []
+
+
+def _when(expr):
+    t = table()
+    t["edges"]["review: go"]["when"] = expr
+    return run(t)
+
+
+def test_live_fact_with_args_must_be_called():
+    assert _when("touched('a/**')") == []
+    assert at(_when("touched"), EDGE, "when")
+
+
+def test_touched_needs_one_string_arg():
+    for bad in ("touched()", "touched('a', 'b')", "touched(1)"):
+        assert at(_when(bad), EDGE, "when"), bad
+
+
+def test_live_fact_without_args_still_refuses_call():
+    assert at(_when("checks('passed') == 'x'"), EDGE, "when")
+    assert at(_when("closed()"), EDGE, "when")

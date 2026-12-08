@@ -9,13 +9,13 @@ The engine knows no workflow by name: a workflow's settings pick one of each.
 from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
-from . import epics, queue_tree
+from . import epics, queue_tree, targets
 from .flow import tagged
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
 from .settings import EVERYONE
-from .vocabulary import CHECKOUT_BUSY, THREADS_FACT
+from .vocabulary import CHECKOUT_BUSY, THREADS_FACT, TOUCHED
 
 
 @dataclass(frozen=True)
@@ -101,9 +101,19 @@ def task_facts(engine, ref, entries):
     if delivered_to and flow.reads(CHECKOUT_BUSY):
         checkout = (epics.checkout_of(engine, found.wanted) or "") if found.in_epic_branch else engine.git.main_checkout()
         found = replace(found, checkout_busy=bool(checkout) and engine.git.checkout_busy(delivered_to, checkout))
+    found = with_changed_paths(engine, flow, found, delivered_to or found.base, base_from)
     if found.pr is not None and flow.reads(THREADS_FACT):
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
     return found
+
+
+def with_changed_paths(engine, flow, found, base, base_from):
+    """`found` with the paths its head changes against `base`, read only when the flow reads `touched` (and there is a head and a base)."""
+    head = found.commit or found.head
+    if not (flow.reads(TOUCHED) and base and head):
+        return found
+    ref = targets.ref_of(engine.loaded.repository_value(engine.repository, "remote"), base, base_from)
+    return replace(found, changed_paths=tuple(engine.git.changed_paths(ref, head)))
 
 
 def task_describe(engine, facts):
@@ -261,7 +271,7 @@ def epic_facts(engine, ref, entries):
     delivered_to = found.wanted or found.target
     if delivered_to and flow.reads(CHECKOUT_BUSY):
         found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
-    return found
+    return with_changed_paths(engine, flow, found, delivered_to, base_from)
 
 
 def epic_describe(engine, facts):

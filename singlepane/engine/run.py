@@ -1206,6 +1206,7 @@ def role_run(ctx, step):
         return Done("failed", {"reason": str(error)})
     ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
+                        **untouched_start(ctx, step, folder),
                         **({"snapshot": snapshot} if snapshot else {})})        # known before the agent exists
     try:
         ctx.agent.start(step, ctx.model, folder, prompt,
@@ -1231,6 +1232,23 @@ def scrub_folder(ctx, handle, values):
     read: the files are deleted); an agent without `scrub` has nothing to do."""
     scrub = getattr(ctx.agent, "scrub", None)
     return True if scrub is None else bool(scrub(handle, hidden=list(values.values()) if values else None))
+
+
+def untouched_start(ctx, step, folder):
+    """What a role that writes no code finds in its worktree (journalled with its start): the local head and the paths git lists
+    outside `.singlepane/`, which the role is not blamed for."""
+    if ctx.loaded.value(f"roles.{step}.writes_code") or not Path(folder).is_dir():
+        return {}
+    return {"local": ctx.git.commit(ctx.branch), "dirty": ctx.git.status_outside(folder, MARKER_DIR)}
+
+
+def untouched(ctx, info):
+    """What a role that writes no code left in its worktree, as `{"head", "paths"}`: the head moved, or git lists paths outside
+    `.singlepane/` that the role did not find; `{}` when it left the worktree as it got it (the folder gone: nothing to check)."""
+    folder = info["folder"]
+    now = ctx.git.commit(ctx.branch)
+    paths = [p for p in ctx.git.status_outside(folder, MARKER_DIR) if p not in info.get("dirty", [])] if Path(folder).is_dir() else []
+    return {"head": now, "paths": paths} if now != info["local"] or paths else {}
 
 
 def role_recover(ctx, step, started):
@@ -1265,6 +1283,10 @@ def role_recover(ctx, step, started):
     verdict, data, head = found["verdict"], found["data"], info.get("head")
     if ctx.loaded.value(f"roles.{step}.writes_code"):       # nothing is pushed: the step `push` publishes what the role committed
         data = {**(data if isinstance(data, dict) else {}), **changed(ctx, info["folder"], info.get("remote"))}
+    elif "local" in info:
+        moved = untouched(ctx, info)
+        if moved:
+            verdict, data = "changed", moved
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
     return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))

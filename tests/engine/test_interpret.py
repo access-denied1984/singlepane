@@ -233,3 +233,12 @@ def test_stale_sees_a_visit_the_path_has_since_cut_back():
     r = replay(s, journal, LIVE)
     assert r.latest("push") is None
     assert Env(facts(head="h2"), r).call("stale", ("push",)) is True
+
+
+def test_touched_glob_double_star():
+    from singlepane.engine import cel
+    env = Env(facts(changed_paths=("a/b/c.py", "x.md")))
+    assert cel.evaluate(cel.parse("touched('a/**')"), env) is True
+    assert cel.evaluate(cel.parse("touched('b/**')"), env) is False
+    assert cel.evaluate(cel.parse("touched('*.md')"), env) is True
+    assert cel.evaluate(cel.parse("touched('a/**') && !touched('b/**')"), env) is True

@@ -482,3 +482,16 @@ def test_bridge_epic_keeps_labels(setup):
     tracker = tracker_of(setup)
     assert tracker.epic("E1").labels == ("qa", "status/queue")
     assert [entry.epic.labels for entry in tracker.queue() if entry.kind == "epic"] == [("qa", "status/queue")]
+
+
+def test_bridge_forwards_find_marked():
+    asked = []
+
+    class Process:
+        def call(self, port, method, params):
+            asked.append((port, method, params))
+            return [4, 9]
+
+    proxy = bridge.TrackerProxy(Process(), {})
+    assert proxy.find_marked("sp-marker") == [4, 9]
+    assert asked == [("tracker", "find_marked", {"marker": "sp-marker"})]

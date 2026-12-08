@@ -23,7 +23,7 @@ def test_every_facts_attribute_is_registered_or_unexposed():
     assert not set(FACTS) & (set(UNEXPOSED) - {"threads"})
     assert all(reason for reason in UNEXPOSED.values())
     assert set(UNEXPOSED) == {"task", "subject", "mention", "threads", "members_in", "members_pending",
-                              "wait_note", "blocked"}
+                              "wait_note", "blocked", "changed_paths"}
     assert FACTS["threads"].type == "string"
 
 
@@ -76,7 +76,7 @@ def test_cost_shape():
         assert entry.cost.calls >= 0, name
         if entry.cost.rate == "free":
             assert not entry.ports and entry.cost.calls == 0, name
-    assert {k for k, v in FACTS.items() if v.cost.rate == "per_decision"} == {"needs_work", "checkout_busy"}
+    assert {k for k, v in FACTS.items() if v.cost.rate == "per_decision"} == {"needs_work", "checkout_busy", "touched"}
 
 
 def test_register_and_lookup():
@@ -117,3 +117,11 @@ def test_condition_reads_labels():
 
 def test_unexposed_has_no_members_open():
     assert "members_open" not in UNEXPOSED and "members_open" in FACTS
+
+
+def test_touched_cost_per_decision():
+    entry = FACTS["touched"]
+    assert (entry.type, entry.args, entry.kind) == ("bool", ("string",), "live")
+    assert entry.cost == Cost(1, "per_decision")
+    assert entry.read(facts(changed_paths=("a/b.py",)), "a/**") is True
+    assert entry.read(facts(), "a/**") is False

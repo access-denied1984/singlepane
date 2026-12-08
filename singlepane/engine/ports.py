@@ -138,6 +138,7 @@ class Facts:
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
     target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
     checkout_busy: bool = False     # the checkout a local merge updates is not on the target or has changes (read only for a workflow with a step that waits on it)
+    changed_paths: tuple = ()       # the paths the head changes against the base (`git diff --name-only base...head`; read only for a workflow whose expressions name `touched`)
     epic: str | None = None         # the id of the epic in the queue (and not delivered) whose branch the task is delivered into, when the setting `epic_branch` is on
     in_epic_branch: bool = False    # the task is delivered into its epic's branch (the epic has chosen it): its statuses and closing wait for the epic
     epic_branch_ready: bool = False     # the epic's branch exists where the workflow reads its base from
@@ -214,6 +215,7 @@ class Tracker(Protocol):
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
+    def find_marked(self, marker: str) -> list[int]: ...              # the numbers of the open or closed issues whose body holds `marker`, created by the engine's account; TrackerError on a failed read
 
 
 class CodeHost(Protocol):
@@ -259,6 +261,7 @@ class Git(Protocol):
     def sync_branch(self, folder: str, branch: str, fetch: bool) -> str: ...      # the clean worktree `folder` fast-forwarded to the remote `branch`: synced | current | diverged | missing
     def ensure_branch(self, name: str, start: str, publish: bool) -> bool: ...   # the epic branch at `start` when missing (`publish`: on the remote, which is then the source of truth); True when made. The caller holds the integration lock
     def commit(self, branch: str) -> str | None: ...                  # the local HEAD of the branch's worktree; None without a worktree
+    def status_outside(self, folder: str, keep: str) -> list[str]: ...   # the paths `git status --porcelain --untracked-files=all` lists outside the directory `keep`
     def base_ahead(self, branch: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> int: ...   # how many commits the base has that `branch` has not
     def merge_base(self, folder: str, base: str | None = None, base_from: str = "remote", fetch: bool = True) -> str: ...   # merged | conflict (the conflict is left in the folder for an agent)
     def push(self, folder: str, expected_remote_head: str | None) -> bool: ...   # never forces; RemoteMoved when the remote head differs
@@ -273,6 +276,7 @@ class Git(Protocol):
     def recover_merge(self, target: str, old: str, new: str, checkout: str) -> str: ...    # applied | not applied | checkout not updated
     def checkout_state(self, target: str, checkout: str) -> bool | None: ...   # None: `checkout` is not on `target`; else whether its files are the target's head
     def contains(self, ancestor: str, head: str, fetch: bool) -> bool: ...       # `head` has the commit `ancestor` in its history (`git fetch` first only when `fetch`)
+    def changed_paths(self, base: str, head: str) -> list[str]: ...   # `git diff --name-only <base>...<head>`: the paths `head` changes since it left `base`
     def fetch(self, *refs: str) -> None: ...                          # `git fetch <remote> <refs>`
     def build_merge(self, base: str, head: str, message: str) -> str | None: ...   # a merge commit of exactly `base` and `head`, written to no ref; None on conflict
     def push_merge(self, target: str, expected: str, new: str) -> bool: ...   # `new` over the remote `target` that holds exactly `expected`; RemoteMoved, PushRefused

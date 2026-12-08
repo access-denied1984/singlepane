@@ -555,6 +555,9 @@ class TrackerProxy:
     def mention(self, id):
         return self._call("mention", lambda one: None if one is None else Mention(**{key: one[key] for key in Mention.__dataclass_fields__}), id=id)
 
+    def find_marked(self, marker):
+        return self._call("find_marked", marker=marker)
+
 
 def statuses_of(loaded, repository):
     """`{event: status}` of `[repositories.<name>.statuses]`."""

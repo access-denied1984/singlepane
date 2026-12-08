@@ -5,6 +5,7 @@ stated (a tuple of objects) is listed in `UNEXPOSED` with the reason, never regi
 """
 from dataclasses import dataclass
 from typing import Callable
+from fnmatch import fnmatchcase
 
 from . import per, ports
 
@@ -35,6 +36,7 @@ class Fact:
     secret: bool = False
     read: Callable | None = None    # live: (facts) -> value; journal: (replay, *args) -> value
     per: PerKind | None = None
+    wake: Callable | None = None    # live with args: (facts) -> the value the daemon's fingerprint takes in place of a call
     with_facts: bool = False        # journal: the read also gets the live facts, `read(replay, *args, facts=facts)`
 
 
@@ -48,6 +50,7 @@ UNEXPOSED = {
     "members_in": "a tuple of numbers of the tasks delivered into an epic's branch; no list<int> type",
     "members_pending": "a tuple of numbers; the fact `members_not_ready` is its scalar projection",
     "wait_note": "free text that explains a wait on the row, not a value a condition decides on",
+    "changed_paths": "a tuple of paths; the fact `touched(glob)` is its predicate",
     "blocked": "a tuple of numbers and texts; the fact `blocked_reason` is its text",
 }
 
@@ -105,6 +108,9 @@ _live("sections", "list<string>", lambda facts: _sections(facts.subject.body if 
 _live("members_open", "int", lambda facts: len(facts.members_open))
 _live("members_not_ready", "bool", lambda facts: facts.members_not_ready)
 _live("checks_pending", "bool", lambda facts: facts.checks_pending)
+_live("touched", "bool", lambda facts, glob: any(fnmatchcase(path, glob) for path in facts.changed_paths),     # fnmatch: `*` and `**` cross `/`
+      args=("string",), ports=("git.changed_paths",), cost=Cost(1, _DECISION),                                  # works_on.py:110
+      wake=lambda facts: tuple(facts.changed_paths))
 _live("needs_work", "bool", lambda facts: bool(facts.needs_work), ports=("host.threads",), cost=Cost(1, _DECISION))   # works_on.py:97,236
 _live("no_setup", "bool")                                          # run.read
 _live("setup_mark", "string")                                     # run.read: the marker of the worktree

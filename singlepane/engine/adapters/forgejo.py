@@ -240,6 +240,14 @@ class ForgejoTracker:
             made.append(child_number)
         return made
 
+    def find_marked(self, marker):
+        """The numbers of the issues (open or closed, no PR) created by the engine's account whose body holds `marker` (the server leaves PRs out: `type=issues`)."""
+        login = (self.http.get("/user") or {}).get("login")
+        if not login:
+            raise GitHubError("Forgejo: /user has no login", reason="invalid")
+        rows = self.http.pages(self._path("/issues"), {"state": "all", "type": "issues", "created_by": login})
+        return [row["number"] for row in rows if marker in (row.get("body") or "")]
+
     def mentions(self, me, since):
         """The comments named by the notifications (changed since `since`) that name `@me`, not mine."""
         found = []
