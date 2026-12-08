@@ -4,7 +4,8 @@ import pytest
 from singlepane.engine import decide as decide_module
 from singlepane.engine import flow as flow_module
 from singlepane.engine import run
-from singlepane.engine.decide import Ask, End, Step, Wait, Workflow
+from singlepane.engine.decide import Workflow
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.ports import Facts, Task
 from tests.engine.golden import oracle
 
