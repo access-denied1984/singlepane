@@ -68,7 +68,14 @@ class Tracker(Numbered):
     def blocking(self, number): return []
     def epic_tasks(self, number): return self.w.members.get(number, [])
     def mentions(self, me, since): return []
+    statuses = {"queue": "queue"}
+
     def set_status(self, number, event): return True
+    def add_blocker(self, number, blocker):
+        self.w.blockers.setdefault(number, []).append(blocker)
+        self.w.states.setdefault(number, "open")
+        return True
+
     def closing_reference(self, number): return f"Closes #{number}"
 
     def close(self, number, reason):
