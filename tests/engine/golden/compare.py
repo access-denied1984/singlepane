@@ -100,3 +100,6 @@ def run(candidates: dict, journals: list, cap: int = matrix.CAP) -> Report:
 def summary(report: Report) -> str:
     return (f"golden: real journals {report.real}, synthetic journals {report.synthetic} over {report.workflows} workflows, "
             f"prefixes {report.prefixes}, differences {len(report.differences)}")
+
+
+import tests.engine.golden.candidate  # noqa: E402,F401  (registers the staged schemes in CANDIDATES; needs the names above)

@@ -197,3 +197,12 @@ def test_threads_per_compares_the_digest_of_new_work_with_the_recorded_empty():
     assert work_digest(work) != ""
     assert go(journal, facts(needs_work=work), s) == [Step("take")]
     assert go(journal, facts(), s) == [Step("work")]
+
+
+def test_a_round_whose_edge_leads_to_an_end_ends_though_per_went_stale():
+    s = parse("task", {"start": "review", "nodes": {
+        "review": {"kind": "role", "role": "reviewer", "passes": ["go"], "per": ["head"], "next": "done"},
+        "stopped": {"kind": "end"}, "done": {"kind": "end", "reason": "done"}},
+        "edges": {"skip": {"from": "review", "to": "stopped", "when": "result == 'skip'", "order": 1}}})
+    journal = [e("review", "skip", "h1")]
+    assert go(journal, facts(head="h2"), s) == [End("review: skip")]

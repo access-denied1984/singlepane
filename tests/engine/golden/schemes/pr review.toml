@@ -1,0 +1,89 @@
+# `pr review` converted by C8 from the old table; `on` becomes edges, `per.head` becomes `per` of each node.
+[workflows."pr review"]
+start = "review checkout"
+on_end = "cleanup"
+again_when = "head"
+starts_when = "unreviewed"
+
+[workflows."pr review".nodes."review checkout"]
+kind = "action"
+do = "review checkout"
+passes = ["ok"]
+per = ["head"]
+tags = ["head_made"]
+next = "pr reviewer"
+
+[workflows."pr review".nodes."pr reviewer"]
+kind = "role"
+role = "pr reviewer"
+per = ["head"]
+on_limit = "pr reviewer: round limit"
+next = "owner yes on review"
+
+[workflows."pr review".nodes."owner yes on review"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+shows = "draft"
+per = ["head"]
+next = "post review"
+
+[workflows."pr review".nodes."post review"]
+kind = "action"
+do = "post review"
+passes = ["ok"]
+per = ["head"]
+next = "done"
+
+[workflows."pr review".nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows."pr review".nodes.stopped]
+kind = "end"
+
+[workflows."pr review".nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows."pr review".nodes."base conflict"]
+kind = "ask"
+legacy = "base conflict"
+
+[workflows."pr review".nodes."pr reviewer: round limit"]
+kind = "ask"
+options = ["stop"]
+
+[workflows."pr review".edges."pr reviewer: skip"]
+from = "pr reviewer"
+to = "stopped"
+when = "result == 'skip'"
+order = 1
+
+[workflows."pr review".edges."owner yes on review: no"]
+from = "owner yes on review"
+to = "stopped"
+when = "result == 'no'"
+order = 1
+
+[workflows."pr review".edges."post review: stale"]
+from = "post review"
+to = "pr reviewer"
+when = "result == 'stale'"
+order = 1
+
+[workflows."pr review".edges."post review: closed"]
+from = "post review"
+to = "stopped"
+when = "result == 'closed'"
+order = 1
+
+[workflows."pr review".interrupts.closed]
+phase = "first"
+when = "closed"
+to = "task closed"
+
+[workflows."pr review".interrupts.conflict]
+phase = "after"
+when = "conflict"
+to = "base conflict"
