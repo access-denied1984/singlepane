@@ -21,8 +21,8 @@ names the key (and the repository) and nothing is written.
 In the API a key is written in TOML dotted-key syntax: segments joined by `.`, a segment quoted unless it is
 `[A-Za-z0-9_-]+`, e.g. `queue.parallel`, `repositories."o/app.example".public`, `workflows.task.on."merge: behind"`.
 
-- `GET /api/settings[?repository=<name>]` gives the sections, the tables that accept new entries, the providers with
-  their state and the roles with the model each would pick now.
+- `GET /api/settings` gives the list of sections; `?section=<path>` one of them, `?repository=<name>` everything of one
+  repository (see "Reading by section").
 - `PUT /api/settings` takes `{"version", "repository"?, "set": {key: value}, "reset": [key]}`. A new provider is one
   `set` of several leaves of one name.
 - Keys the engine calls secret (a name with `token`, `key`, `secret` or `password`, and `agents.*.env` values that are
@@ -123,6 +123,24 @@ answer is `409 {"error": "edit <key> in engine.toml by hand"}`.
 Instructions of a role have their own routes, `GET|PUT|DELETE /api/roles/<name>/instruction`; their `version` is
 `<sha256 of engine.toml>.<sha256 of the instruction file>`, so a hand edit of either makes the next write `409`.
 
+## Reading by section
+
+`GET /api/settings` answers the version and the list of sections (`path`, `title`) and nothing else.
+`GET /api/settings?section=<path>` answers that section's keys and tables; `providers` and `roles` also carry the state
+of the providers (and, for `roles`, the pick of each role). With `repository=<name>` and no `section` the answer is the
+whole merge of that repository, as a `PUT` answers for every section. Add `repository=` to a section read for that
+repository's values.
+
+The provider and role state of every answer comes from the readings the engine stored (`providers.jsonl`); reading the
+settings runs no probe. A `local` provider is shown by the engine's latest check of its current `url`
+(`<state>/local_checks.json`, written each time the engine chooses a model of a role that names it). A provider with
+nothing stored is closed as `not read yet`.
+
+## `web.first_screen_ms`
+
+The time budget in milliseconds of the reads the first screen of the Settings tab makes (`?section=look` and
+`GET /api/look`). Shipped `500`; a test holds the engine to it.
+
 ## `web.settings_edit`
 
 Machine layer only; a list of the listeners that accept settings writes: `local`, `public`. Default
@@ -217,8 +235,9 @@ systemd) such a run stays `unknown` until the owner restarts the machine or stop
 ## Check by hand
 
 A second daemon on a temporary machine folder, free ports and `telegram.via = "none"` (no repositories) answers the
-whole screen: `GET /api/settings`, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
+whole screen: `GET /api/settings` and its `?section=` reads, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
 `GET <url>/models`, `models.banned` and `roles.worker.models`; `singlepane --config <folder>/machine.toml engine
-providers --role worker` then prints the same pick as `roles[worker].picks`. On the public listener a session from
+providers --role worker` probes that provider and prints its pick without storing the check, while `?section=roles`
+runs no probe and shows the `local` one as `not read yet`. On the public listener a session from
 `initData` signed with the test bot token in that folder writes `roles.worker.rounds` (200) and is refused
 `api.port` (403).

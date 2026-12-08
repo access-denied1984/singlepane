@@ -101,9 +101,9 @@ def settings_server(tmp_path, monkeypatch, machine=""):
 
 def test_get_settings_serves_the_view_and_the_listener_is_the_one_route_sets(tmp_path, monkeypatch):
     server = settings_server(tmp_path, monkeypatch, '[agents.claude.env]\nTOKEN = "abc123"\n')
-    status, found = api.ROUTES[("GET", "/api/settings")](server, {}, {":listener": "public"}, b"")
+    status, found = api.ROUTES[("GET", "/api/settings")](server, {"section": "agents"}, {":listener": "public"}, b"")
     assert status == 200 and found["listener"] == "public" and "abc123" not in json.dumps(found)
-    assert api.ROUTES[("GET", "/api/settings")](server, {}, {}, b"")[1]["listener"] == "local"
+    assert api.ROUTES[("GET", "/api/settings")](server, {"section": "agents"}, {}, b"")[1]["listener"] == "local"
 
 
 def test_get_settings_unknown_repository_404(tmp_path, monkeypatch):
@@ -115,7 +115,7 @@ def test_get_settings_answers_an_unexpected_error_without_its_text(tmp_path, mon
     from singlepane.engine import settings_view
     server = settings_server(tmp_path, monkeypatch, '[agents.claude.env]\nTOKEN = "abc123"\n')
     monkeypatch.setattr(settings_view, "view", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom abc123")))
-    assert api.ROUTES[("GET", "/api/settings")](server, {}, {}, b"") == (500, {"error": "internal error"})
+    assert api.ROUTES[("GET", "/api/settings")](server, {"section": "agents"}, {}, b"") == (500, {"error": "internal error"})
 
 
 def test_route_overwrites_the_listener_header_and_dispatch_decodes_a_name(tmp_path, monkeypatch):

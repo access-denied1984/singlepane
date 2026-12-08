@@ -409,13 +409,18 @@ def put_queue(server, query, headers, body):
 
 
 def get_settings(server, query, headers, body):
-    """`GET /api/settings?repository=` (C4): the settings with their layers, the provider and role state; no secret in it. The
-    listener the request came in by is `headers[":listener"]`, set by `route`."""
+    """`GET /api/settings` (C4): the list of sections. `?section=` one of them with its layers and tables; `?repository=` alone,
+    all of the repository's. The provider and role state comes from the stored readings; no secret in it. The listener the
+    request came in by is `headers[":listener"]`, set by `route`."""
     hidden = settings_view.secrets([server.loaded])
+    repository, section = query.get("repository") or None, query.get("section") or None
     try:
-        found = settings_view.view(server.daemon.machine_file, query.get("repository") or None,
-                                   headers.get(":listener", LOCAL))
-    except settings_view.UnknownRepository as error:
+        if repository is None and section is None:
+            found = settings_view.index(server.daemon.machine_file)
+        else:
+            found = settings_view.view(server.daemon.machine_file, repository, headers.get(":listener", LOCAL), section=section,
+                                       state=getattr(server.daemon, "state", None))
+    except (settings_view.UnknownRepository, settings_view.UnknownSection) as error:
         return 404, {"error": str(error)}
     except settings.SettingsError as error:
         return 400, settings_view.redact({"path": error.path, "error": str(error), "repository": error.repository}, hidden)
@@ -428,7 +433,7 @@ def get_settings(server, query, headers, body):
 def get_providers(server, query, headers, body):
     """`GET /api/providers`: each provider's verdict as `GET /api/settings` gives it, with its latest reading (`stale` when older than
     twice `report.reading_interval`; null before the first)."""
-    status, found = get_settings(server, {}, {":listener": LOCAL}, b"")
+    status, found = get_settings(server, {"section": "providers"}, {":listener": LOCAL}, b"")
     if status != 200:
         return status, found
     latest = providers.latest_readings(server.daemon.state)
@@ -527,7 +532,7 @@ def apply_changes(text, changes):
 
 def put_settings(server, query, headers, body):
     """`PUT /api/settings {version, repository?, set?, reset?}` (C5): the keys go into the machine's engine.toml when the edited
-    layer passes every check `settings.load` runs; the answer is the `GET` one."""
+    layer passes every check `settings.load` runs; the answer is the whole view, every section."""
     submitted = {}
 
     def work():
@@ -547,7 +552,8 @@ def put_settings(server, query, headers, body):
             settings.validate(server.daemon.machine_file, new)
             return new
         commit(server, headers, version, set_, reset, build)
-        return 200, settings_view.view(server.daemon.machine_file, repository, headers.get(":listener", LOCAL))
+        return 200, settings_view.view(server.daemon.machine_file, repository, headers.get(":listener", LOCAL),
+                                       state=getattr(server.daemon, "state", None))
     return guarded(server, submitted, work)
 
 
