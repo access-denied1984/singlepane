@@ -16,6 +16,7 @@ from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Facts, Pr, Task
+from tests.engine.golden import oracle
 
 REPOSITORY = "demo"
 REF1 = Ref(REPOSITORY, "task", "1", "")
@@ -260,7 +261,7 @@ def facts(**kw):
     return Facts(**{**base, **kw})
 
 
-WORKFLOW = Workflow.from_settings(LOADED, "task", run.STEPS)
+WORKFLOW = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
 
 
 def e(step, result, head=None, source="role", **extra):
