@@ -129,6 +129,19 @@ def test_visits_and_data_facts():
     assert fact("data", r, "critic", "topic") is None
 
 
+def test_after_abort_is_about_the_latest_visit_of_the_node():
+    abort = {"aborted": "push"}
+    assert fact("after_abort", run([abort, step("push", "ok")]), "push") is True
+    assert fact("after_abort", run([abort, step("worker", "ok"), step("push", "ok")]), "push") is True
+    assert fact("after_abort", run([step("push", "ok")]), "push") is False
+    assert fact("after_abort", run([abort]), "push") is False      # no visit yet
+    assert fact("after_abort", run([abort, step("push", "ok"), step("push", "ok")]), "push") is False
+    assert fact("after_abort", run([step("push", "ok"), abort]), "push") is False      # the abort follows the visit
+    assert fact("after_abort", run([step("push", "ok"), abort, step("push", "ok", via="x")]), "push") is False
+    assert fact("after_abort", run([abort, step("push", "ok", via="x"), step("push", "ok")]), "push") is False      # the excursion took it
+    assert fact("after_abort", run([{"aborted": "worker"}, step("push", "ok")]), "push") is False
+
+
 def test_repeats_on_data_topic():
     def made(*topics):
         return run([step("critic", "no_go", data={"topic": t} if t is not None else {}) for t in topics])
@@ -164,6 +177,6 @@ def test_begun_and_cleaned_and_setting():
     assert fact("setting", r, "k") == "v"
 
 
-@pytest.mark.parametrize("name", ["result", "passed", "visits", "data", "repeats", "visited", "reached", "passed_any", "begun", "cleaned", "setting", "waiting"])
+@pytest.mark.parametrize("name", ["result", "passed", "visits", "data", "repeats", "visited", "reached", "passed_any", "begun", "cleaned", "setting", "waiting", "after_abort"])
 def test_every_journal_fact_is_registered(name):
     assert FACTS[name].kind == "journal"

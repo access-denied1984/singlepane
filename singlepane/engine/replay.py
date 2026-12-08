@@ -28,6 +28,7 @@ class Visit:
     node: str
     entry: dict
     index: int          # index into the round's entries
+    after_abort: bool = False      # the node was `aborted` since its previous entry
 
 
 class Replay:
@@ -95,6 +96,7 @@ class Replay:
                 continue
             via = self._via(entry, node)
             self._reset_on(node, entry)
+            after_abort = node in self._aborted
             self._aborted.discard(node)
             self._abort_open = ""
             if via:
@@ -102,7 +104,7 @@ class Replay:
                 continue
             seen = self._normal(entry)
             self._cut(node)
-            self.path.append(Visit(node, seen, index))
+            self.path.append(Visit(node, seen, index, after_abort))
             self._history.setdefault(node, []).append(seen)
             self._visits[node] = self._visits.get(node, 0) + 1
             self._answered(node)
