@@ -48,6 +48,7 @@ from ..adapters.github.git_tools import git as run_git
 from . import agents, epics, guard, probe, providers, refs, settings, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN
+from . import flow as flow_module
 from .decide import RETARGET_STEP, SPLIT_TASK, Workflow
 from .decisions import Ask, End, Step, Wait
 from .per import PER, entry_value, recorded_value
@@ -374,13 +375,10 @@ def approval(ctx, step):
 def expected_remote(ctx):
     """The remote branch head the push goes over: the one the earliest step that changed the worktree since the last `push: ok`
     saw; for a result recorded before `data.remote` existed (the old code pushed it), the remote branch head now."""
-    since = [e for e in ctx.entries[last_index(ctx.entries, "push", "ok") + 1:] if "step" in e]
+    published = max((i for i, e in enumerate(ctx.entries) if flow_module.tagged(ctx.flow, [e], "publishes", "ok")), default=-1)
+    since = [e for e in ctx.entries[published + 1:] if "step" in e]
     first = next((e for e in since if "remote" in (e.get("data") or {})), None)
     return first["data"]["remote"] if first else ctx.host.branch_head(ctx.branch)
-
-
-def last_index(entries, step, result):
-    return max((i for i, e in enumerate(entries) if e.get("step") == step and e.get("result") == result), default=-1)
 
 
 def git_push(ctx, step):
@@ -683,7 +681,7 @@ def merged_pr(number, pull):
 def sync_pr_body(ctx):
     """A PR that is open gets its body written again when the text changed (a new head, checks, a review): once per text."""
     if ctx.facts.pr is None or ctx.facts.head is None or ctx.facts.closed \
-            or any(e.get("step") == "merge" and e.get("result") == "ok" for e in ctx.entries):
+            or flow_module.tagged(ctx.flow, ctx.entries, "delivers", "ok"):
         return None
     body = pr_body(ctx)
     known = [e[PR_BODY] for e in ctx.entries if PR_BODY in e]
@@ -810,7 +808,7 @@ def target_head(ctx, step):
     answer = approval(ctx, step)
     if answer is not None:
         return answer.get("head")
-    made = next((e for e in reversed(ctx.round) if e.get("result") == "ok" and e.get("step") in (REVIEW_CHECKOUT, "push")), None)
+    made = next(iter(reversed(flow_module.tagged(ctx.flow, ctx.round, "head_made", "ok"))), None)
     return made.get("head") if made else None
 
 
@@ -827,7 +825,7 @@ def refused_write(ctx, step):
 
 def pushed_commit(ctx):
     """The commit the round published (the last `push: ok`), else the worktree's HEAD."""
-    pushed = next((e for e in reversed(ctx.round) if e.get("step") == "push" and e.get("result") == "ok"), None)
+    pushed = next(iter(reversed(flow_module.tagged(ctx.flow, ctx.round, "publishes", "ok"))), None)
     return ((pushed.get("data") or {}).get("commit") if pushed else None) or ctx.facts.commit or ""
 
 

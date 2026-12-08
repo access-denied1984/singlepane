@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
 from . import epics, queue_tree
+from .flow import tagged
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
@@ -59,16 +60,16 @@ class Found(list):
 
 # ---- the task
 
-def journalled_target(entries):
-    """The target the step `branch` journalled for this task (`data.target` of its latest `ok`), else None."""
-    return next(((e.get("data") or {}).get("target") for e in reversed(entries)
-                 if e.get("step") == "branch" and e.get("result") == "ok" and (e.get("data") or {}).get("target")), None)
+def journalled_target(flow, entries):
+    """The target the node tagged `target_journal` journalled for this task (`data.target` of its latest `ok`), else None."""
+    return next(((e.get("data") or {}).get("target") for e in reversed(tagged(flow, entries, "target_journal", "ok"))
+                 if (e.get("data") or {}).get("target")), None)
 
 
-def known_target(loaded, repository, workflow, entries):
+def known_target(loaded, repository, workflow, entries, flow):
     """The target before the step `branch` has resolved a glob: the journalled one, else the repository's `base` when it is a name,
     "" for a glob (resolved by the step) or an unset `base` of a local workflow, None for an unset `base` of a remote one (the code host's default)."""
-    journalled = journalled_target(entries)
+    journalled = journalled_target(flow, entries)
     if journalled:
         return journalled
     base = loaded.value(f"repositories.{repository}.base")
@@ -90,7 +91,7 @@ def task_facts(engine, ref, entries):
                        engine.git, loaded.repository_value(repository, "stack_on_blockers"),
                        checks_from(loaded, repository, ref.workflow) != "command",
                        loaded.repository_value(repository, "wait_for_blockers"),
-                       target=known_target(loaded, repository, ref.workflow, entries),
+                       target=known_target(loaded, repository, ref.workflow, entries, flow),
                        base_from=base_from, fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True), epic=route)
     found = replace(found, title=found.task.title, url=found.task.url)
     if route is not None:

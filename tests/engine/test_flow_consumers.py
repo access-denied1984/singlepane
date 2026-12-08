@@ -68,7 +68,7 @@ def stub_reads(monkeypatch):
     found = Facts(task=Task(7, "t", "open", None), head="h", base="b", pr=9, checks="none", closed=False, target="master")
     monkeypatch.setattr(works_on, "read_facts", lambda *a, **k: found)
     monkeypatch.setattr(works_on.epics, "route", lambda *a, **k: None)
-    monkeypatch.setattr(works_on, "journalled_target", lambda entries: "master")
+    monkeypatch.setattr(works_on, "journalled_target", lambda flow, entries: "master")
 
 
 @pytest.mark.parametrize("workflow, calls", [("task local", 0), ("task", 1)])
