@@ -5,8 +5,9 @@ the daemon's poll reads the facts and the PR of a reference and keeps them (`Kno
 is written after each poll (atomically) and read at start, so a restart or a CLI without a daemon shows the same lists.
 `{reference: Entry}` is the shape every reader takes; a reference with no entry (or an entry without facts) is `not read yet`.
 
-The file is `{"version": 2, "references": {reference: Entry}, "epics": {reference: EpicEntry}, "tasks": {reference: Listed}}`; a file with no
-`version` is the flat `{reference: Entry}` of the first engine and loads with no epics and no tasks. An entry that cannot be decoded is
+The file is `{"version": 2, "references": {reference: Entry}, "epics": {reference: EpicEntry}, "tasks": {reference: Listed}, "queues": {repository: QueueTree}}`
+(`queues` is optional: a file without it loads with no trees); a file with no
+`version` is the flat `{reference: Entry}` of the first engine and loads with no epics, no tasks and no trees. An entry that cannot be decoded is
 dropped alone. `EpicEntry` is the snapshot of an epic of the queue (its members, their order, when it was first and last read): lists and
 reports read only it.
 """
@@ -63,15 +64,46 @@ class Listed:
 
 
 @dataclass(frozen=True)
+class Node:
+    number: int
+    title: str
+    state: str                  # open | closed
+    labels: tuple
+    updated: str                # updated_at of the row
+    open_blockers: int | None   # from the row; None when the tracker gives no count
+    blockers_total: int | None  # from the row; changes when an edge is added or removed
+    blockers: tuple | None      # numbers of open blockers as last read; None = not read yet
+    members: tuple = ()         # an epic's member numbers in the tracker's order; () for a task
+    outside: bool = False       # a blocker that is neither an entry nor a member: kept only for its state
+
+
+@dataclass(frozen=True)
+class QueueTree:
+    entries: tuple              # root entry numbers in queue order
+    nodes: dict                 # number -> Node
+    read_at: float              # epoch seconds of the last full rebuild
+
+
+@dataclass(frozen=True)
 class Stored:
     references: dict = field(default_factory=dict)     # reference -> Entry
     epics: dict = field(default_factory=dict)          # reference of an epic -> EpicEntry
     tasks: dict = field(default_factory=dict)          # reference -> Listed: every task a queue list or an epic read showed; never pruned
+    queues: dict = field(default_factory=dict)         # repository -> QueueTree
 
 
 def encode_epic(entry):
     return {"id": entry.id, "title": entry.title, "members": {str(n): asdict(m) for n, m in entry.members.items()},
             "order": list(entry.order), "read_at": entry.read_at, "first_read": entry.first_read}
+
+
+def encode_tree(tree):
+    return {"entries": list(tree.entries), "nodes": {str(n): asdict(node) for n, node in tree.nodes.items()}, "read_at": tree.read_at}
+
+
+def decode_tree(found):
+    return QueueTree(tuple(int(n) for n in found["entries"]), {int(n): build(Node, node) for n, node in found["nodes"].items()},
+                     float(found["read_at"]))
 
 
 def decode_listed(found):
@@ -139,7 +171,7 @@ def load(state, log=print):
     if "version" not in text:
         return Stored(decoded(text, decode, log))
     return Stored(decoded(text.get("references"), decode, log), decoded(text.get("epics"), decode_epic, log),
-                  decoded(text.get("tasks"), decode_listed, log))
+                  decoded(text.get("tasks"), decode_listed, log), decoded(text.get("queues"), decode_tree, log))
 
 
 def save(state, stored):
@@ -152,7 +184,8 @@ def save(state, stored):
             json.dump({"version": VERSION,
                        "references": {reference: encode(entry) for reference, entry in sorted(stored.references.items())},
                        "epics": {reference: encode_epic(entry) for reference, entry in sorted(stored.epics.items())},
-                       "tasks": {reference: asdict(entry) for reference, entry in sorted(stored.tasks.items())}}, out)
+                       "tasks": {reference: asdict(entry) for reference, entry in sorted(stored.tasks.items())},
+                       "queues": {repository: encode_tree(tree) for repository, tree in sorted(stored.queues.items())}}, out)
         os.replace(name, path)
     except BaseException:
         Path(name).unlink(missing_ok=True)
