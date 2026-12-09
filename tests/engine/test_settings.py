@@ -1,7 +1,6 @@
 """Engine settings: the three layers, what each layer may hold, and `singlepane engine settings show`."""
 import json
 import os
-import re
 import tomllib
 from pathlib import Path
 
