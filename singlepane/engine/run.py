@@ -1077,12 +1077,14 @@ REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for t
 
 
 def marks_token(ctx):
-    return {"token": ctx.token} if ctx.token else {}
+    """`{"token": ...}` when the step is for a branch's token; nothing for the main token."""
+    token = getattr(ctx, "token", "")
+    return {"token": token} if token else {}
 
 
 def marks(ctx, step):
     """What the entries of a scheme's step say besides its node: the `role` of a role node, the `via` of an excursion."""
-    token = {"token": ctx.token} if ctx.token else {}
+    token = marks_token(ctx)
     if not isinstance(ctx.flow, SchemeFlow):
         return token
     role = ctx.flow.role_of_node(step)
@@ -1662,7 +1664,7 @@ def record(ctx, step, done):
     begun = unfinished(ctx.journal.read()).get(step, ())
     last = next((e for e in reversed(begun) if "target" not in e), {})      # a merge's own entries (with `target`) say `via` of another thing
     entry.update({key: last[key] for key in ("role", "via") if key in last})
-    if token := next((entries_module.token_of(e) for e in reversed(begun) if entries_module.token_of(e)), ctx.token):     # a recovered step: its start says
+    if token := next((entries_module.token_of(e) for e in reversed(begun) if entries_module.token_of(e)), getattr(ctx, "token", "")):     # a recovered step: its start says
         entry["token"] = token
     bound = {fact: value for started in begun for fact, value in started.get("per", {}).items()}
     if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
