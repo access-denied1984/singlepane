@@ -1,4 +1,4 @@
-"""The staged scheme `task` decides what the old engine's tests of the shipped `task` workflow asserted (tests ported from `test_decide.py`).
+"""The staged scheme `task` decides what the old engine's tests of the shipped `task` workflow asserted (tests ported from the retired old-decider test module).
 
 Compared as (kind, node, option names, end reason): a scheme ask carries no targets, and a wait is named by its gate node."""
 import copy
