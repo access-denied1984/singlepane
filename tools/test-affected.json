@@ -339,7 +339,7 @@
     {"glob": "tools/unittest-files", "suites": ["githooks", "test-affected"]},
     {"glob": "tools/test-affected", "suites": ["test-affected"]},
     {"glob": "tools/test-affected", "suites": ["core"], "files": ["tests/test_test_affected_config.py"]},
-    {"glob": "tools/test-affected.json", "suites": ["core"], "files": ["tests/test_test_affected_config.py"]},
+    {"glob": "tools/test-affected.json", "suites": ["core"], "files": ["tests/test_test_affected_config.py", "tests/test_story_check.py", "tests/test_workflows.py"]},
     {"glob": "tools/test-affected-tests/*", "suites": ["test-affected"]}
   ],
   "ignore": ["docs/*", "*.md", "LICENSE", ".gitignore", ".forgejo/*", ".github/*"],
