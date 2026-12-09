@@ -1,7 +1,6 @@
 """Engine settings: the three layers, what each layer may hold, and `singlepane engine settings show`."""
 import json
 import os
-import re
 import tomllib
 from pathlib import Path
 
@@ -9,6 +8,7 @@ import pytest
 
 from singlepane import cli
 from singlepane.engine import settings
+from tests.engine import schemes
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -41,27 +41,34 @@ class Home:
         return settings.load(name, machine_file=self.machine)
 
 
-def _old_task_table():
-    """The sections of the frozen old `task` workflow (`steps`, `per`, `waits`, `passes`, `on`), renamed `legacy`: `task` is a scheme now, and these tests
-    check what the settings accept of a workflow that has `steps` (the old tables stay valid for a workflow of the owner's own)."""
-    frozen = (Path(__file__).parent / "golden" / "oracle" / "defaults_frozen.toml").read_text().splitlines()
-    out, keep = [], False
-    for line in frozen:
-        if line.startswith("["):
-            keep = line.startswith("[workflows.task]") or line.startswith("[workflows.task.")
-        if keep and not line.startswith('"base conflict: round limit"'):      # its step is not a step of the list: only a shipped route may stand
-            out.append(line.replace("workflows.task", "workflows.legacy"))
-    return "\n".join(out) + "\n"
-
-
-OLD_TASK = _old_task_table()
-
-
-def steps_with(name):
-    """The steps of the old table (as TOML) with the step `name` before `checks`."""
-    steps = list(tomllib.loads(OLD_TASK)["workflows"]["legacy"]["steps"])
-    steps.insert(steps.index("checks"), name)
-    return json.dumps(steps)
+OWN = ("[repository_defaults]\nworkflows = [\"own\"]\n" + schemes.minimal("own", start="worker") + """
+[workflows.own.nodes.worker]
+kind = "role"
+role = "worker"
+passes = ["done"]
+next = "done"
+on_limit = "worker: round limit"
+[workflows.own.nodes."worker: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+[workflows.own.edges."worker: split"]
+from = "worker"
+to = "worker"
+when = "result == 'split'"
+return = true
+[workflows.own.edges."worker: round limit: one more round"]
+from = "worker: round limit"
+to = "worker"
+when = "result == 'one more round'"
+[workflows.own.edges."worker: round limit: stop"]
+from = "worker: round limit"
+to = "done"
+when = "result == 'stop'"
+[workflows.own.edges."worker: round limit: owner"]
+from = "worker: round limit"
+to = "@owner"
+""")      # a scheme workflow of the owner's own: a role, its failure route, and the ask the round limit opens
 
 
 @pytest.fixture
@@ -107,18 +114,18 @@ def test_a_layer_replaces_a_list_and_keeps_the_other_keys(home):
     assert loaded.layer("roles.reviewer.verdicts") == "shipped"
 
 
-def test_on_entries_merge_one_by_one(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.on]\n"checks: failed" = "reviewer"\n')
+def test_edge_leaves_merge_one_by_one(home):
+    home.repository_layer(OWN)
+    home.machine_layer('[workflows.own.edges."worker: split"]\nto = "done"\n')
     loaded = home.load()
-    assert loaded.value('workflows.legacy.on.checks: failed') == "reviewer"
-    assert loaded.layer('workflows.legacy.on.checks: failed') == "machine"
-    assert loaded.layer("workflows.legacy.on.reviewer: no_go") == "repository"
+    assert loaded.value('workflows.own.edges.worker: split.to') == "done"
+    assert loaded.layer('workflows.own.edges.worker: split.to') == "machine"
+    assert loaded.layer("workflows.own.edges.worker: split.when") == "repository"
 
 
 def test_shipped_workflow_task_follows_the_epic(home):
     loaded = home.load()
-    assert loaded.is_scheme(None, "task") and loaded.value("workflows.task.steps") is None
+    assert loaded.is_scheme(None, "task")
     scheme = loaded.scheme(None, "task")
     assert scheme.start == "take task" and scheme.nodes["setup"].do == "setup" and "merge base" in [e.to for e in scheme.edges_from("setup")]
     assert loaded.value("workflows.task.starts_from") == "tracker queue"
@@ -175,41 +182,26 @@ def test_the_machine_layer_is_checked_the_same_way(home):
     assert "roles.reviewer.modle" in str(error.value) and str(file) in str(error.value)
 
 
-def test_a_step_that_is_not_defined_is_refused(home):
-    home.repository_layer(OLD_TASK)
-    file = home.machine_layer('[workflows.legacy]\nsteps = ["take task", "worker", "dance"]\n')
-    with pytest.raises(settings.SettingsError) as error:
-        home.load()
-    assert "workflows.legacy.steps" in str(error.value) and "dance" in str(error.value) and str(file) in str(error.value)
-
-
-def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[roles.auditor]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.legacy]\n'
-                       f'steps = {steps_with("auditor")}\n')
-    assert "auditor" in home.load().value("workflows.legacy.steps")
-
-
 def test_on_naming_a_missing_step_is_refused(home):
-    home.repository_layer(OLD_TASK)
-    file = home.machine_layer('[workflows.legacy.on]\n"checks: failed" = "nowhere"\n')
+    home.repository_layer(OWN)
+    file = home.machine_layer('[workflows.own.edges."worker: split"]\nto = "nowhere"\n')
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     message = str(error.value)
-    assert 'workflows.legacy.on.checks: failed' in message and "nowhere" in message and str(file) in message
+    assert 'workflows.own.edges.worker: split' in message and "nowhere" in message and str(file) in message
 
 
 def test_an_ask_option_naming_a_missing_step_is_refused(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.on."reviewer: round limit".ask]\n"stop" = "nowhere"\n')
+    home.repository_layer(OWN)
+    home.machine_layer('[workflows.own.edges."worker: round limit: stop"]\nto = "nowhere"\n')
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     assert "nowhere" in str(error.value) and "round limit" in str(error.value)
 
 
 def test_on_naming_a_step_that_is_not_in_the_workflow_is_refused(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.on]\n"qa: fail" = "worker"\n')
+    home.repository_layer(OWN)
+    home.machine_layer('[workflows.own.edges."qa: fail"]\nfrom = "qa"\nto = "worker"\nwhen = "result == \'fail\'"\n')
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     assert "qa" in str(error.value)
@@ -305,15 +297,9 @@ def test_shipped_models_resolve_to_shipped_providers_with_their_own_name_as_prof
 
 
 def test_per_head_must_name_steps_of_the_workflow(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.per]\nhead = ["nonsense"]\n')
-    with pytest.raises(settings.SettingsError, match="per.head names 'nonsense'"):
-        home.load()
-
-
-def test_the_old_per_head_is_refused_with_the_key_that_replaces_it(home):
-    home.repository_layer('[workflows.task]\nper_head = ["reviewer"]\n')
-    with pytest.raises(settings.SettingsError, match=r"per_head moved to workflows\.task\.per\.head"):
+    home.repository_layer(OWN)
+    home.machine_layer('[workflows.own.nodes.worker]\nper = ["nonsense"]\n')
+    with pytest.raises(settings.SettingsError, match="per: 'nonsense' is no fact"):
         home.load()
 
 
@@ -327,79 +313,55 @@ def test_epic_refresh_key_moved(home):
 
 
 def test_per_names_a_fact_of_per_and_a_role_first_under_threads(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.per]\nbogus = ["worker"]\n')
-    with pytest.raises(settings.SettingsError, match="per.bogus is not a fact"):
+    home.repository_layer(OWN)
+    home.machine_layer('[workflows.own.nodes.worker]\nper = ["bogus"]\n')
+    with pytest.raises(settings.SettingsError, match="per: 'bogus' is no fact"):
         home.load()
-    home.machine_layer('[workflows.legacy.per]\nthreads = ["push", "reviewer"]\n')
-    with pytest.raises(settings.SettingsError, match="not a role"):
+    home.machine_layer('[workflows.own.nodes.worker]\nper = ["threads", "push"]\n')
+    with pytest.raises(settings.SettingsError, match="per: 'push' is no fact"):
         home.load()
+    home.machine_layer('[workflows.own.nodes.worker]\nper = ["head", "commit"]\n')
+    assert getattr(home.load().scheme(None, "own").nodes["worker"], "per") == ("head", "commit")
 
 
 def test_again_when_starts_when_and_waits_name_what_exists(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy]\nagain_when = "nothing"\n')
-    with pytest.raises(settings.SettingsError, match="again_when names 'nothing'"):
+    home.repository_layer(OWN)
+    home.machine_layer('[workflows.own]\nagain_when = "nothing"\n')
+    with pytest.raises(settings.SettingsError, match="again_when: 'nothing' is no fact"):
         home.load()
-    home.machine_layer('[workflows.legacy]\nstarts_when = "nothing"\n')
-    with pytest.raises(settings.SettingsError, match="starts_when names 'nothing'"):
+    home.machine_layer('[workflows.own]\nstarts_when = "nothing"\n')
+    with pytest.raises(settings.SettingsError, match="starts_when: unknown name nothing"):
         home.load()
-    home.machine_layer('[workflows.legacy.waits]\nmerge = "nothing"\n')
-    with pytest.raises(settings.SettingsError, match="not an attribute of the facts"):
-        home.load()
-    home.machine_layer('[workflows.legacy]\nagain_when = "head"\nstarts_when = "needs_work"\nchecks_from = "command"\n'
-                          '[workflows.legacy.waits]\nmerge = "needs_work"\n')
+    home.machine_layer('[workflows.own]\nagain_when = "head"\nstarts_when = "needs_work"\nchecks_from = "command"\n')
     found = home.load()
-    assert found.workflow_value(None, "legacy", "again_when") == "head"
-    assert found.workflow_value(None, "legacy", "waits") == {"merge": "needs_work"}
-    assert found.workflow_value(None, "legacy", "checks_from") == "command"
+    assert found.workflow_value(None, "own", "again_when") == "head"
+    assert found.workflow_value(None, "own", "starts_when") == "needs_work"
+    assert found.workflow_value(None, "own", "checks_from") == "command"
 
 
 def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_node(home):
     scheme = home.load().scheme(None, "task")
-    assert {n for n, node in scheme.nodes.items() if "head" in node.per} == {"reviewer", "checks", "qa", "qa again", "owner yes on merge"}
-    assert {n for n, node in scheme.nodes.items() if "commit" in node.per} == {"push"}
+    assert {n for n, node in scheme.nodes.items() if "head" in getattr(node, "per")} == {"reviewer", "checks", "qa", "qa again", "owner yes on merge"}
+    assert {n for n, node in scheme.nodes.items() if "commit" in getattr(node, "per")} == {"push"}
     assert [e.to for e in scheme.edges_from("push") if e.when == "result == 'moved'"] == ["worker"]
 
 
 def test_passes_and_limits_are_settings(home):
-    home.repository_layer(OLD_TASK)
     found = home.load()
-    assert found.value("roles.reviewer.passes") == ["go"]
-    assert found.value("workflows.legacy.passes.checks") == ["passed"]
+    assert found.table("roles.reviewer")["passes"] == ["go"]
+    scheme = found.scheme(None, "task")
+    assert getattr(scheme.nodes["checks"], "passes") == ("passed",)
     assert found.value("roles.worker.rounds") == 3
-    assert found.value("workflows.legacy.on.base conflict") == "worker"       # the agent that resolves a conflict is a setting
-    assert found.value("workflows.legacy.on.worker: round limit")["ask"] == {"one more round": "worker", "stop": "end"}
-    assert found.value("workflows.task.passes") is None and found.value("workflows.task.on") is None   # the scheme holds them as nodes and edges
+    assert {e.to for e in scheme.edges_from("base conflict: round limit")} >= {"worker"}       # the agent that resolves a conflict is a setting
+    assert scheme.nodes["worker: round limit"].options == ("one more round", "stop")
+    assert [e.to for e in scheme.edges_from("worker: round limit") if e.when == "result == 'stop'"] == ["stop"]
 
 
 def test_a_role_passes_only_its_own_verdicts(home):
     home.repository_layer('[roles.reviewer]\npasses = ["approved"]\n')
-    with pytest.raises(settings.SettingsError, match="roles.reviewer.passes names 'approved'"):
+    with pytest.raises(settings.SettingsError, match="roles.reviewer") as error:
         home.load()
-
-
-def test_a_limit_names_a_step_of_the_workflow(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.limits]\nnonsense = 2\n')
-    with pytest.raises(settings.SettingsError, match="limits.nonsense names a step"):
-        home.load()
-
-
-def test_every_step_needs_a_passes_entry(home):
-    home.repository_layer(OLD_TASK)
-    layer = home.machine_layer(f'[workflows.legacy]\nsteps = {steps_with("inspect")}\n[roles.inspect]\ninstruction = "roles/x.md"\n')
-    with pytest.raises(settings.SettingsError) as error:
-        home.load()
-    text = str(error.value)
-    assert str(layer) in text and "workflows.legacy" in text and "'inspect'" in text and "passes" in text
-
-
-def test_a_passes_entry_at_workflow_level_is_enough(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer(f'[workflows.legacy]\nsteps = {steps_with("inspect")}\n[workflows.legacy.passes]\ninspect = ["fine"]\n'
-                          '[roles.inspect]\ninstruction = "roles/x.md"\n')
-    assert home.load().value("workflows.legacy.passes.inspect") == ["fine"]
+    assert "'approved'" in str(error.value) and error.value.key.endswith("passes")
 
 
 def test_stack_on_blockers_is_shipped_on_and_a_repository_may_turn_it_off(home):
@@ -414,7 +376,7 @@ def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_
     assert loaded.workflow_value("o/r", "task local", "prefix") == "" == loaded.workflow_value("o/r", "task", "prefix")
     assert loaded.workflow_value("o/r", "task local", "base_from") == "local"
     assert loaded.workflow_value("o/r", "task local", "fetch") is False
-    assert loaded.is_scheme("o/r", "task local") and loaded.workflow_value("o/r", "task local", "steps") is None
+    assert loaded.is_scheme("o/r", "task local")
     scheme = loaded.scheme("o/r", "task local")
     assert scheme.nodes["merge locally"].do == "merge locally" and "push target" not in scheme.nodes and "owner yes on push target" not in scheme.nodes
     walked, node = [], scheme.start
@@ -443,15 +405,14 @@ def test_a_task_workflow_and_an_epic_workflow_need_the_same_base_from(home, monk
     monkeypatch.setitem(works_on.WORKS_ON, "epic", works_on.WORKS_ON["task"])
     monkeypatch.setitem(works_on.SOURCES, "epics", works_on.Source("epic", works_on.tracker_queue))
     home.machine_layer('[repository_defaults]\nworkflows = ["task", "other"]\n'
-                          '[workflows.other]\nprefix = "epic-"\nid_pattern = "[1-9][0-9]*"\nworks_on = "epic"\nstarts_from = "epics"\nbase_from = "local"\n'
-                          'steps = ["take task"]\n[workflows.other.passes]\n"take task" = ["ok"]\n')
+                          '[workflows.other]\nprefix = "epic-"\nid_pattern = "[1-9][0-9]*"\nworks_on = "epic"\nstarts_from = "epics"\nbase_from = "local"\nstart = "done"\n'
+                          '[workflows.other.nodes.done]\nkind = "end"\nreason = "done"\n')
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     assert "base_from" in str(error.value)
 
 
-CLOSING = ('[workflows.closing]\nprefix = "closing-"\nid_pattern = "[1-9][0-9]*"\nworks_on = "epic"\nstarts_from = "epics"\nneeds_epic_branch = false\n'
-           'steps = ["take task"]\n[workflows.closing.passes]\n"take task" = ["ok"]\n')
+CLOSING = schemes.minimal("closing", prefix="closing-", id_pattern="[1-9][0-9]*", works_on="epic", starts_from="epics", needs_epic_branch=False)
 
 
 @pytest.mark.parametrize("other", ["epic", "epic local"])
@@ -474,13 +435,9 @@ def test_a_repository_override_making_a_second_epic_workflow_is_refused_naming_t
 # --- key paths, validation of an edit, the settings the UI edits (#279) ---
 
 DOTTED = "o/app.example"
-DOTTED_KEY = 'repositories."o/app.example".workflows.task.on."merge: behind"'
+DOTTED_KEY = 'repositories."o/app.example".workflows.task.edges."merge: behind".to'
 DOTTED_MACHINE = (f'[repositories."{DOTTED}"]\npublic = true\n'
-                  f'[repositories."{DOTTED}".workflows.task.on]\n"merge: behind" = "end"\n')
-
-
-def shipped_steps_without(step):
-    return [name for name in tomllib.loads(OLD_TASK)["workflows"]["legacy"]["steps"] if name != step]
+                  f'[repositories."{DOTTED}".workflows.task.edges."merge: behind"]\nto = "stopped"\n')
 
 
 def write_repository_layer(home, name, text):
@@ -492,9 +449,9 @@ def write_repository_layer(home, name, text):
 def test_a_repository_named_with_a_dot_loads_with_whole_segments(home):
     home.machine_layer(DOTTED_MACHINE)
     loaded = settings.load(None, machine_file=home.machine)
-    path = f"repositories.{DOTTED}.workflows.task.on.merge: behind"
-    assert loaded.segments[path] == ("repositories", DOTTED, "workflows", "task", "on", "merge: behind")
-    assert loaded.value(path) == "end" and loaded.value(f"repositories.{DOTTED}.public") is True
+    path = f"repositories.{DOTTED}.workflows.task.edges.merge: behind.to"
+    assert loaded.segments[path] == ("repositories", DOTTED, "workflows", "task", "edges", "merge: behind", "to")
+    assert loaded.value(path) == "stopped" and loaded.value(f"repositories.{DOTTED}.public") is True
     assert loaded.names("repositories") == [DOTTED]
 
 
@@ -506,7 +463,7 @@ def test_validate_loads_the_settings_repository_layer_of_a_dotted_repository(hom
 
 
 def test_toml_key_and_parse_key_round_trip():
-    segments = ("repositories", DOTTED, "workflows", "task", "on", "merge: behind")
+    segments = ("repositories", DOTTED, "workflows", "task", "edges", "merge: behind", "to")
     assert settings.toml_key(segments) == DOTTED_KEY
     assert settings.parse_key(DOTTED_KEY) == segments
     odd = ("a", 'q"uote\\', "é")
@@ -521,7 +478,7 @@ def test_parse_key_refuses_malformed_text(text):
 
 def test_leaf_of_and_is_table_walk_the_spec():
     segments = settings.parse_key(DOTTED_KEY)
-    assert settings.leaf_of(segments).kind == "on" and not settings.is_table(segments)
+    assert settings.leaf_of(segments).kind == "str" and not settings.is_table(segments)
     env = ("agents", "claude", "env", "X")
     assert settings.leaf_of(env) is not None and not settings.is_table(env)
     assert settings.leaf_of(("providers",)) is None and settings.is_table(("providers",))
@@ -549,22 +506,21 @@ def test_validate_names_the_path_of_a_role_with_an_unknown_provider(home):
     assert error.path == "roles.worker.models" and error.key == "roles.worker.models" and error.repository is None
 
 
-ROUTE = OLD_TASK      # holds the route `"reviewer: no_go" = "worker"`, the first of its routes
+DROPS_WORKER = '[workflows.task.nodes.worker]\ndisabled = true\n'      # the edges of the shipped task that lead to `worker` stay
 
 
-def test_a_repository_that_drops_a_step_a_global_route_names_is_refused_with_its_name(home):
-    steps = json.dumps(shipped_steps_without("worker"))
-    text = f'{ROUTE}[repositories."o/r"]\npath = "/x"\n[repositories."o/r".workflows.legacy]\nsteps = {steps}\n'
+def test_a_repository_that_drops_a_node_a_global_edge_names_is_refused_with_its_name(home):
+    text = f'[repositories."o/r"]\npath = "/x"\n[repositories."o/r".{DROPS_WORKER[1:]}'
     with pytest.raises(settings.SettingsError) as raised:
         settings.validate(home.machine, text)
-    assert raised.value.repository == "o/r" and raised.value.key == 'workflows.legacy.on."reviewer: no_go"'
+    assert raised.value.repository == "o/r" and raised.value.key == "to" and raised.value.path.startswith("workflows.task.edges.")
+    assert "worker" in str(raised.value)
     with pytest.raises(settings.SettingsError):      # the same error without a repository layer
         settings.load(None, machine_file=home.machine, machine_text=text)
 
 
-def test_a_settings_repository_file_that_drops_a_step_is_refused_with_its_repository(home):
-    steps = json.dumps(shipped_steps_without("worker"))
-    write_repository_layer(home, "o/r", re.sub(r"(?m)^steps = .*$", lambda _: f"steps = {steps}", OLD_TASK))      # the route `reviewer: no_go` stays
+def test_a_settings_repository_file_that_drops_a_node_is_refused_with_its_repository(home):
+    write_repository_layer(home, "o/r", DROPS_WORKER)      # the edges that lead to `worker` stay
     with pytest.raises(settings.SettingsError) as raised:
         settings.validate(home.machine, '[repositories."o/r"]\npath = "/x"\n')
     assert raised.value.repository == "o/r"
@@ -600,16 +556,6 @@ def test_settings_edit_names_the_listeners_it_allows(home):
     with pytest.raises(settings.SettingsError, match="local, public"):
         settings.validate(home.machine, '[web]\nsettings_edit = ["phone"]\n')
     assert settings.validate(home.machine, "[web]\nsettings_edit = []\n") is None
-
-
-def test_recommended_route_checked(home):
-    home.repository_layer(OLD_TASK)
-    home.machine_layer('[workflows.legacy.on]\n"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "maybe" }\n')
-    with pytest.raises(settings.SettingsError) as error:
-        home.load()
-    assert "recommended" in str(error.value) and "worker: round limit" in str(error.value)
-    home.machine_layer('[workflows.legacy.on]\n"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "stop" }\n')
-    assert home.load().workflow_value("", "legacy", "on")["worker: round limit"]["recommended"] == "stop"
 
 
 def test_recommended_shipped_only_where_offered(home):
