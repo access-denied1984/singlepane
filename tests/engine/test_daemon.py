@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.engine.numbered import Numbered, read_queue
+from tests.engine.pr_comments_trim import trimmed
 from singlepane import cli
 from singlepane.engine import daemon, inbox, queue_tree, run, settings, store, works_on
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
@@ -857,11 +858,16 @@ def test_woken_tasks_waiting_for_a_slot_do_not_read_their_journals_each_pass(mac
 PR_WORKFLOW = """
 [repository_defaults]
 workflows = ["task", "pr comments"]
+[workflows."pr comments".nodes.worker]
+kind = "role"
+role = "worker"
+next = "done"
+""" + trimmed([]) + """
 [workflows."pr comments"]
 works_on = "fake pr"
 starts_from = "fake prs"
-steps = ["worker"]
-"""
+start = "worker"
+"""        # the shipped scheme of `pr comments` cut down to one role; the table of the workflow is last, tests append its keys
 
 
 class PrSource:

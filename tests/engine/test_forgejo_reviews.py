@@ -222,9 +222,10 @@ def test_the_workflows_that_post_reviews_and_reply_can_be_enabled_for_forgejo(tm
     machine(tmp_path, monkeypatch, [workflow])
 
 
-RESOLVING = ('[workflows."pr comments"]\nsteps = ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push", '
-             '"owner yes on reply", "reply in threads", "owner yes on resolve", "resolve threads"]\n'
-             '[workflows."pr comments".passes]\n"owner yes on resolve" = ["yes"]\n"resolve threads" = ["ok"]\n')
+RESOLVING = ('[workflows."pr comments".nodes."reply in threads"]\nnext = "owner yes on resolve"\n'      # an ask and a step that resolve the threads after the replies
+             '[workflows."pr comments".nodes."owner yes on resolve"]\nkind = "ask"\noptions = ["yes", "no"]\npasses = ["yes"]\nper = ["threads"]\nnext = "resolve threads"\n'
+             '[workflows."pr comments".nodes."resolve threads"]\nkind = "action"\ndo = "resolve threads"\npasses = ["ok"]\nper = ["threads"]\nnext = "done"\n'
+             '[workflows."pr comments".edges."owner yes on resolve: owner"]\nfrom = "owner yes on resolve"\nto = "@owner"\n')
 
 
 def test_a_workflow_that_resolves_threads_is_refused_for_forgejo_naming_both(tmp_path, monkeypatch):
