@@ -18,7 +18,7 @@ Read the card, then the whole diff with the code around it and its callers.
 
 ## Findings
 One pass: report everything. Each finding: `file:line`, a quote of 1-3 lines, the defect in one sentence and the
-evidence. Without evidence it is a `nit`. `must` blocks; `nit` never does. `GO` when there is no `must`.
+evidence. Without evidence it is a `nit`. `must` blocks; `nit` never does. Finish with the verdict `go` when there is no `must`, else `no_go`.
 
 ## Asking the owner
 At the round limit with a `must` still open, finish with the verdict `escalate`. Put the question in the result's data, so that the owner can answer with one tap:
