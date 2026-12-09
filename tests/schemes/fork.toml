@@ -1,0 +1,52 @@
+# The fork fixture: two reviewers of one role run at once, one branch asks the owner, a join gathers both, then the end.
+start = "fork"
+
+[nodes.fork]
+kind = "fork"
+
+[nodes."review a"]
+kind = "role"
+role = "reviewer"
+passes = ["go"]
+
+[nodes."review b"]
+kind = "role"
+role = "reviewer"
+passes = ["go"]
+
+[nodes."owner yes"]
+kind = "ask"
+text = "The second review is done. Go on?"
+options = ["yes", "no"]
+
+[nodes.join]
+kind = "join"
+join = { of = "fork" }
+
+[nodes.done]
+kind = "end"
+reason = "done"
+
+[edges.a]
+from = "fork"
+to = "review a"
+
+[edges.b]
+from = "fork"
+to = "review b"
+
+[edges."review a: done"]
+from = "review a"
+to = "join"
+
+[edges."review b: done"]
+from = "review b"
+to = "owner yes"
+
+[edges."owner yes: done"]
+from = "owner yes"
+to = "join"
+
+[edges."join: done"]
+from = "join"
+to = "done"

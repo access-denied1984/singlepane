@@ -654,12 +654,6 @@ def record_custom(engine, qid, key):
     under_question(engine, qid, write)
 
 
-def running_handles(entries):
-    """`[{step, handle}]` of every process started and not finished in `entries`: what a `stopping` entry lists."""
-    return [{"step": step, "handle": handles[-1]} for (step, _token), started in run.unfinished(entries).items()
-            if (handles := [e["handle"] for e in started if e.get("handle")])]
-
-
 def stop_task(engine, ref):
     """The owner's Stop of a running task (C5), under the step lock: one `stopping` entry listing every unfinished process handle,
     durable before anything is signalled (the daemon then signals and finishes it); with no process the terminal stop at once.
@@ -673,7 +667,7 @@ def stop_task(engine, ref):
             raise AnswerError("the task has no running round")
         if run.stopping_of(entries) or any(e.get("action") == STOP for e in live):
             raise AnswerError("already stopping")
-        if handles := running_handles(live):
+        if handles := run.running_handles(live):
             journal.append({"stopping": handles, "source": "owner"})
         else:
             journal.append({"action": STOP, "aborted": [], "reason": "stopped by the owner", "source": "owner"})
@@ -708,7 +702,7 @@ def record(engine, ref, option, text=None, asked=None):
     data = {"text": text} if text else None
     entries = journal.read()
     if option == STOP and option not in own_options(workflow_of(engine, ref), asked) \
-            and (handles := running_handles(entries[last_ended(entries) + 1:])):     # another branch's agent: stopped before the round ends
+            and (handles := run.running_handles(entries[last_ended(entries) + 1:])):     # another branch's agent: stopped before the round ends
         journal.append({"stopping": handles, "source": "owner", **({"data": data} if data else {})})
         return
     if option not in own_options(workflow_of(engine, ref), asked):       # an action of the settings
