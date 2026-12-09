@@ -377,7 +377,10 @@ def test_an_issue_that_holds_no_finding_is_passed_over(tmp_path):
 
 def test_the_finding_may_be_the_title_and_two_fields(tmp_path):
     engine = label_world(tmp_path, row_of(title="a.py:4", body="Seen: a dead branch\nWhy it looks wrong: nothing sets the flag"))
-    assert len(find_labelled(engine)) == 1 and findings.make("a.py:4", "a dead branch", "nothing sets the flag") is not None
+    found = find_labelled(engine)
+    assert len(found) == 1
+    entry = Journal(REPOSITORY, found[0][0].name(), engine.state).read()[1]
+    assert (entry["finding"]["location"], entry["finding"]["seen"], entry["finding"]["why"]) == ("a.py:4", "a dead branch", "nothing sets the flag")
 
 
 # ---- the calls the source needs, through `guard`, `bridge` and `trackers`
