@@ -663,14 +663,169 @@ def test_a_file_changed_during_the_command_is_changed_not_passed(tmp_path, monke
     assert ("checks", "passed") not in seen
 
 
+# ---- the shipped scheme of `task local`: `merge locally` is settled after a crash from its recorded `{old, new}`, and the busy notice clears itself
+
+def approved(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    to_the_yes(tmp_path, engine)
+    yes(tmp_path, engine)
+    return repo, git, outside, engine
+
+
+def test_the_scheme_settles_a_merge_killed_between_the_ref_update_and_read_tree_from_the_recorded_pair(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = approved(tmp_path, monkeypatch, world)
+    real = crash_at(monkeypatch, "read-tree")
+    with pytest.raises(Crash):
+        lstep(engine)
+    monkeypatch.setattr(git_module, "run_git", real)
+    begun = [e for e in entries(tmp_path) if e.get("started") == "merge locally" and "new" in e]
+    assert len(begun) == 1 and begun[0]["old"] != begun[0]["new"] and sh(repo, "rev-parse", "master") == begun[0]["new"]      # the ref is ahead of the files
+    assert not (repo / "work0.txt").exists() and len(merges(repo)) == 1
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert (repo / "work0.txt").exists() and sh(repo, "status", "--porcelain") == "" and len(merges(repo)) == 1
+    assert [e for e in entries(tmp_path) if e.get("started") == "merge locally" and "new" in e] == begun      # settled, not planned again
+
+
+def test_the_scheme_runs_a_merge_killed_before_the_ref_moved_once(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = approved(tmp_path, monkeypatch, world)
+    real = crash_at(monkeypatch, "update-ref")
+    with pytest.raises(Crash):
+        lstep(engine)
+    monkeypatch.setattr(git_module, "run_git", real)
+    assert merges(repo) == []
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert len(merges(repo)) == 1 and (repo / "work0.txt").exists()
+
+
+def test_a_busy_main_checkout_holds_the_scheme_with_one_notice_which_clears_itself(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = approved(tmp_path, monkeypatch, world)
+    (repo / "a.txt").write_text("my own work\n")
+    before = sh(repo, "rev-parse", "master")
+    assert lstep(engine).decision == Wait("checkout gate")
+    assert lstep(engine).decision == Wait("checkout gate")
+    assert [e["notice"] for e in entries(tmp_path) if "notice" in e] == ["checkout gate"]
+    assert sh(repo, "rev-parse", "master") == before and (repo / "a.txt").read_text() == "my own work\n"
+    assert [(i.reference, i.step, i.options) for i in inbox.listing(tmp_path / "state", lambda repository: engine)] == [("demo#7", "checkout gate", [])]
+    sh(repo, "checkout", "--", "a.txt")
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert inbox.listing(tmp_path / "state", lambda repository: engine) == []
+
+
+# ---- the shipped scheme of `task local`: the repository's `setup` command runs in the worktree before any role
+
+def prepared(tmp_path, monkeypatch, world, command=None, script=None):
+    """The engine of a repository whose `setup` appends a line to `runs.txt` (one per run), unless `command` says else."""
+    command = command or f"echo x >> {tmp_path}/runs.txt"
+    return local(tmp_path, monkeypatch, world, repository=f'check = "true"\nsetup = "{command}"', script=script)
+
+
+def runs(tmp_path):
+    return (tmp_path / "runs.txt").read_text().count("x")
+
+
+def marker(engine):
+    return Path(engine.git.folder(run.read(engine, refs_of(engine, "7")).task)) / ".singlepane" / "setup"
+
+
+def named(seen):
+    return [s for s in seen if isinstance(s[0], str)]
+
+
+def test_the_scheme_runs_setup_once_after_the_branch_and_before_any_role(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world)
+    seen = named(to_the_yes(tmp_path, engine))
+    assert seen[:3] == [("take task", "ok"), ("branch", "ok"), ("setup", "started")]
+    after = seen[seen.index(("setup", "ok")) + 1:]
+    assert after[:2] == [("merge base", "ok"), ("worker", "started")] and ("setup", "started") not in after
+    assert runs(tmp_path) == 1
+    assert [e["via"] for e in entries(tmp_path) if e.get("step") == "setup"] == ["setup"]      # an excursion, no visit of the path
+    yes(tmp_path, engine)
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+
+
+def test_the_scheme_has_no_setup_entry_without_a_command(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    to_the_yes(tmp_path, engine)
+    assert not [e for e in entries(tmp_path) if "setup" in (e.get("step"), e.get("started"))]
+
+
+@pytest.mark.parametrize("stale", ["marker", "command"])
+def test_the_scheme_runs_a_stale_setup_again_and_nothing_else(tmp_path, monkeypatch, world, stale):
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world)
+    to_the_yes(tmp_path, engine)
+    if stale == "marker":
+        marker(engine).unlink()                                    # the worktree was recreated
+    else:
+        (tmp_path / "engine.toml").write_text(LOCAL.format(repository=f'check = "true"\nsetup = "echo x >> {tmp_path}/runs.txt; true"'))
+        engine.loaded = settings.load("demo", tmp_path / "machine.toml")
+    again = named(drive_until(engine, ("setup", "ok")))
+    assert again == [("setup", "started"), ("setup", "ok")] and runs(tmp_path) == 2
+    assert lstep(engine).decision == Wait("owner yes on merge")
+    yes(tmp_path, engine)                                          # the question is not taken back and its answer holds
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+
+
+def test_the_scheme_tries_a_failed_setup_again_and_starts_no_role(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world, command="exit 3")
+    drive_until(engine, ("setup", "failed"))
+    assert named(drive_until(engine, ("setup", "failed"))) == [("setup", "started"), ("setup", "failed")]
+    assert engine.agent.started == []
+    assert run.STEPS["setup"].retries_failed                       # the daemon counts it and gives up (`daemon.failures`)
+
+
+def test_the_scheme_settles_a_setup_found_running_without_a_second_run(tmp_path, monkeypatch, world):
+    from singlepane.engine.adapters.command_check import CommandCheck
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world, command=f"sleep 1; echo x >> {tmp_path}/runs.txt")
+    drive_until(engine, ("setup", "started"))
+    engine.command = CommandCheck(state=tmp_path / "commands")     # a new daemon: nothing in memory
+    drive_until(engine, ("setup", "ok"))
+    assert runs(tmp_path) == 1 and base.label(lstep(engine)) == ("merge base", "ok")
+
+
+def decided(tmp_path, journal, **facts):
+    """What the shipped scheme decides for a repository whose `setup` has not run in the worktree."""
+    (tmp_path / "machine.toml").write_text("")
+    loaded = settings.load("demo", tmp_path / "machine.toml")
+    scheme = loaded.scheme("demo", "task local")
+    found = Facts(**{"task": None, "head": "h", "base": "master", "pr": None, "checks": "none", "closed": False, "no_setup": False, "setup_mark": "", **facts})
+    return run.SchemeFlow(scheme, settings.SettingsLive(loaded, "demo"), False).decisions(found, journal)
+
+
+def done(step, result="ok", **extra):
+    return {"step": step, "result": result, "head": "h", "source": "engine", **extra}
+
+
+BEGUN = [done("take task"), done("branch"), done("merge base")]
+
+
+def test_the_scheme_runs_setup_before_the_worker_of_a_conflict(tmp_path):
+    assert decided(tmp_path, BEGUN, conflict=True) == [Step("setup", via="setup")]
+
+
+@pytest.mark.parametrize("journal", [
+    [done("take task")],                                                                   # no worktree yet
+    BEGUN + [done("merge locally")],                                                       # delivered
+    BEGUN + [done("worker", "split"), done("worker: split", "yes"), done("split task")],  # split into sub-tasks
+    BEGUN + [done("owner yes on merge", "stop")],
+])
+def test_the_scheme_runs_no_setup_where_no_role_can_follow(tmp_path, journal):
+    assert Step("setup", via="setup") not in decided(tmp_path, journal)
+
+
 # ---- `push target`: the target is published only after its own yes
 
-PUSHING = LOCAL + (
-    '[repositories.demo.workflows."task local"]\n'
-    'steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally", "owner yes on push target", "push target", "task status: done", "close task"]\n'
-    '[repositories.demo.workflows."task local".passes]\n"owner yes on push target" = ["yes"]\n"push target" = ["ok"]\n'
-    '[repositories.demo.workflows."task local".on]\n"push target: moved" = "push target"\n"push target: changed" = "owner yes on push target"\n'
-    '[repositories.demo.workflows."task local".limits]\n"push target" = 3\n')
+TASK_LOCAL = 'repositories.demo.workflows."task local"'
+PUSHING = LOCAL + (      # the nodes of the publishing, as a repository's layer adds them to the shipped scheme (see the comment above the shipped `task local`)
+    f'[{TASK_LOCAL}.nodes."merge locally"]\nnext = "owner yes on push target"\n'
+    f'[{TASK_LOCAL}.nodes."owner yes on push target"]\nkind = "ask"\noptions = ["yes", "no"]\npasses = ["yes"]\napproves = "target"\nnext = "push target"\n'
+    f'[{TASK_LOCAL}.nodes."push target"]\nkind = "action"\ndo = "push target"\npasses = ["ok"]\nmax_visits = 3\non_limit = "push target: round limit"\nnext = "task status: done"\n'
+    f'[{TASK_LOCAL}.edges."push target: moved"]\nfrom = "push target"\nto = "push target"\nwhen = "result == \'moved\'"\norder = 1\n'
+    f'[{TASK_LOCAL}.edges."push target: changed"]\nfrom = "push target"\nto = "owner yes on push target"\nwhen = "result == \'changed\'"\norder = 2\n'
+    f'[{TASK_LOCAL}.nodes."push target: round limit"]\nkind = "ask"\noptions = ["one more round", "stop"]\n'
+    f'[{TASK_LOCAL}.edges."push target: round limit: one more round"]\nfrom = "push target: round limit"\nto = "push target"\nwhen = "result == \'one more round\'"\norder = 1\n'
+    f'[{TASK_LOCAL}.edges."push target: round limit: stop"]\nfrom = "push target: round limit"\nto = "stop"\nwhen = "result == \'stop\'"\norder = 2\n'
+    f'[{TASK_LOCAL}.edges."push target: round limit: owner"]\nfrom = "push target: round limit"\nto = "@owner"\n'
+    f'[{TASK_LOCAL}.edges."owner yes on push target: no"]\nfrom = "owner yes on push target"\nto = "stop"\nwhen = "result == \'no\'"\norder = 1\n')
 
 
 def merged_and_asked(tmp_path, monkeypatch, world):

@@ -95,6 +95,10 @@ def test_every_started_has_a_result_or_a_crash_scenario():
         assert name.startswith("crash") or all(step in done for step in started), name
 
 
+def without_options(rows):
+    return [(kind, node, ()) if kind == "asked" else (kind, node, result) for kind, node, result in rows]
+
+
 def test_the_scenarios_of_task_local_are_the_ones_the_card_names():
     assert [s.name for s in scenarios_local.SCENARIOS] == LOCAL_NAMES
     assert all(s.workflow == "task local" and 8 <= len(s.moves) <= 24 for s in scenarios_local.SCENARIOS)
@@ -104,7 +108,18 @@ def test_the_scenarios_of_task_local_are_the_ones_the_card_names():
 def test_every_task_local_scenario_replays_to_its_committed_journal(name):
     scenario = next(s for s in scenarios_local.SCENARIOS if s.name == name)
     assert committed(name, "task local"), f"{name}: no committed journal"
-    assert project(play(scenario)) == project(committed(name, "task local"))
+    played, record = without_options(project(play(scenarios_local.on_the_scheme(scenario)))), without_options(project(committed(name, "task local")))
+    if name in scenarios_local.ON_THE_SCHEME:      # the scheme engine since task 34 takes another road in the middle: the start and the end are the record's
+        assert played[:21] == record[:21] and played[23:] == record[21:]      # up to the first merge of the base, and from the worker on
+        assert played[21:23] == [('started', 'merge base', None), ('step', 'merge base', 'ok')]      # the base merged once more, by the edge after the `redo` excursion
+        assert record[17:21] == [('started', 'merge locally', None), ('step', 'merge locally', 'behind'), ('started', 'merge base', None), ('step', 'merge base', 'ok')]
+        return
+    assert played == record
+
+
+def test_task_local_records_the_options_of_the_ask_of_the_merge():
+    scenario = next(s for s in scenarios_local.SCENARIOS if s.name == "usual")
+    assert [row[2] for row in project(play(scenario)) if row[:2] == ("asked", "owner yes on merge")] == [("no", "stop", "yes")]
 
 
 def test_every_route_of_the_frozen_task_local_workflow_occurs():
@@ -129,7 +144,7 @@ def test_every_fake_method_a_task_local_scenario_calls_has_a_line_in_recordings(
     text = (HERE / "RECORDINGS.md").read_text()
     called = set()
     for scenario in scenarios_local.SCENARIOS:
-        called |= world.calls_of(scenario)
+        called |= world.calls_of(scenarios_local.on_the_scheme(scenario))
     assert {"Git.prepare_merge", "Git.apply_merge", "Git.main_checkout", "Git.checkout_busy", "Command.start"} <= called
     assert [name for name in sorted(called) if f"`{name}`" not in text] == []
 
@@ -267,10 +282,6 @@ SCHEME_ROWS = {("pr comments", "push-changed"): [('started', 'pr branch', None),
         ('started', 'checks', None),
         ('step', 'checks', 'none'),
         ('asked', 'owner yes on push', ())]}
-
-
-def without_options(rows):
-    return [(kind, node, ()) if kind == "asked" else (kind, node, result) for kind, node, result in rows]
 
 
 @pytest.mark.parametrize("workflow,name", EVERY_PR)

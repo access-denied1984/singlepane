@@ -361,7 +361,9 @@ def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_m
     loaded = settings.load(None, base.no_skills_machine())
     waits = decide.waits_of(loaded, None, "task")
     assert waits == {"merge": ["needs_work", "earlier_members_pending"]}
-    assert decide.waits_of(loaded, "demo", "task local") == {"merge locally": ["earlier_members_pending"]}
+    local = loaded.scheme("demo", "task local")      # a scheme since task 34: the wait is a gate before the merge
+    assert local.nodes["merge gate"].until == "!earlier_members_pending" and [e.to for e in local.edges_from("merge gate")] == ["checkout gate"]
+    assert loaded.value("workflows.task local.waits") is None
     off = settings.load("demo", _machine_with(loaded, 'merge_waits_for_threads = false'))
     assert decide.waits_of(off, "demo", "task") == {"merge": ["earlier_members_pending"]}
 
