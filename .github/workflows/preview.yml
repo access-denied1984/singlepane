@@ -1,0 +1,32 @@
+name: preview
+# The stories of a pull request, published on the `gh-pages` branch with a comment linking them; removed on close.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+    paths: ["singlepane/web/**", "stories/**"]
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    # a fork's pull request is tested (pr.yml) but never published on the site
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: github.event.action != 'closed'
+        with:
+          node-version: 24
+      - run: npm --prefix stories ci && npm --prefix stories run build-storybook
+        if: github.event.action != 'closed'
+      - uses: rossjrw/pr-preview-action@v1
+        with:
+          source-dir: stories/storybook-static
+          preview-branch: gh-pages
+          umbrella-dir: pr-preview
