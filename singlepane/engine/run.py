@@ -2004,7 +2004,8 @@ def step(engine, ref):
             return refused
         decisions = workflow.decisions(facts, entries)
         tokens = len(workflow.active_tokens(facts, entries))
-        launchable = [d for d in decisions if isinstance(d, Step) and (d.name, d.token) not in found.running]
+        busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
+        launchable = [d for d in decisions if isinstance(d, Step) and d.token not in busy_tokens]
         for ask in decisions:       # a question of one branch is recorded while another branch launches
             if isinstance(ask, Ask) and launchable:
                 ctx.token = ask.token
