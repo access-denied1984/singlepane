@@ -225,6 +225,18 @@ skills = []
 passes = ["answer"]
 rounds = 5                       # answers a task takes before the owner is asked
 
+# Takes one finding handed to a role (see #412): reproduces it, never fixes it. `confirmed` carries the cause, the reproduction and the tasks to write;
+# `disproved` the reason; `escalate` asks the owner. Provisional: a role of its own, not the `orchestrator`; the name will be read from `findings.role`.
+[roles.triage]
+instruction = "roles/triage.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["confirmed", "disproved", "escalate"]
+skills = ["systematic-debugging", "verification-before-completion"]
+passes = ["confirmed", "disproved"]
+rounds = 3
+
 [roles.fixer]
 instruction = "roles/fixer.md"
 models = ["claude:sonnet", "codex:terra"]
@@ -3366,7 +3378,8 @@ answered_by = "owner"              # owner: every question of a task is the owne
 always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
 [repository_defaults.findings]
-sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`)
+sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`, `file` = the list of `file`)
+file = ""                          # the Markdown list the source `file` reads: one finding per item, `file:line | what was seen | why it looks wrong`; "" = none
 role = "reviewer"                  # the role that checks a finding and proposes its outcome
 queue_at_once = false              # true: an entered finding is queued at once | false: it waits for the owner
 
