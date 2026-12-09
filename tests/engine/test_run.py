@@ -1251,13 +1251,13 @@ def test_setup_survives_daemon_restart(tmp_path):
 
 def test_setup_in_epic_workflows():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
-    assert not loaded.is_scheme(None, "task") and loaded.is_scheme(None, "task local")
-    assert loaded.scheme(None, "task local").nodes["setup"].do == "setup"
-    for name, before in (("task", "branch"), ("epic", "epic branch"), ("epic local", "epic branch")):
-        steps = loaded.workflow_value(None, name, "steps")
-        assert steps[steps.index(before) + 1] == "setup", name
-        assert "setup" in loaded.workflow_value(None, name, "per")["setup"]
-        assert loaded.workflow_value(None, name, "passes")["setup"] == ["ok"]
+    assert not loaded.is_scheme(None, "task")
+    for name in ("task local", "epic", "epic local"):
+        assert loaded.scheme(None, name).nodes["setup"].do == "setup", name
+    steps = loaded.workflow_value(None, "task", "steps")
+    assert steps[steps.index("branch") + 1] == "setup"
+    assert "setup" in loaded.workflow_value(None, "task", "per")["setup"]
+    assert loaded.workflow_value(None, "task", "passes")["setup"] == ["ok"]
     assert run.STEPS["setup"].kind == "command" and run.STEPS["setup"].before_conflict and run.STEPS["setup"].skip_if == "no_setup"
     assert [name for name, spec in run.STEPS.items() if spec.before_conflict] == ["setup"]
 

@@ -227,7 +227,8 @@ workflows = ["task", "epic", "pr comments", "pr review", "mention"]
 epic_branch = true
 ```
 
-The epic waits (`members_not_ready`) while an open sub-task is not in its branch, and a task added after the checks passed makes
+Both epic workflows are schemes (nodes and edges): the waits for the sub-tasks are the nodes `checks gate`, `open PR gate` (`epic`) and
+`merge gate`, and `epic` waits for the code host's pending checks at `host checks gate`. The epic waits (`members_not_ready`) while an open sub-task is not in its branch, and a task added after the checks passed makes
 it wait again and check again. After the epic is delivered, `tasks status: done` and `close tasks` act on the members delivered
 with it; a task of that epic taken later goes to the target as an ordinary task. The epic's worktree and local branch are kept
 until the epic is delivered (with `base_from = "local"` they hold the only copy of the members' work); the remote branch is never

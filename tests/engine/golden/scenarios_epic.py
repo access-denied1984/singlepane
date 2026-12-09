@@ -57,3 +57,14 @@ def scenarios(workflow):
 
 
 SCENARIOS = (*scenarios("epic local"), *scenarios("epic"))
+
+
+# The scheme engine's road in `merge-behind` of `epic local`: the target that moved makes the `redo` interrupt merge the base, and the edge `merge locally: behind`
+# merges it once more; the old engine's record has the one merge. One more step is played.
+ON_THE_SCHEME = {("epic local", "merge-behind"): Scenario("merge-behind", "epic local", (
+    START, world(members_in), step(2), ASKED, YES, world(target_moves), step(), step(), step(), step(2), ASKED, YES, MERGE, DELIVERED))}
+
+
+def on_the_scheme(scenario):
+    """The moves the scheme engine plays for the scenario: the record's, but where the road differs (`ON_THE_SCHEME`)."""
+    return ON_THE_SCHEME.get((scenario.workflow, scenario.name), scenario)

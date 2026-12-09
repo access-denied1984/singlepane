@@ -1889,12 +1889,19 @@ def setup_digest(command):
 
 
 def setup_folder(engine, works, facts):
-    return works.folder(engine, facts) if works.folder else engine.git.folder(facts.task)
+    """The worktree `setup` runs in, else None while there is none: a reference with a `folder` setting has the one its branch is checked out in."""
+    if not works.folder:
+        return engine.git.folder(facts.task)
+    branch = works.branch(engine, facts)
+    return engine.git.worktree_of(branch) if branch else None
 
 
 def setup_mark(engine, works, facts):
     """The sha256 of the current `setup` command when the worktree's marker holds exactly that, else "" (no marker, or another command's)."""
-    marker = Path(setup_folder(engine, works, facts)) / MARKER_DIR / SETUP
+    folder = setup_folder(engine, works, facts)
+    if folder is None:
+        return ""
+    marker = Path(folder) / MARKER_DIR / SETUP
     try:
         held = marker.read_text()
     except OSError:
@@ -2058,7 +2065,7 @@ def idle(ctx, decision, record_only=False):
     if isinstance(decision, Wait) and (auto := workflow.auto_yes(decision.step)) \
             and ctx.engine.loaded.repository_value(ctx.engine.repository, auto):
         return pass_owner_yes(ctx, decision.step)
-    if isinstance(decision, Wait) and workflow.waits_on_fact(decision):
+    if isinstance(decision, Wait) and workflow.waits_on_fact(decision) and not workflow.waiting(decision):      # a holding gate has its row's note instead
         notice(ctx, decision.step)
         release_branch(ctx)
         return Outcome(decision)
