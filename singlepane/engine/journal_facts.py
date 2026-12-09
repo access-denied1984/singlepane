@@ -1,6 +1,6 @@
 """The journal facts a condition may read (spec §6): derived from the replay of the round alone, registered with `kind = "journal"`."""
 from . import rounds
-from .per import entry_value
+from .per import entry_value, new_work
 from .agent import FAILED
 from .fact_registry import Fact, fact, register
 
@@ -52,12 +52,18 @@ def _stale(r, node, facts):
     return False
 
 
+def _unseen(r, facts):
+    """Whether a comment needs work that the snapshot of the round's last run of a role does not hold (an excursion's run included)."""
+    return bool(new_work(facts.needs_work, [e for e in r.entries if isinstance(e, dict)]))
+
+
 def _journal(name, type, read, args=(), **fields):
     register(Fact(name=name, type=type, args=args, kind="journal", read=read, **fields))
 
 
 _journal("result", "string", _result, ("node",))
 _journal("stale", "bool", _stale, ("node",), with_facts=True)      # the node's latest visit counted for a `per` value that changed since
+_journal("unseen", "bool", _unseen, with_facts=True)      # a comment needing work that no run of a role in this round was shown
 _journal("passed", "bool", lambda r, node: r.passed(node), ("node",))      # `passed()` without an argument: the interpreter binds the edge's `from` node
 _journal("after_abort", "bool", _after_abort, ("node",))      # the node's visit on the path followed an `aborted` of it
 _journal("visits", "int", lambda r, node: r.visits(node), ("node",))

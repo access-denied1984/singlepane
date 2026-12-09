@@ -546,8 +546,10 @@ to = "base conflict"
 "worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
 "worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "one more round" }
 
-# The workflow "PR with comments -> every thread answered": its references are `pr-<PR number>`. Every write on the user's behalf
-# (`push`, `reply in threads`) stands behind its own ask step; remove the ask step from `steps` and the write goes without asking.
+# The workflow "PR with comments -> every thread answered": its references are `pr-<PR number>`. A scheme (see `pr review`). Every write on the
+# user's behalf stands behind its own ask node (`owner yes on push` before `push`, `owner yes on reply` before `reply in threads`): to write
+# without asking, disable the node and its edge `...: no`, and point the node before it at the write. The first node under `per = ["threads"]`
+# (`fixer`) is a role and takes the snapshot of the comments that need work, the ones `reply in threads` answers.
 [workflows."pr comments"]
 prefix = "pr-"
 id_pattern = "[0-9]+"                        # the PR's number
@@ -556,39 +558,276 @@ starts_from = "our PRs"                      # the open PRs found through `pr_co
 folder = "pr-{id}"                           # the worktree of a PR whose branch has none yet
 base_from = "remote"
 fetch = true
-steps = ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
 checks_from = "command"                      # the checks run on the local commit before the approval
-conflict_rounds = 5
+start = "pr branch"
+on_end = "cleanup"
 again_when = "threads"                       # a round that ended on other comments than the ones now starts again
 starts_when = "needs_work"                   # a round starts only while a comment needs work
 
-[workflows."pr comments".per]
-commit = ["reviewer", "checks", "owner yes on push"]
-threads = ["fixer", "reviewer", "checks", "owner yes on push", "push", "owner yes on reply", "reply in threads"]
+[workflows."pr comments".nodes."pr branch"]
+kind = "action"
+do = "pr branch"
+passes = ["ok"]
+next = "merge base"
 
-[workflows."pr comments".passes]
-"pr branch" = ["ok"]
-"merge base" = ["ok"]
-"checks" = ["passed", "none"]
-"owner yes on push" = ["yes"]
-"push" = ["ok"]
-"owner yes on reply" = ["yes"]
-"reply in threads" = ["ok"]
+[workflows."pr comments".nodes."merge base"]
+kind = "action"
+do = "merge base"
+passes = ["ok"]
+next = "fixer"
 
-[workflows."pr comments".on]
-"reviewer: no_go" = "fixer"
-"checks: failed" = "fixer"
-"base conflict" = "fixer"
-"base conflict: round limit" = { ask = { "one more round" = "fixer", "stop" = "end" }, recommended = "one more round" }
-"push: moved" = "fixer"
-"push: changed" = "fixer"
-"checks: changed" = "fixer"                  # the worktree held uncommitted work, or changed while the command ran
-"owner yes on push: no" = "fixer"
-"owner yes on reply: no" = "fixer"
-"reply in threads: stale" = "fixer"
-"reply in threads: closed" = "end"
-"reviewer: round limit" = { ask = { "one more round" = "fixer", "accept" = "checks", "stop" = "end" }, recommended = "one more round" }
-"fixer: round limit" = { ask = { "one more round" = "fixer", "stop" = "end" }, recommended = "one more round" }
+[workflows."pr comments".nodes.fixer]
+kind = "role"
+role = "fixer"
+per = ["threads"]
+on_limit = "fixer: round limit"
+next = "reviewer"
+
+[workflows."pr comments".nodes.reviewer]
+kind = "role"
+role = "reviewer"
+per = ["commit", "threads"]
+on_limit = "reviewer: round limit"
+tags = ["pr_review"]
+next = "checks gate"
+
+[workflows."pr comments".nodes."checks gate"]
+kind = "wait"
+until = "!checks_pending"
+interruptible = true
+next = "checks"
+
+[workflows."pr comments".nodes.checks]
+kind = "action"
+do = "checks"
+passes = ["passed", "none"]
+per = ["commit", "threads"]
+tags = ["pr_checks"]
+next = "owner yes on push"
+
+[workflows."pr comments".nodes."owner yes on push"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+per = ["commit", "threads"]
+next = "push"
+
+[workflows."pr comments".nodes.push]
+kind = "action"
+do = "push"
+passes = ["ok"]
+per = ["threads"]
+tags = ["publishes", "head_made"]
+next = "owner yes on reply"
+
+[workflows."pr comments".nodes."owner yes on reply"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+per = ["threads"]
+next = "reply in threads"
+
+[workflows."pr comments".nodes."reply in threads"]
+kind = "action"
+do = "reply in threads"
+passes = ["ok"]
+per = ["threads"]
+next = "done"
+
+[workflows."pr comments".nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows."pr comments".nodes.stopped]
+kind = "end"
+
+[workflows."pr comments".nodes.stop]
+kind = "end"
+reason = "stop"
+
+[workflows."pr comments".nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows."pr comments".nodes."reviewer: round limit"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+recommended = "one more round"
+
+[workflows."pr comments".nodes."fixer: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+
+[workflows."pr comments".nodes."base conflict: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+
+[workflows."pr comments".edges."reviewer: round limit: one more round"]
+from = "reviewer: round limit"
+to = "fixer"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."pr comments".edges."reviewer: round limit: accept"]
+from = "reviewer: round limit"
+to = "checks"
+when = "result == 'accept'"
+order = 2
+
+[workflows."pr comments".edges."reviewer: round limit: stop"]
+from = "reviewer: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."pr comments".edges."fixer: round limit: one more round"]
+from = "fixer: round limit"
+to = "fixer"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."pr comments".edges."fixer: round limit: stop"]
+from = "fixer: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."pr comments".edges."base conflict: round limit: one more round"]
+from = "base conflict: round limit"
+to = "fixer"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."pr comments".edges."base conflict: round limit: stop"]
+from = "base conflict: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."pr comments".edges."reviewer: no_go"]
+from = "reviewer"
+to = "fixer"
+when = "result == 'no_go'"
+order = 1
+
+[workflows."pr comments".edges."checks: failed"]
+from = "checks"
+to = "fixer"
+when = "result == 'failed'"
+order = 1
+
+[workflows."pr comments".edges."checks: changed"]
+from = "checks"
+to = "fixer"
+when = "result == 'changed'"
+order = 1
+
+[workflows."pr comments".edges."push: moved"]
+from = "push"
+to = "fixer"
+when = "result == 'moved'"
+order = 1
+
+[workflows."pr comments".edges."push: changed"]
+from = "push"
+to = "fixer"
+when = "result == 'changed'"
+order = 1
+
+[workflows."pr comments".edges."owner yes on push: no"]
+from = "owner yes on push"
+to = "fixer"
+when = "result == 'no'"
+order = 1
+
+[workflows."pr comments".edges."owner yes on reply: no"]
+from = "owner yes on reply"
+to = "fixer"
+when = "result == 'no'"
+order = 1
+
+[workflows."pr comments".edges."reply in threads: stale"]
+from = "reply in threads"
+to = "fixer"
+when = "result == 'stale'"
+order = 1
+
+[workflows."pr comments".edges."reply in threads: closed"]
+from = "reply in threads"
+to = "stopped"
+when = "result == 'closed'"
+order = 1
+
+[workflows."pr comments".interrupts.closed]
+phase = "first"
+when = "closed"
+to = "task closed"
+
+[workflows."pr comments".interrupts.redo]
+phase = "after"
+when = "base_ahead > 0 && visits('merge base') > 0"
+to = "merge base"
+order = 4
+return = true
+via = "redo"
+
+[workflows."pr comments".interrupts."conflict: limit"]
+phase = "after"
+when = "conflict && fired('conflict') >= 5"
+to = "base conflict: round limit"
+order = 1
+
+[workflows."pr comments".interrupts."conflict: fixer limit"]
+phase = "after"
+when = "conflict && visits('fixer') >= 3"
+to = "fixer: round limit"
+order = 2
+
+[workflows."pr comments".interrupts.conflict]
+phase = "after"
+when = "conflict"
+to = "fixer"
+order = 3
+return = true
+via = "conflict"
+after_abort = "merge base"
+reset_on = { node = "merge base", result = "ok", clean = true }
+
+[workflows."pr comments".edges."reviewer: round limit: owner"]
+from = "reviewer: round limit"
+to = "@owner"
+
+[workflows."pr comments".edges."fixer: round limit: owner"]
+from = "fixer: round limit"
+to = "@owner"
+
+[workflows."pr comments".edges."base conflict: round limit: owner"]
+from = "base conflict: round limit"
+to = "@owner"
+
+# The fixer that resolved the conflict ran as an excursion (no visit): the merge that follows it goes on to the reviewer, not to the fixer again.
+[workflows."pr comments".edges."merge base: resolved"]
+from = "merge base"
+to = "reviewer"
+when = "fired('conflict') > 0 || visits('fixer') > 0"
+order = 1
+
+
+# New comments after such an excursion are the fixer's first visit, which no excursion made.
+[workflows."pr comments".interrupts."conflict: threads"]
+phase = "after"
+when = "unseen && visits('fixer') == 0 && fired('conflict') > 0 && visits('merge base') > 0"
+to = "fixer"
+order = 5
+
+# A merge of the base that follows the fixer cuts the fixer's visit off the path; new comments since that visit still send it to the fixer first.
+[workflows."pr comments".interrupts."fixer: new comments"]
+phase = "after"
+when = "stale('fixer')"
+to = "fixer"
+order = 6
 
 # The workflow "mention -> inbox entry": a comment that names me becomes one inbox entry (author, text, url), which ends when the owner answers `seen`
 # or the comment is deleted. It writes nothing outside; a role listed before `inbox entry` works on the comment like any other.
