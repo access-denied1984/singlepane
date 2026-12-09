@@ -9,6 +9,8 @@ PRODUCT = Path(__file__).resolve().parents[2] / "product"
 
 
 def pytest_configure(config):
+    for path in sorted((Path(__file__).parent / "steps").glob("*_steps.py")):     # the steps of the features, one module per area
+        config.pluginmanager.import_plugin(f"{__package__ or 'tests.product'}.steps.{path.stem}")
     if not config.pluginmanager.hasplugin("pytest-bdd"):      # the loader would bind nothing
         raise pytest.UsageError("the pytest-bdd plugin is not loaded: the features of product/ cannot run")
     for tag in SKIPPED_TAGS:
