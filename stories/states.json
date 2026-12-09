@@ -18,5 +18,21 @@
     "GroupedByEpic": [
       "tasks/grouped_by_epic.json"
     ]
+  },
+  "inbox": {
+    "QuestionWithOptions": [
+      "inbox/question_with_options.json"
+    ],
+    "List": [
+      "inbox/question_with_options.json"
+    ],
+    "Empty": [
+      "inbox/empty.json"
+    ]
+  },
+  "report": {
+    "Week": [
+      "report/week.json"
+    ]
   }
 }

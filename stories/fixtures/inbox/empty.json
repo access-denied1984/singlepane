@@ -1,0 +1,6 @@
+{
+  "route": "GET /api/inbox",
+  "status": 200,
+  "schema": "5901c729063ce993722076c94c4fa4862c9a8bc365cb494b9ea4a774041fd95c",
+  "body": []
+}

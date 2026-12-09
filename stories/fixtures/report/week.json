@@ -1,0 +1,159 @@
+{
+  "route": "GET /api/report",
+  "status": 200,
+  "schema": "83c0607409ca3a1f9ac5817f9f631c8f0ecea42f530f344b82b6272d1d304951",
+  "body": {
+    "week": "2026-W50",
+    "from": "2026-12-07",
+    "to": "2026-12-14",
+    "merged": [
+      {
+        "ref": "demo/app#11",
+        "pr": "https://example.test/demo/app/pull/11",
+        "at": "2026-12-08T10:00:00Z"
+      },
+      {
+        "ref": "demo/app#12",
+        "pr": null,
+        "at": "2026-12-09T08:30:00Z"
+      }
+    ],
+    "ended": [
+      {
+        "ref": "demo/app#13",
+        "reason": "stopped by the owner",
+        "at": "2026-12-08T15:00:00Z"
+      }
+    ],
+    "rounds": {
+      "worker": 3,
+      "reviewer": 2
+    },
+    "owner_answers": 4,
+    "gave_up": [
+      "demo/app#13"
+    ],
+    "done": {
+      "merged": [
+        {
+          "ref": "demo/app#11",
+          "title": "Add the export button",
+          "pr": "https://example.test/demo/app/pull/11",
+          "at": "2026-12-08T10:00:00Z",
+          "took_minutes": 95
+        },
+        {
+          "ref": "demo/app#12",
+          "title": "Rename the settings group",
+          "pr": null,
+          "at": "2026-12-09T08:30:00Z",
+          "took_minutes": null
+        }
+      ],
+      "median_minutes": 95,
+      "longest": {
+        "ref": "demo/app#11",
+        "minutes": 95
+      },
+      "epics": [
+        {
+          "ref": "demo/app#e-1",
+          "title": "Onboarding",
+          "done": 2,
+          "all": 3,
+          "added": 1,
+          "added_known": false
+        }
+      ]
+    },
+    "limits": {
+      "state": "measured",
+      "providers": [
+        {
+          "name": "demo",
+          "at": "2026-12-09T09:00:00Z",
+          "five_hour": 42.5,
+          "week": 61,
+          "five_hour_resets": "2026-12-09T14:00:00Z",
+          "week_resets": "2026-12-14T00:00:00Z"
+        }
+      ],
+      "by_task": [
+        {
+          "ref": "demo/app#11",
+          "title": "Add the export button",
+          "tokens": {
+            "input": 1200,
+            "output": 800,
+            "cache_read": 40000,
+            "cache_write": 3000
+          },
+          "percent_week": 4.2,
+          "measured_runs": 2,
+          "unmeasured_runs": 1,
+          "rate": {
+            "input": 3,
+            "output": 15,
+            "cache_read": 0.3,
+            "cache_write": 3.75
+          }
+        }
+      ],
+      "by_role": [
+        {
+          "role": "worker",
+          "tokens": {
+            "input": 1200,
+            "output": 800,
+            "cache_read": 40000,
+            "cache_write": 3000
+          },
+          "percent_week": 7,
+          "measured_runs": 3,
+          "unmeasured_runs": 0,
+          "rate": {
+            "input": 3,
+            "output": 15,
+            "cache_read": 0.3,
+            "cache_write": 3.75
+          }
+        }
+      ],
+      "rates": [
+        {
+          "provider": "demo",
+          "model": "demo-large",
+          "rate": {
+            "input": 3,
+            "output": 15,
+            "cache_read": 0.3,
+            "cache_write": 3.75
+          }
+        }
+      ],
+      "not_recorded": false
+    },
+    "stuck": {
+      "first_review": {
+        "accepted": 1,
+        "reviewed": 2
+      },
+      "asked": 2,
+      "waited_minutes": 75,
+      "round_limit": [
+        "demo/app#14"
+      ],
+      "gave_up": [
+        "demo/app#13"
+      ],
+      "fixes": [
+        "demo/app#11"
+      ],
+      "fixes_since": "2026-12-08T00:00:00Z",
+      "causes": {
+        "checks_failed": 2,
+        "review_no_go": 1
+      }
+    }
+  }
+}
