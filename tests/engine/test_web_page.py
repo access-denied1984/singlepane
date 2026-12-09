@@ -107,7 +107,7 @@ def test_package_data_includes_web():
 def test_local_listener_serves_the_page_files(server):  # noqa: F811
     status, body, headers = ask(server.local_port, "/")
     assert status == 200 and b"<ion-app" in body and headers["Content-Type"].startswith("text/html")
-    for name in ("app.js", "api.js", "style.css", "fields.json", "strings.js", "strings/en.json", "screens/tasks.js",
+    for name in ("app.js", "api.js", "style.css", "fields.json", "strings.js", "strings/en.json", "screens/tasks.js", "frame.js",
                  "vendor/LOCK", "vendor/ionic/ionic.esm.js", "vendor/ionic/svg/list-outline.svg"):
         assert ask(server.local_port, "/" + name)[0] == 200, name
 
@@ -182,7 +182,7 @@ def test_strings_have_the_same_keys():
 
 def used_keys():
     keys = set()
-    for path in [WEB / "app.js", WEB / "api.js", *(WEB / "screens").glob("*.js")]:
+    for path in [*WEB.glob("*.js"), *(WEB / "screens").glob("*.js")]:
         keys |= set(re.findall(r'\bt\(\s*"([\w.]+)"', path.read_text()))
     keys |= set(re.findall(r'data-t="([\w.]+)"', (WEB / "index.html").read_text()))
     return keys
@@ -191,6 +191,7 @@ def used_keys():
 def test_every_key_the_page_uses_is_in_the_table():
     en = json.loads((WEB / "strings" / "en.json").read_text())
     assert used_keys() and used_keys() <= set(en), used_keys() - set(en)
+    assert "error.options" in used_keys()      # frame.js is scanned too
 
 
 def node_json(script, *args):
@@ -202,6 +203,11 @@ def node_json(script, *args):
     done = subprocess.run([node, str(Path(__file__).with_name(script)), *map(str, args)], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_frame_exports():
+    found = node_json("page_frame_exports.js", WEB)
+    assert found == {name: "function" for name in ("el", "button", "guard", "notice", "footer", "makePages")}
 
 
 def test_api_texts_follow_the_language_table():

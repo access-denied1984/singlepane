@@ -1,7 +1,8 @@
-// The page frame: the router (`show`, `PAGES`), the notice, the offline banner and the event hooks. The screens are modules
-// in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
+// The page frame: the router (`show`, `PAGES`), the offline banner and the event hooks; its helpers are in frame.js. The screens
+// are modules in screens/, each registering its pages. Text is set with textContent on plain elements only, never on an ion-* one.
 import { t, language, loadStrings } from "./strings.js";
 import * as look from "./look.js";
+import { el, button, guard, background, messageOf, notice, footer, makePages, show_ } from "./frame.js";
 import * as tasks from "./screens/tasks.js";
 import * as inbox from "./screens/inbox.js";
 import * as report from "./screens/report.js";
@@ -9,39 +10,11 @@ import * as settings from "./screens/settings.js";
 
 const $ = (selector) => document.querySelector(selector);
 const TABS = ["inbox", "tasks", "report", "settings"];
-const PAGES = {};      // name -> { tab, title(arg), render(root, arg), footer?(arg), lists?, live? }
+const PAGES = makePages();
 const stacks = {};     // tab -> [{ name, arg }]: the pages pushed on it, the tab's own page first
 for (const tab of TABS) stacks[tab] = [];
 let tab = "tasks";
 const state = { pending: null, messages: {} };    // pending: {qid, choice} from a notification link, shown selected; messages: ref -> [ChatJson], this tab only
-
-function el(tag, attrs, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (key === "class") node.className = value;
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-    else node.setAttribute(key, value);
-  }
-  for (const child of children.flat()) if (child != null) node.append(child);
-  return node;
-}
-const button = (text, onclick, extra) => el("button", Object.assign({ type: "button", onclick }, extra), text);
-const show_ = (node, on) => { node.style.display = on ? "" : "none"; };
-
-function notice(text) {
-  const node = $("#notice");
-  node.textContent = text || "";
-  show_(node, !!text);
-}
-const messageOf = (error) => error.body && error.body.options ? t("error.options", { message: error.message, options: error.body.options.join(", ") }) : error.message;
-// `background` shows what fails and leaves the notice otherwise; `guard`, for the user's own action, clears it first.
-async function background(work) {
-  try { return await work(); } catch (error) { notice(messageOf(error)); }
-}
-function guard(work) {
-  notice("");
-  return background(work);
-}
 
 function top() {
   const stack = stacks[tab];
@@ -86,10 +59,7 @@ function draw() {
   for (const node of document.querySelectorAll("ion-tab-button")) {
     if (node.dataset.tab === tab) node.setAttribute("selected", ""); else node.removeAttribute("selected");
   }
-  const footer = $("#footer");
-  const content = page.footer ? page.footer(arg) : null;
-  footer.replaceChildren(...(content ? [content] : []));
-  show_(footer, !!content);
+  footer(page.footer ? page.footer(arg) : null);
 }
 
 let listAt = 0, listTimer = null, listSeconds = 10;   // when the lists were last read, the pending re-read, `api.list_refresh` (from /health)
@@ -185,14 +155,6 @@ async function reread() {
   label();
   draw();
   refresh();
-}
-
-// A page's footer: its action buttons above the tab bar (none hides it); a pushed page sets it on each render, giving its `root`.
-function footer(content, root) {
-  if (root && !root.live()) return;
-  const node = $("#footer");
-  node.replaceChildren(...(content ? [content] : []));
-  show_(node, !!content);
 }
 
 const ctx = { el, button, guard, notice, show, back, refresh, state, count, footer, look: { apply: reread, lang: () => lang } };
