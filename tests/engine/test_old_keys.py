@@ -50,9 +50,9 @@ def test_a_step_that_is_not_defined_is_refused(home):
 
 def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
     home.repository_layer(OLD_TASK)
-    home.machine_layer('[roles.qa]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.legacy]\n'
-                       f'steps = {steps_with("qa")}\n')
-    assert "qa" in home.load().value("workflows.legacy.steps")
+    home.machine_layer('[roles.auditor]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.legacy]\n'
+                       f'steps = {steps_with("auditor")}\n')
+    assert "auditor" in home.load().value("workflows.legacy.steps")
 
 
 def test_the_old_per_head_is_refused_with_the_key_that_replaces_it(home):
