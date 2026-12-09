@@ -523,42 +523,6 @@
           },
           "description": "Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."
         },
-        "budget_ms": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "inbox": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The time budget in milliseconds of the reads of the inbox page; a test holds the engine to it."
-            },
-            "tasks": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The time budget in milliseconds of the reads of the tasks page; a test holds the engine to it."
-            },
-            "queue": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The time budget in milliseconds of the reads of the queue page; a test holds the engine to it."
-            },
-            "report": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The time budget in milliseconds of the reads of the report page; a test holds the engine to it."
-            },
-            "settings": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The time budget in milliseconds of the reads of the settings page; a test holds the engine to it."
-            },
-            "providers": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "The time budget in milliseconds of the reads of the providers page; a test holds the engine to it."
-            }
-          }
-        },
         "budget_kb": {
           "type": "object",
           "additionalProperties": false,

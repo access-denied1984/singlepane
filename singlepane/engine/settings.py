@@ -218,7 +218,7 @@ SKILL_PLACES = Table({
 })
 
 TAKE = ("status", "order")        # `queue.take`
-BUDGET_PAGES = ("inbox", "tasks", "queue", "report", "settings", "providers")      # the pages `web.budget_ms` and `web.budget_kb` name
+BUDGET_PAGES = ("inbox", "tasks", "queue", "report", "settings", "providers")      # the pages `web.budget_kb` names
 SPEC = Table({
     "skills": Table({
         "adapter": Leaf("str", enum=tuple(SKILL_SETS), description="The skill set the roles use: one of the registry's (singlepane/engine/skills.py); none = no practices."),
@@ -265,8 +265,6 @@ SPEC = Table({
         "api_url": _text(machine=True),                                      # the https URL of the Funnel the page reaches the API by; unset: no notifications
         "settings_edit": Leaf("list", machine=True, empty=True, enum=LISTENERS, description="The listeners that accept settings writes."),
         "public_readonly": Leaf("list", machine=True, empty=True, description="Keys shown but not written from the public listener: dot-separated segments, `*` matching one whole segment; a pattern matches the keys it is the start of."),
-        "budget_ms": Table({page: Leaf("int", minimum=1, description=f"The time budget in milliseconds of the reads of the {page} page; a test holds the engine to it.")
-                            for page in BUDGET_PAGES}),
         "budget_kb": Table({page: Leaf("int", minimum=1, description=f"The size budget in KB (1024 bytes) of the answers the {page} page reads; a test holds the engine to it.")
                             for page in BUDGET_PAGES}),
         "row_output_chars": Leaf("int", minimum=1, description="The most characters of a task's last output a row of the page's lists carries (`GET /api/tasks?view=page`)."),
