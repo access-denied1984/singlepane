@@ -23,10 +23,10 @@ Changes that wake a task, each naming one task:
 - the safety pass (every `daemon.safety_interval`): every task, whatever changed.
 
 A woken task is stepped one step at a time: a step that did something wakes the task again, a wait or a question parks it,
-a started agent holds its slot until the process exits. A slot is one of `queue.parallel`: a reference holds one while a step
-runs or its agent runs, unless its workflow has `takes_slot = false`. Begun references go first, then by `queue.workflow_order`. Tasks already begun go before queued ones; each group goes in `queue.order`, then as listed by the
+a started agent holds its slot until the process exits. A slot is one of `queue.parallel`: a reference holds one per running
+agent (a fork's branches count each), at least one while a step runs, unless its workflow has `takes_slot = false`. Begun references go first, then by `queue.workflow_order`. Tasks already begun go before queued ones; each group goes in `queue.order`, then as listed by the
 tracker. `queue.mode`: `always`; `pause` (nothing new starts: a running task finishes the step it is in, i.e. its agent's
-result is recorded, and the next step waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
+result is recorded, and the next step or branch of a fork waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
 
 An epic in the tracker's queue (a queue entry of kind `epic`: `Tracker.queue`) is its open tasks, in dependency order (`Tracker.blockers`,
 ties by number); the epic itself is no task of the queue, and `queue.order` naming it places its tasks. A task waits while a blocker
@@ -185,9 +185,19 @@ def handles_of(entries):
             if (handles := [e["handle"] for e in started if e.get("handle")])]
 
 
+def agents_running(engine, handles):
+    """How many of the agents of `handles` still run."""
+    return sum(engine.agent.poll(handle) == RUNNING for handle in handles)
+
+
 def agent_running(engine, entries):
     """Whether the agent of a started and unfinished role step still runs, by its handle."""
-    return any(engine.agent.poll(handle) == RUNNING for handle in handles_of(entries))
+    return bool(agents_running(engine, handles_of(entries)))
+
+
+def to_finish(engine, entries):
+    """Whether a started step has no running agent: there is a result to record, or a step to run again."""
+    return len(run.unfinished(entries)) > agents_running(engine, handles_of(entries))
 
 
 # ---- the daemon's own code
@@ -270,6 +280,7 @@ class Known:
     pr: object = None               # the open PR of the reference's branch at that read (`ports.Pr`), None when it has none
     confirmed_at: float = 0.0       # when a restart took the stored facts for current, the list row being the stored one: counts as a read for the quiet interval
     rested: bool = False            # the queue tree held it waiting at the last poll: no facts were read
+    tokens: int = 1                 # the active branches at its last step: with several, it is stepped while an agent of it runs
 
     @property
     def repository(self):
@@ -302,7 +313,7 @@ class Daemon:
         self.stats = stats or github.STATS     # the GitHub requests of this process (see adapters/github.py)
         self.loaded = load(None, self.machine_file)
         bridge.LOG = log
-        self.known, self.woken, self.busy, self.flying = {}, {}, {}, set()
+        self.known, self.woken, self.busy, self.flying = {}, {}, {}, {}          # flying: reference -> how many of its agents run
         self.cache, self.discovered = {}, count()
         self.leftovers_done = False     # the folders left unscrubbed by a crash are scrubbed once, at the first watch
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
@@ -996,19 +1007,21 @@ class Daemon:
         return self.looked_at(engine, reference, ref)[0]
 
     def watch_agents(self):
-        """A task whose agent was running and is not any more is woken: the agent's exit. A Stop of the owner is carried on first."""
+        """A task with fewer running agents than before is woken: an agent's exit. A Stop of the owner is carried on first."""
         self.finish_stops()
         self.scrub_leftovers()
-        now = set()
+        now = {}
         for reference, known in self.known.items():
             engine = self.engine(known.repository)
             if known.ended or reference in self.busy or engine is None:
                 continue
-            if any(engine.agent.poll(handle) == RUNNING for handle in self.handles_in(engine, reference, known.ref)):
-                now.add(reference)
-        for reference in sorted(self.flying - now - set(self.busy)):
+            handles = self.handles_in(engine, reference, known.ref)
+            known.tokens = max(known.tokens, len(handles))      # a restarted daemon has stepped nothing: each unfinished start is a branch
+            if count := agents_running(engine, handles):
+                now[reference] = count
+        for reference in sorted(r for r, before in self.flying.items() if r not in self.busy and now.get(r, 0) < before):
             self.wake(reference, "agent finished")
-        self.flying = now | (self.flying & set(self.busy))
+        self.flying = now | {r: count for r, count in self.flying.items() if r in self.busy}
 
     def scrub_leftovers(self):
         """Once, after the references are known: the agent folders with a `hidden.json` and no `scrubbed` whose step no journal still waits on
@@ -1069,6 +1082,11 @@ class Daemon:
         ref = self.known[reference].ref
         return self.loaded_of(ref.repository).workflow_value(ref.repository, ref.workflow, "takes_slot", True)
 
+    def free_slots(self):
+        """`queue.parallel` less the running agents; a reference with a step running holds at least one."""
+        return self.value("queue.parallel") - sum(max(self.flying.get(r, 0), int(r in self.busy))
+                                                  for r in set(self.busy) | set(self.flying) if self.takes_slot(r))
+
     def sort_key(self, reference, begun, place):
         """Begun references first; then those the owner named in `queue.order`; then by `queue.workflow_order`, each as discovered."""
         order = self.value("queue.workflow_order")
@@ -1090,9 +1108,9 @@ class Daemon:
 
     def dispatch(self):
         """Start the steps the queue lets start now; how many were started."""
-        slots = self.value("queue.parallel") - sum(1 for r in set(self.busy) | self.flying if self.takes_slot(r))
+        slots = self.free_slots()
         allowed = self.may_start() and self.moved_to is None
-        for reference in [r for r in self.woken if r in self.flying]:
+        for reference in [r for r in self.woken if r in self.flying and self.known[r].tokens <= 1]:
             del self.woken[reference]       # its agent runs: the step would only wait
         entries = {}
         for reference in self.woken:
@@ -1109,14 +1127,16 @@ class Daemon:
             needs_slot = self.takes_slot(reference)
             if known.ended or gave_up(entries[reference]):
                 del self.woken[reference]
-            elif reference not in self.busy and (slots > 0 or not needs_slot) and (allowed or run.unfinished(entries[reference])):
+            elif reference not in self.busy and (slots > 0 or not needs_slot) \
+                    and (allowed or to_finish(self.engine(known.repository), entries[reference])):     # else it stays woken
                 if not entries[reference] and self.passed_over(known):
                     continue                        # stays woken: a later pick may take it
                 if not entries[reference] and self.blocked(known):
                     del self.woken[reference]       # held back by its blockers: no slot; the poll wakes it when they change
                     continue
                 self.log(f"{reference}: step ({self.woken.pop(reference)})")
-                future = self.pool.submit(self.step, self.cache[known.repository], known.ref)
+                engine = self.cache[known.repository]
+                future = self.pool.submit(self.step, engine if allowed else replace(engine, hold=True), known.ref)
                 future.add_done_callback(lambda _: self.kick.set())
                 self.busy[reference] = future
                 slots -= needs_slot
@@ -1156,7 +1176,7 @@ class Daemon:
         limit = self.value("daemon.idle_notice")
         if limit <= 0 or not self.may_start() or self.moved_to is not None or self.paused_until is not None:
             return
-        if self.value("queue.parallel") - sum(1 for r in set(self.busy) | self.flying if self.takes_slot(r)) <= 0:
+        if self.free_slots() <= 0:
             return
         for repository, engine in self.engines().items():
             if now - self.started.setdefault(repository, now) < limit or repository in self.idle_open:
@@ -1241,9 +1261,18 @@ class Daemon:
         if isinstance(decision, End):
             known.ended = True
             return
-        if agent_running(engine, self.journal(engine, known.ref).read()):
-            self.flying.add(reference)
+        known.tokens = outcome.tokens or known.tokens
+        running = agents_running(engine, handles_of(self.journal(engine, known.ref).read()))
+        # another branch to go on with: one stays launchable, or this one recorded a result; a wait or a refusal does not repeat itself
+        if outcome.result is not None and (outcome.more or outcome.result != "started" and outcome.tokens > 1):
+            self.wake(reference, "next branch")
+        # fewer than before plus the one just started: an agent exited while the step ran, and the watch passes a busy reference by
+        if (before := self.flying.get(reference, 0)) and running < before + (outcome.result == "started"):
+            self.wake(reference, "agent finished")
+        if running:
+            self.flying[reference] = running
             return
+        self.flying.pop(reference, None)
         if isinstance(decision, (Ask, Wait)):
             known.retry = isinstance(decision, Wait) and bool(outcome.note)      # a wait for a model, or for a busy lock
         elif outcome.result is None or (outcome.result == FAILED and getattr(run.STEPS.get(decision.name), "retries_failed", False)):
