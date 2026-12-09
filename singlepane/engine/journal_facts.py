@@ -3,6 +3,7 @@ from . import rounds
 from .per import entry_value, new_work
 from .agent import FAILED
 from .fact_registry import Fact, fact, register
+from .replay import role_of
 
 CLEANED = ("ok", "kept")
 
@@ -66,7 +67,7 @@ def _came_from(r, node, previous):
 def _limit_reached(r, node):
     """Whether `node` has used the visits it may have (its `max_visits`, for a role node else its role's `rounds`): the check a return edge makes."""
     spec = r.scheme.nodes[node]
-    limit = spec.max_visits if spec.max_visits is not None else r.live.rounds(spec.role) if spec.kind == "role" else None
+    limit = spec.max_visits if spec.max_visits is not None else r.live.rounds(role_of(spec, r.live)) if spec.kind == "role" else None
     return limit is not None and r.visits(node) >= limit
 
 

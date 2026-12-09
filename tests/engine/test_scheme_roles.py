@@ -197,3 +197,34 @@ def test_the_live_check_values_of_a_role_are_hidden_for_a_node_named_other_than_
     assert hidden == [[value]]
     run.step(engine, REF)
     assert of(engine, "build")[1][0]["result"] == "done" and value not in str(journal(engine))
+
+
+# ---- a role named by a setting
+
+BY_SETTING = PROBE.replace('role = "worker"', 'role = "{setting:questions.answered_by}"', 1)
+ANSWERED_BY = '[repositories.demo.questions]\nanswered_by = "orchestrator"\n'
+STANDS_IN = '[roles.orchestrator]\nverdicts = ["answer", "done", "split", "ask_owner"]\npasses = ["done"]\n'
+
+
+def test_a_role_node_runs_the_role_its_setting_names(tmp_path):
+    world, agent, engine = probe(tmp_path, BY_SETTING + STANDS_IN, {"orchestrator": [("done", {})], "reviewer": [("go", {})]}, ANSWERED_BY)
+    chosen = []
+    engine.choose = lambda role, loaded, now: chosen.append(role) or providers.Pick(f"claude:{role}-model")
+    until(engine, lambda e: e.get("step") == "worker")
+    started, results = of(engine, "worker")
+    assert chosen == ["orchestrator"]
+    assert [e["role"] for e in started + results] == ["orchestrator"] * len(started + results)
+    assert [(e["result"], e["source"]) for e in results] == [("done", "orchestrator")]
+
+
+def test_a_role_without_the_verdicts_the_routes_need_fails_the_load(tmp_path):
+    with pytest.raises(Exception) as found:
+        probe(tmp_path, BY_SETTING, repository=ANSWERED_BY)
+    message = " ".join(map(str, [found.value, *found.value.others]))
+    assert "workflows.probe.nodes.worker" in message and "questions.answered_by" in message and "split" in message and "demo" in message
+
+
+def test_a_node_with_a_plain_role_name_works_as_before(tmp_path):
+    world, agent, engine = probe(tmp_path, PROBE, repository=ANSWERED_BY)
+    until(engine, lambda e: e.get("step") == "worker")
+    assert [e["role"] for e in of(engine, "worker")[1]] == ["worker"]

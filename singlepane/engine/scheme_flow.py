@@ -3,6 +3,7 @@ the registry of actions and the live settings. Pure; the live facts the conditio
 from . import interpret, scheme_check
 from .decisions import Wait
 from .fact_registry import FACTS
+from .replay import role_of
 
 
 class SchemeFlow:
@@ -33,7 +34,7 @@ class SchemeFlow:
         return found.kind if found.kind in ("role", "ask", "command") else None
 
     def role_of_node(self, node):
-        return self.scheme.nodes[node].role if self.node_kind(node) == "role" else ""
+        return role_of(self.scheme.nodes[node], self.live) if self.node_kind(node) == "role" else ""
 
     def per_facts(self):
         return tuple(dict.fromkeys(fact for n in self.scheme.nodes.values() for fact in n.per))
