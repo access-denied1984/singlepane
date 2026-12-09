@@ -246,10 +246,10 @@
     },
     "stories": {
       "concurrency": "independent: static build served on a free port, no daemon",
-      "cmd": ["sh", "-c", "npm --prefix stories ci && npm --prefix stories run test-storybook"],
+      "cmd": ["stories/check.sh"],
       "partial": {
         "files": ["stories/*.stories.js"],
-        "cmd": ["sh", "-c", "npm --prefix stories ci && STORY_FILES=\"$*\" npm --prefix stories run test-storybook", "sh", "{files}"],
+        "cmd": ["sh", "-c", "STORY_FILES=\"$*\" stories/check.sh", "sh", "{files}"],
         "relative_to": "stories"
       }
     },
@@ -303,6 +303,8 @@
     {"glob": "tests/product/*", "suites": ["product"]},
     {"glob": "tests/product/world.py", "suites": ["engine"]},
     {"glob": "stories/*", "suites": ["stories"]},
+    {"glob": "stories/check.sh", "suites": ["core"], "files": ["tests/test_story_check.py"]},
+    {"glob": ".github/workflows/*", "suites": ["core"], "files": ["tests/test_workflows.py"], "despite_ignore": true},
     {"glob": "stories/fixtures/*", "suites": ["engine"], "files": ["tests/engine/test_story_fixtures.py"]},
     {"glob": "stories/states.json", "suites": ["engine"], "files": ["tests/engine/test_story_fixtures.py"]},
     {"glob": "product/*", "suites": ["product"]},

@@ -10,5 +10,6 @@ fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 npm ci
-npx playwright install --with-deps chromium
+# system packages need root: only the CI runner installs them
+npx playwright install ${GITHUB_ACTIONS:+--with-deps} chromium
 npm run test-storybook
