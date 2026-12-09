@@ -185,9 +185,9 @@ def test_a_step_that_is_not_defined_is_refused(home):
 
 def test_a_workflow_step_may_be_a_role_defined_in_a_layer(home):
     home.repository_layer(OLD_TASK)
-    home.machine_layer('[roles.qa]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.legacy]\n'
-                       f'steps = {steps_with("qa")}\n')
-    assert "qa" in home.load().value("workflows.legacy.steps")
+    home.machine_layer('[roles.auditor]\nmodels = ["codex:terra"]\nverdicts = ["fine"]\npasses = ["fine"]\n[workflows.legacy]\n'
+                       f'steps = {steps_with("auditor")}\n')
+    assert "auditor" in home.load().value("workflows.legacy.steps")
 
 
 def test_on_naming_a_missing_step_is_refused(home):
@@ -357,7 +357,7 @@ def test_again_when_starts_when_and_waits_name_what_exists(home):
 
 def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_node(home):
     scheme = home.load().scheme(None, "task")
-    assert {n for n, node in scheme.nodes.items() if "head" in node.per} == {"reviewer", "checks", "owner yes on merge"}
+    assert {n for n, node in scheme.nodes.items() if "head" in node.per} == {"reviewer", "checks", "qa", "qa again", "owner yes on merge"}
     assert {n for n, node in scheme.nodes.items() if "commit" in node.per} == {"push"}
     assert [e.to for e in scheme.edges_from("push") if e.when == "result == 'moved'"] == ["worker"]
 
@@ -421,7 +421,7 @@ def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_
     while scheme.nodes[node].kind != "end":      # the road of the usual run, node by node
         walked.append(node)
         node = next(e.to for e in scheme.edges_from(node) if e.id == f"{node}: next")
-    assert walked == ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge gate", "checkout gate",
+    assert walked == ["take task", "branch", "merge base", "worker", "reviewer", "checks", "qa gate", "owner yes on merge", "merge gate", "checkout gate",
                       "merge locally", "task status: done", "close task"] and node == "done"
 
 
