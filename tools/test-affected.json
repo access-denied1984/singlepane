@@ -286,6 +286,7 @@
     {"glob": "tests/test_deny_terms.py", "suites": ["deny-terms"]},
     {"glob": "tests/live/*", "suites": ["core"]},
     {"glob": "tests/product/*", "suites": ["product"]},
+    {"glob": "tests/product/world.py", "suites": ["engine"]},
     {"glob": "product/*", "suites": ["product"]},
     {"glob": "plugins/*", "suites": ["plugins"]},
     {

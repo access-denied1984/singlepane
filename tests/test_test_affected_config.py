@@ -136,6 +136,11 @@ def test_a_file_a_core_test_reads_in_another_tree_runs_that_test(path, test):
     assert "core" in TOOL.Inputs(str(ROOT), "HEAD", CONFIG).suites_of(path)   # else an old green result stays valid
 
 
+def test_the_shared_fake_world_runs_the_engine_tests_that_import_it():
+    found = plan("tests/product/world.py")
+    assert found["engine"] is None and "product" in found
+
+
 def imported_tests(path):
     """The test files `path` imports, by an import statement or by file name next to it, as tracked paths."""
     names = []
