@@ -3390,6 +3390,9 @@ checks_from = "codehost"           # codehost: the code host's checks | command:
 answered_by = "owner"              # owner: every question of a task is the owner's | orchestrator: the `orchestrator` role answers first (see [roles.orchestrator])
 always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
+[repository_defaults.cards]
+confirm = "owner"                 # owner: the owner confirms the cards a role proposes before they are filed | none: they are filed without asking; schemes read it as `setting('cards.confirm')`
+
 [repository_defaults.findings]
 sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`, `file` = the list of `file`, `tracker label` = the issues with `label`)
 label = "finding"                  # the label of the source `tracker label`: an open issue that carries it and holds a finding is entered

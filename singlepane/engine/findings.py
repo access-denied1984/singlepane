@@ -115,9 +115,18 @@ def workflow_of(loaded, repository, source=SOURCE):
     raise ValueError(f"{repository} runs no workflow with works_on = \"finding\" and starts_from = \"{source}\": a finding has nowhere to go")
 
 
-def enter(engine, finding, source=SOURCE, issue=None):
+def origin_of(entries):
+    """The task whose role's result entered the finding of the journal (recorded in the entry that holds the record); None for any other source."""
+    for entry in entries:
+        if "finding" in entry:
+            return entry.get("task")
+    return None
+
+
+def enter(engine, finding, source=SOURCE, issue=None, task=None):
     """`(Ref, entered)`: the finding's journal, made now (`entered`) or there already. The record is written once, under the journal's lock;
-    `issue` is the number of the tracker issue it came from."""
+    `issue` is the number of the tracker issue it came from, `task` the task whose role's result held it (no part of the marker: the same finding
+    seen from two tasks is one, and keeps the first)."""
     loaded, repository = engine.loaded, engine.repository
     name = workflow_of(loaded, repository, source)
     prefix = loaded.workflow_value(repository, name, "prefix") or ""
@@ -125,7 +134,8 @@ def enter(engine, finding, source=SOURCE, issue=None):
     if ref.workflow != name:
         raise ValueError(f"the reference {ref.text()} belongs to {ref.workflow}, not to {name}: give the workflows distinct prefixes")
     journal = Journal(repository, ref.name(), engine.state, first={"workflow": name, "source": "engine"})
-    entered = journal.append({"finding": asdict(finding), "marker": marker(finding), "source": source, **({"issue": issue} if issue is not None else {})}, only_new=True)
+    entered = journal.append({"finding": asdict(finding), "marker": marker(finding), "source": source, **({"issue": issue} if issue is not None else {}),
+                              **({"task": task} if task is not None else {})}, only_new=True)
     return ref, entered is not None
 
 
@@ -192,7 +202,7 @@ def of_label(engine, workflow, since):
     return of_command(engine, workflow, since)
 
 
-def enter_all(engine, items):
+def enter_all(engine, items, task=None):
     """`(new, problems)` of the findings a role's result carries: each item that is a mapping with a `location` is entered as the command enters it
     (once: a retry finds its journal there); other items (a reviewer's plain lines, a QA finding with a title and a body) are not findings of this kind.
     `new` are the refs made now; `problems` say what was refused (a field missing, no workflow for findings)."""
@@ -201,7 +211,7 @@ def enter_all(engine, items):
         if not isinstance(item, dict) or "location" not in item:
             continue
         try:
-            ref, entered = enter(engine, make(item["location"], item.get("seen", ""), item.get("why", "")))
+            ref, entered = enter(engine, make(item["location"], item.get("seen", ""), item.get("why", "")), task=task)
         except ValueError as error:
             problems.append(str(error))
             continue

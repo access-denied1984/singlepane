@@ -84,6 +84,7 @@ EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
 BASE_FROM = ("remote", "local")
+CARDS_CONFIRM = ("owner", "none")
 ANSWERED_BY = ("owner", "orchestrator")
 LISTENERS = ("local", "public")
 CAUSE_RULES = ({"step", "result"}, {"aborted"}, {"waiting_prefix"})      # the shapes of a `report.causes` rule
@@ -110,6 +111,11 @@ def _declared(spec):
 
 # One table per result check, named as the check (`[walk]`, `repositories.<r>.walk`): what its registry entry declares (docs/engine-settings.md, "walk").
 CHECK_TABLES = {name: _declared(entry.SETTINGS) for name, entry in CHECKS.items()}
+
+# `repository_defaults.cards` and `repositories.<r>.cards`: how the cards a role proposes are filed (docs/engine-settings.md, "cards").
+CARDS = Table({
+    "confirm": Leaf("str", enum=CARDS_CONFIRM, description="`owner`: the owner confirms the cards a role proposes before they are filed. `none`: they are filed without asking. Schemes read it as `setting('cards.confirm')`."),
+})
 
 # `repository_defaults.findings` and `repositories.<r>.findings`: how the findings of a repository are found and decided (docs/engine-settings.md, "findings").
 FINDINGS = Table({
@@ -392,6 +398,7 @@ SPEC = Table({
         "live_check": LIVE_CHECK,
         "questions": QUESTIONS,
         "findings": FINDINGS,
+        "cards": CARDS,
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
@@ -438,6 +445,7 @@ SPEC = Table({
         "questions": QUESTIONS,
         **CHECK_TABLES,
         "findings": FINDINGS,
+        "cards": CARDS,
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),

@@ -224,6 +224,13 @@ that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
 
+## `cards`: how the cards a role proposes are filed
+
+`repositories.<r>.cards` (also a table of `repository_defaults`):
+
+- `confirm` (shipped `owner`): `owner` means the owner confirms the cards a role proposes before they are filed; `none` means they are filed
+  without asking. Any other value stops the load, naming the key. A scheme reads it as `setting('cards.confirm')`.
+
 ## `findings`: how the findings of a repository are found and decided
 
 `repositories.<r>.findings` (also a table of `repository_defaults`):

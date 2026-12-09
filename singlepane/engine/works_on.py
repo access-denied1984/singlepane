@@ -464,7 +464,7 @@ def finding_facts(engine, ref, entries):
     """The facts of finding `ref`: the record its journal holds (ValueError when it holds none: nothing is decided on it)."""
     found = findings.record_of(entries)
     return Facts(task=None, head=None, base=engine.loaded.value(f"repositories.{engine.repository}.base"), pr=None, checks="none", closed=False,
-                 title=found.location, finding=findings.text(found))
+                 title=found.location, finding=findings.text(found), origin=findings.origin_of(entries))
 
 
 def finding_describe(engine, facts):

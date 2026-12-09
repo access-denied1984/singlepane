@@ -667,3 +667,18 @@ def test_report_classification_is_checked(home, text, key):
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     assert key in str(error.value)
+
+
+@pytest.mark.parametrize("value", ["always", "", "Owner"])
+def test_cards_confirm_other_than_owner_or_none_stops_loading(home, value):
+    home.repository_layer(f'[repository_defaults.cards]\nconfirm = "{value}"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "cards.confirm" in str(error.value)
+
+
+def test_a_scheme_condition_reads_cards_confirm(home):
+    loaded = home.load()
+    assert loaded.repository_value("singlepane", "cards.confirm") == "owner"
+    home.repository_layer('[repository_defaults.cards]\nconfirm = "none"\n')
+    assert home.load().repository_value("singlepane", "cards.confirm") == "none"

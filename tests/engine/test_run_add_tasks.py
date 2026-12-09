@@ -17,6 +17,7 @@ class Tracker:
     def __init__(self, fail=(), lose=False):
         self.statuses = {"queue": "Queue", "taken": "In progress", "done": "Done"}      # event -> the tracker's status name
         self.issues, self.parents, self.fail, self.lose, self.calls, self.closed = {}, {}, set(fail), lose, {}, []
+        self.epics, self.closed_epics, self.edges, self.closed_tasks = {}, set(), {}, set()      # origin task -> its epic; epic ids closed; card -> blockers; closed origins
 
     def _call(self, method):
         nth = self.calls.get(method, 0)
@@ -44,7 +45,20 @@ class Tracker:
         return new
 
     def epic_of(self, number):
-        return str(self.parents[number]) if number in self.parents else None
+        if number in self.parents:
+            return str(self.parents[number])
+        return self.epics.get(number)
+
+    def epic(self, id):
+        return SimpleNamespace(id=id, state="closed" if id in self.closed_epics else "open")
+
+    def add_blocker(self, number, blocker):
+        self._call("add_blocker")
+        self.edges.setdefault(number, []).append(blocker)
+        return True
+
+    def blockers(self, number):
+        return list(self.edges.get(number, []))
 
     def set_status(self, number, event):
         self._call("set_status")
@@ -52,6 +66,8 @@ class Tracker:
         return True
 
     def task(self, number):
+        if number not in self.issues:
+            return SimpleNamespace(number=number, status=None, state="closed" if number in self.closed_tasks else "open")
         issue = self.issues[number]
         return SimpleNamespace(number=number, status=issue["status"], state=issue["state"])
 
@@ -291,3 +307,104 @@ def test_body_fields_and_labels_must_be_lists_of_strings(key, value):
     ctx = ctx_for(tracker, verdict(finding()))
     ctx.args[key] = value
     assert isinstance(run.run_add_tasks(ctx, "file"), run.Aborted) and 100 not in tracker.issues
+
+
+# ---- a reference that is no task (a remainder): no subject, the origin task in the facts
+
+def remainder_ctx(tracker, *entries, origin=7, **args):
+    ctx = ctx_for(tracker, *entries)
+    ctx.subject = None
+    ctx.ref = SimpleNamespace(name=lambda: "remainder-abc")
+    ctx.facts = SimpleNamespace(origin=origin, task=None)
+    ctx.args = {"from": "walker", "parent": "none", **args}
+    return ctx
+
+
+def test_without_a_subject_the_marker_is_the_reference_name():
+    tracker = Tracker()
+    assert add(remainder_ctx(tracker, verdict(finding()))).result == "ok"
+    assert "<!-- singlepane add-tasks remainder-abc 0 0 -->" in tracker.issues[100]["body"]
+
+
+def test_parent_subject_without_a_subject_aborts():
+    ctx = remainder_ctx(Tracker(), verdict(finding()), parent="subject")
+    done = run.run_add_tasks(ctx, "file")
+    assert isinstance(done, run.Aborted) and "parent = subject" in str(done)
+
+
+def test_parent_epic_attaches_to_the_origin_tasks_epic():
+    tracker = Tracker()
+    tracker.epics[7] = "E1"
+    done = add(remainder_ctx(tracker, verdict(finding()), parent="epic"))
+    assert (done.result, done.data) == ("ok", {"tasks": [100]}) and tracker.parents == {100: "E1"}
+
+
+def test_parent_epic_with_no_or_a_closed_epic_makes_the_card_standalone():
+    for epic, closed in ((None, False), ("E1", True)):
+        tracker = Tracker()
+        if epic:
+            tracker.epics[7] = epic
+        if closed:
+            tracker.closed_epics.add(epic)
+        done = add(remainder_ctx(tracker, verdict(finding()), parent="epic"))
+        assert done.result == "ok" and "attach" not in tracker.calls and list(tracker.issues) == [100]
+
+
+def test_the_epic_the_facts_recorded_is_read_before_the_tracker():
+    tracker = Tracker()
+    ctx = remainder_ctx(tracker, verdict(finding()), parent="epic")
+    ctx.facts.origin_epic = "E9"
+    assert add(ctx).result == "ok" and tracker.parents == {100: "E9"}
+
+
+def test_blocked_by_source_adds_the_origin_as_blocker_once():
+    tracker = Tracker()
+    ctx = remainder_ctx(tracker, verdict(finding()), blocked_by="source")
+    assert add(ctx).result == "ok"
+    assert add(ctx).result == "ok" and list(tracker.issues) == [100]
+    assert tracker.edges == {100: [7]} and tracker.calls["add_blocker"] == 1
+
+
+def test_a_closed_origin_counts_as_a_written_blocker():
+    tracker = Tracker()
+    tracker.closed_tasks.add(7)
+    assert add(remainder_ctx(tracker, verdict(finding()), blocked_by="source")).result == "ok" and tracker.edges == {}
+
+
+def test_blocked_by_source_without_origin_aborts():
+    done = run.run_add_tasks(remainder_ctx(Tracker(), verdict(finding()), origin=None, blocked_by="source"), "file")
+    assert isinstance(done, run.Aborted) and "blocked_by" in str(done)
+
+
+def test_blocked_by_epic_adds_the_origin_epic_as_blocker():
+    tracker = Tracker()
+    tracker.epics[7] = "E1"
+    assert add(remainder_ctx(tracker, verdict(finding()), blocked_by="epic")).result == "ok" and tracker.edges == {100: ["E1"]}
+
+
+def test_blocked_by_epic_without_an_epic_aborts():
+    done = run.run_add_tasks(remainder_ctx(Tracker(), verdict(finding()), blocked_by="epic"), "file")
+    assert isinstance(done, run.Aborted) and "blocked_by" in str(done)
+
+
+def test_a_blocker_that_is_not_read_back_is_partial(monkeypatch):
+    tracker = Tracker()
+    monkeypatch.setattr(tracker, "blockers", lambda number: [])
+    done = add(remainder_ctx(tracker, verdict(finding()), blocked_by="source"))
+    assert done.result == "partial" and "read back" in done.data["failed"][0]["reason"]
+
+
+def test_an_unknown_blocked_by_is_aborted():
+    assert isinstance(run.run_add_tasks(remainder_ctx(Tracker(), verdict(finding()), blocked_by="all"), "file"), run.Aborted)
+
+
+def test_field_reads_another_key():
+    tracker = Tracker()
+    entry = {"step": "walk", "result": "split", "source": "role", "data": {"tasks": [finding("from tasks")], "findings": [finding("not this")]}}
+    assert add(remainder_ctx(tracker, entry, field="tasks")).result == "ok"
+    assert [i["title"] for i in tracker.issues.values()] == ["from tasks"]
+
+
+def test_a_task_reference_is_unchanged_by_the_new_arguments():
+    tracker = Tracker()
+    assert add(ctx_for(tracker, verdict(finding()))).result == "ok" and tracker.parents == {100: 9} and tracker.edges == {}

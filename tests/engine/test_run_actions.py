@@ -218,3 +218,25 @@ def test_checkout_refuses_an_epic_with_a_branch_pair(tmp_path, monkeypatch, worl
     ctx = epic_ctx(h)
     ctx.do = "checkout target"
     assert run.ACTIONS["checkout target"].run(ctx, "checkout target").result == "no target"
+
+
+# ---- a reference with no subject, no branch and no PR
+
+def detached_ctx(calls):
+    git = SimpleNamespace(checkout_detached=lambda start, folder, fetch: (calls.append(("detached", start, folder, fetch)) or ("/wt/" + folder, "c0")),
+                          remove=lambda branch, folder: calls.append(("remove", branch, folder)))
+    loaded = SimpleNamespace(repository_value=lambda repository, key: "origin")
+    return SimpleNamespace(entries=[], engine=SimpleNamespace(repository="r"), subject=None, branch=None, facts=SimpleNamespace(pr=None, base="main"), git=git, loaded=loaded,
+                           source=lambda: ("remote", True), folder_name=lambda: "remainder-abc")
+
+
+def test_a_reference_without_subject_branch_or_pr_works_in_a_detached_worktree_at_the_base():
+    calls = []
+    assert run.workspace(detached_ctx(calls)) == "/wt/remainder-abc"
+    assert calls == [("detached", "origin/main", "remainder-abc", True)]
+
+
+def test_cleanup_removes_that_worktree():
+    calls = []
+    assert run.git_cleanup(detached_ctx(calls), "cleanup") == run.Done("ok")
+    assert calls == [("remove", None, "remainder-abc")]

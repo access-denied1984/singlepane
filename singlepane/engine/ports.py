@@ -150,6 +150,8 @@ class Facts:
     wait_note: str = ""             # why a wait on a fact of `waits` is held, for the row that shows it (an epic: the tasks it waits for)
     no_setup: bool = True           # the repository has no `setup` command (or the workflow lists no step `setup`): the step counts done
     setup_mark: str = ""            # the sha256 of the current `setup` command when the worktree's marker holds exactly that, else ""
+    origin: int | None = None       # the number of the task a reference that is no task came from (a remainder's source task, the task whose role gave a finding); None otherwise
+    origin_epic: str | None = None  # the epic of the origin task when the reference recorded it; None: not recorded
     subject: "Task | Epic | None" = None    # what the reference works on: its task or its epic (the task when not given); what the shared consumers read
 
     def __post_init__(self):

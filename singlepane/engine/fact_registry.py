@@ -110,6 +110,8 @@ _live("url", "string")                                            # works_on.py:
 _live("target", "string")                                                                                       # ports.py:320: a setting or the journal, no request
 _live("checkout_busy", "bool", ports=("git.checkout_busy",), cost=Cost(1, _DECISION))                           # works_on.py:95
 _live("epic", "string", nullable=True, ports=("tracker.epic_of",), cost=Cost(1, _POLL))                         # works_on.py:92
+_live("origin", "int", nullable=True)                                                                           # ports.py: the task a reference that is no task came from
+_live("origin_epic", "string", nullable=True)                                                                   # ports.py: the epic of that task, when recorded
 _live("in_epic_branch", "bool")                                                                                 # works_on.py:92: wanted == the epic branch
 _live("epic_branch_ready", "bool", ports=("git.branch_head",), cost=Cost(1, _POLL))                             # works_on.py:92
 _live("earlier_members_pending", "bool", ports=("tracker.epic_tasks", "tracker.blockers"), cost=Cost(2, _POLL)) # works_on.py:92
