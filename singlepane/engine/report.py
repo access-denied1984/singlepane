@@ -12,6 +12,8 @@ calibration are settings.
 from collections import defaultdict
 from datetime import datetime, timedelta
 
+from .entries import closing_token, token_of
+
 KINDS = ("input", "output", "cache_read", "cache_write")
 
 
@@ -94,18 +96,17 @@ def rounds_of(entries):
 
 def answers(entries, tz):
     """`[(answer entry, minutes the question waited | None)]`: the entries of the owner that close an open question (an `asked` entry
-    with nothing after it). Not `stopping`, nor the stop action, nor an entry with no question open."""
-    found, open_ask = [], None
+    with nothing of its token after it). Not `stopping`, nor the stop action, nor an entry with no question open."""
+    found, asked = [], {}       # token -> its open `asked` entry
     for entry in entries:
         if "asked" in entry:
-            open_ask = entry
+            asked[token_of(entry)] = entry
         elif entry.get("source") == "owner" and "stopping" not in entry and "action" not in entry:
-            if open_ask is not None:
+            if (open_ask := asked.pop(closing_token(entry), None)) is not None:
                 then, now = local(open_ask.get("at"), tz), local(entry.get("at"), tz)
                 found.append((entry, (now - then).total_seconds() / 60 if then and now else None))
-            open_ask = None
         elif "waiting" not in entry and "stopping" not in entry and "action" not in entry:
-            open_ask = None
+            asked.pop(closing_token(entry), None)
     return found
 
 

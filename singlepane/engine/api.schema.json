@@ -210,7 +210,7 @@
       "type": "object", "additionalProperties": false,
       "required": [
         "qid", "kind", "choices", "ref", "title", "step", "options", "pr", "output", "head", "workflow", "id", "number", "question",
-        "recommended", "reason", "epic", "position"
+        "recommended", "reason", "epic", "position", "branch"
       ],
       "properties": {
         "qid": {"type": "string"}, "kind": {"enum": ["question", "merge", "notice"]},
@@ -237,7 +237,7 @@
         "output": {"type": ["string", "null"]}, "head": {"type": ["string", "null"]}, "workflow": {"type": "string"},
         "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
         "question": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/question"}]}, "recommended": {"type": ["string", "null"]},
-        "reason": {"type": ["string", "null"]}, "epic": {"$ref": "#/$defs/epic"}, "position": {"type": ["integer", "null"]}
+        "reason": {"type": ["string", "null"]}, "epic": {"$ref": "#/$defs/epic"}, "position": {"type": ["integer", "null"]}, "branch": {"type": ["string", "null"]}
       }
     },
     "detail": {

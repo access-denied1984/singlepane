@@ -1,7 +1,7 @@
 {
   "route": "GET /api/inbox",
   "status": 200,
-  "schema": "5901c729063ce993722076c94c4fa4862c9a8bc365cb494b9ea4a774041fd95c",
+  "schema": "3f204ff0260e9efe09e037db9602f8eda4cf6cebc9198c6922110666c506392a",
   "body": [
     {
       "qid": "q-21-1",
@@ -19,6 +19,7 @@
         }
       ],
       "ref": "demo/app#21",
+      "branch": null,
       "title": "Pick the export format",
       "step": "architect",
       "options": [
@@ -81,6 +82,7 @@
         }
       ],
       "ref": "demo/app#22",
+      "branch": null,
       "title": "Add the import dialog",
       "step": "merge",
       "options": [
@@ -116,6 +118,7 @@
         }
       ],
       "ref": "demo/app#23",
+      "branch": null,
       "title": "Tidy the settings page",
       "step": "worker",
       "options": [
