@@ -398,14 +398,17 @@ on_limit = "worker: round limit"
 [workflows."task".nodes."worker: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows."task".nodes."reviewer: round limit"]
 kind = "ask"
 options = ["one more round", "accept", "stop"]
+recommended = "one more round"
 
 [workflows."task".nodes."base conflict: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 resets = ["conflict"]
 
 [workflows."task".nodes."split task: round limit"]

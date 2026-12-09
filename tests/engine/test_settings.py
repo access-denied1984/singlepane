@@ -108,11 +108,12 @@ def test_a_layer_replaces_a_list_and_keeps_the_other_keys(home):
 
 
 def test_on_entries_merge_one_by_one(home):
-    home.repository_layer('[workflows.task.on]\n"checks: failed" = "reviewer"\n')
+    home.repository_layer(OLD_TASK)
+    home.machine_layer('[workflows.legacy.on]\n"checks: failed" = "reviewer"\n')
     loaded = home.load()
-    assert loaded.value('workflows.task.on.checks: failed') == "reviewer"
-    assert loaded.layer('workflows.task.on.checks: failed') == "repository"
-    assert loaded.layer("workflows.task.on.reviewer: no_go") == "shipped"
+    assert loaded.value('workflows.legacy.on.checks: failed') == "reviewer"
+    assert loaded.layer('workflows.legacy.on.checks: failed') == "machine"
+    assert loaded.layer("workflows.legacy.on.reviewer: no_go") == "repository"
 
 
 def test_shipped_workflow_task_follows_the_epic(home):
@@ -362,12 +363,14 @@ def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_node
 
 
 def test_passes_and_limits_are_settings(home):
+    home.repository_layer(OLD_TASK)
     found = home.load()
     assert found.value("roles.reviewer.passes") == ["go"]
-    assert found.value("workflows.task.passes.checks") == ["passed"]
+    assert found.value("workflows.legacy.passes.checks") == ["passed"]
     assert found.value("roles.worker.rounds") == 3
-    assert found.value("workflows.task.on.base conflict") == "worker"       # the agent that resolves a conflict is a setting
-    assert found.value("workflows.task.on.worker: round limit") == {"ask": {"one more round": "worker", "stop": "end"}, "recommended": "one more round"}
+    assert found.value("workflows.legacy.on.base conflict") == "worker"       # the agent that resolves a conflict is a setting
+    assert found.value("workflows.legacy.on.worker: round limit")["ask"] == {"one more round": "worker", "stop": "end"}
+    assert found.value("workflows.task.passes") is None and found.value("workflows.task.on") is None   # the scheme holds them as nodes and edges
 
 
 def test_a_role_passes_only_its_own_verdicts(home):
@@ -613,13 +616,17 @@ def test_recommended_shipped_only_where_offered(home):
     loaded = home.load()
     seen = 0
     for workflow in loaded.names("workflows"):
-        for key, value in loaded.workflow_value("", workflow, "on", {}).items():
-            if isinstance(value, dict) and key.endswith(": round limit"):
-                assert value.get("recommended") == "one more round" and "one more round" in value["ask"], (workflow, key)
+        if not loaded.is_scheme(None, workflow):
+            continue
+        for name, node in loaded.scheme(None, workflow).nodes.items():
+            if name.endswith(": round limit") and node.recommended:
+                assert node.recommended == "one more round" and "one more round" in node.options, (workflow, name)
                 seen += 1
             else:
-                assert not (isinstance(value, dict) and "recommended" in value), (workflow, key)
+                assert node.kind == "ask" or not node.recommended, (workflow, name)
     assert seen >= 3
+    task = loaded.scheme(None, "task")
+    assert all(task.nodes[n].recommended == "one more round" for n in ("worker: round limit", "reviewer: round limit", "base conflict: round limit"))
 
 
 def test_question_bounds_are_checked_against_the_message_limit(home):
