@@ -1148,6 +1148,14 @@ def test_create_task_same_title_makes_new():
     assert replay.writes == [("POST", f"{API}/repos/{SANDBOX}/issues", {"title": twin["title"], "body": twin["body"]})]
 
 
+def test_create_task_sends_the_labels():
+    status, twin = recorded("POST", "/issues", 2)
+    replay = Replay({("POST", f"{API}/repos/{SANDBOX}/issues"): (status, twin)})
+    tracker = github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", replay), {}, "status/")
+    tracker.create_task("a", "b", ("bug",))
+    assert replay.writes == [("POST", f"{API}/repos/{SANDBOX}/issues", {"title": "a", "body": "b", "labels": ["bug"]})]
+
+
 def test_create_task_failure_raises():
     tracker = github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", Replay()), {}, "status/")
     with pytest.raises(TrackerError):

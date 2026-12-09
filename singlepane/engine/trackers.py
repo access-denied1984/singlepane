@@ -134,7 +134,7 @@ class ReadOnly:
     def split(self, number, tasks):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not split")
 
-    def create_task(self, title, body):
+    def create_task(self, title, body, labels=()):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not created")
 
     def attach(self, parent, child):

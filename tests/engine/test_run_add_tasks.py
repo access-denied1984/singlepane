@@ -28,10 +28,10 @@ class Tracker:
         self._call("find_marked")
         return [n for n, issue in self.issues.items() if marker in issue["body"]]
 
-    def create_task(self, title, body):
+    def create_task(self, title, body, labels=()):
         self._call("create_task")
         number = 100 + len(self.issues)
-        self.issues[number] = {"title": title, "body": body, "status": None, "state": "open"}
+        self.issues[number] = {"title": title, "body": body, "status": None, "state": "open", "labels": tuple(labels)}
         if self.lose:
             self.lose = False
             raise RuntimeError("the answer was lost")
@@ -69,9 +69,8 @@ def finding(title="the button does nothing", body="press it"):
     return {"title": title, "body": body, "scenario": "S", "step": "Then it opens"}
 
 
-def ctx_for(tracker, *entries, subject=None, check="walk"):
-    return SimpleNamespace(tracker=tracker, entries=list(entries), flow=FLOW, args={"from": "walker"},
-                           loaded=SimpleNamespace(value=lambda key: check if key == "roles.walker.check" else None),
+def ctx_for(tracker, *entries, subject=None):
+    return SimpleNamespace(tracker=tracker, entries=list(entries), flow=FLOW, args={"from": "walker", "body_fields": ["body", "scenario", "step"]},
                            subject=subject or SimpleNamespace(number=9))
 
 
@@ -232,26 +231,63 @@ def test_guard_refuses_forbidden_word_in_finding():
     assert tracker.issues == {}
 
 
-def test_a_subject_whose_id_is_no_number_is_aborted():
+def test_an_epic_with_a_string_id_gets_the_subtasks():
     tracker = Tracker()
-    done = run.run_add_tasks(ctx_for(tracker, verdict(finding()), subject=Epic("E-7", "e", "open", "queue")), "file")
-    assert isinstance(done, run.Aborted) and tracker.issues == {}
+    epic = Epic("E-7", "e", "open", "queue")
+    done = add(ctx_for(tracker, verdict(finding()), subject=epic))
+    assert done.result == "ok" and tracker.parents == {100: "E-7"} and "add-tasks E-7 0 0 " in tracker.issues[100]["body"]
+    assert add(ctx_for(tracker, verdict(finding()), subject=epic)).data == {"tasks": [100]} and list(tracker.issues) == [100]
 
 
-def test_a_finding_of_a_role_without_a_check_gets_no_extra_lines():
+def test_parent_none_leaves_the_task_standing_alone():
     tracker = Tracker()
-    add(ctx_for(tracker, verdict({**finding(), "severity": "nit"}), check=None))
-    assert tracker.issues[100]["body"].endswith("press it") and "Scenario" not in tracker.issues[100]["body"]
+    ctx = ctx_for(tracker, verdict(finding()))
+    ctx.args["parent"] = "none"
+    done = add(ctx)
+    assert (done.result, done.data) == ("ok", {"tasks": [100]}) and tracker.parents == {} and tracker.issues[100]["status"] == "Queue"
+    assert "attach" not in tracker.calls and tracker.epic_of(100) is None     # no member of the epic: the members the `qa: tasks gate` waits for do not include it
 
 
-def test_a_check_that_declares_no_finding_fields_adds_no_lines(monkeypatch):
+def test_an_unknown_parent_is_aborted():
+    ctx = ctx_for(Tracker(), verdict(finding()))
+    ctx.args["parent"] = "sibling"
+    assert isinstance(run.run_add_tasks(ctx, "file"), run.Aborted)
+
+
+def test_labels_are_given_to_the_new_task():
     tracker = Tracker()
-    monkeypatch.setitem(run.checks.CHECKS, "bare", SimpleNamespace())
-    add(ctx_for(tracker, verdict(finding()), check="bare"))
-    assert tracker.issues[100]["body"].endswith("press it")
+    ctx = ctx_for(tracker, verdict(finding()))
+    ctx.args["labels"] = ["bug", "found-by-qa"]
+    add(ctx)
+    assert tracker.issues[100]["labels"] == ("bug", "found-by-qa")
 
 
-def test_the_check_names_the_fields_in_its_order_and_others_are_left_out():
+def test_body_fields_name_the_finding_fields_of_the_body():
     tracker = Tracker()
-    add(ctx_for(tracker, verdict({**finding(), "severity": "nit"})))
-    assert tracker.issues[100]["body"].endswith("press it\n\nScenario: S\nStep: Then it opens")
+    ctx = ctx_for(tracker, verdict({"title": "t", "body": "text", "file": "a.py", "scenario": "S"}))
+    ctx.args["body_fields"] = ["body", "file"]
+    add(ctx)
+    assert tracker.issues[100]["body"].endswith("\n\ntext\n\nFile: a.py")
+
+
+def test_the_shipped_default_is_the_body_alone():
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    del ctx.args["body_fields"]
+    add(ctx)
+    assert tracker.issues[100]["body"].endswith("\n\npress it")
+
+
+@pytest.mark.parametrize("workflow", ["epic", "epic local", "epic close"])
+def test_the_qa_node_of_every_epic_workflow_lists_scenario_and_step(workflow):
+    from singlepane.engine import settings
+    node = settings.load(None, machine_text="").scheme(None, workflow).nodes["add tasks"]
+    assert node.args["body_fields"] == ["body", "scenario", "step"]
+
+
+@pytest.mark.parametrize("key, value", [("body_fields", "scenario"), ("labels", "bug"), ("labels", [1])])
+def test_body_fields_and_labels_must_be_lists_of_strings(key, value):
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    ctx.args[key] = value
+    assert isinstance(run.run_add_tasks(ctx, "file"), run.Aborted) and 100 not in tracker.issues

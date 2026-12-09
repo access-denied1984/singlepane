@@ -59,9 +59,9 @@ class Tracker(Wrapped):
         self.guard.check("a sub-task", *(text for task in tasks for text in (task["title"], task.get("body", ""))))
         return self.inner.split(number, tasks)
 
-    def create_task(self, title, body):
-        self.guard.check("a task", title, body)
-        return self.inner.create_task(title, body)
+    def create_task(self, title, body, labels=()):
+        self.guard.check("a task", title, body, *labels)
+        return self.inner.create_task(title, body, labels)
 
 
 class Host(Wrapped):

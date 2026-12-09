@@ -215,8 +215,8 @@ class Tracker(Protocol):
     def set_epic_status(self, id: str, event: str) -> bool: ...      # as `set_status`, for an epic
     def close_epic(self, id: str, reason: str) -> bool: ...          # as `close`, for an epic
     def split(self, number: int, tasks: list[dict]) -> list[int]: ...   # create `tasks` ({title, body}) as sub-tasks of `number`; one already there (same title) is not made again; their numbers
-    def create_task(self, title: str, body: str) -> int: ...         # create a task, whatever tasks have this title; its number; TrackerError on failure
-    def attach(self, parent: int, child: int) -> bool: ...           # make `child` a sub-task of `parent`; False when it is one already; TrackerError on failure
+    def create_task(self, title: str, body: str, labels: tuple = ()) -> int: ...   # create a task with these label names, whatever tasks have this title; its number; TrackerError on failure (a label the tracker does not know too)
+    def attach(self, parent: int | str, child: int) -> bool: ...           # make `child` a sub-task of `parent`; False when it is one already; TrackerError on failure
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
     def find_marked(self, marker: str) -> list[int]: ...              # the numbers of the open or closed issues whose body holds `marker`, created by the engine's account; TrackerError on a failed read
