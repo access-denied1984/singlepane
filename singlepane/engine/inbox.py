@@ -500,7 +500,7 @@ def listing(state, engine_of, read=None):
                 idle = refs.idle(engine.loaded, repository, (found := refs.of_name(engine.loaded, repository, name)), entries)
             except ValueError:
                 idle = None
-            if idle and begun(live := entries[last_ended(entries) + 1:], run.workflow_of(engine, found).on_end()) and not any(e.get("action") == STOP for e in live):
+            if idle and run.runs_something(engine, found) and begun(live := entries[last_ended(entries) + 1:], run.workflow_of(engine, found).on_end()) and not any(e.get("action") == STOP for e in live):
                 items.append(Item(found.text(), found.id, found.name(), idle, [], None, "", None, found.workflow,
                                   api_json.number_of(engine.loaded, found)))     # shown once; the open question below stays answerable
         if not asks and name != NOTICES and open_notice(entries):
@@ -526,7 +526,8 @@ def listing(state, engine_of, read=None):
             ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal no workflow of the settings names: nothing to ask
             continue
-        items += items_of(engine, ref, entries, read)
+        if run.runs_something(engine, ref):
+            items += items_of(engine, ref, entries, read)
     return items
 
 
@@ -676,6 +677,8 @@ def stop_task(engine, ref):
     with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
         entries = journal.read()
         live = entries[last_ended(entries) + 1:]
+        if not run.runs_something(engine, ref):
+            raise AnswerError("the workflow of the task has no nodes: nothing runs")
         if not begun(live, workflow_of(engine, ref).on_end()):
             raise AnswerError("the task has no running round")
         if run.stopping_of(entries) or any(e.get("action") == STOP for e in live):

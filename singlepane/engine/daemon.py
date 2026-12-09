@@ -921,6 +921,8 @@ class Daemon:
 
     def add_begun(self, engine, ref):
         """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
+        if not run.runs_something(engine, ref):
+            return
         entries = self.journal(engine, ref).read()
         flow = run.workflow_of(engine, ref)
         kind = journal_class(entries, flow.on_end(), flow.tags)
@@ -1597,7 +1599,7 @@ def task_rows(loaded, engines, state, facts):
                 ref = refs.of_name(loaded, repository, name)
             except ValueError:      # a journal of no workflow of the settings
                 continue
-            if ref not in wanted:
+            if ref not in wanted and run.runs_something(engine, ref):
                 wanted.append(ref)
         by_order = take.mode(engine.loaded, repository) == take.ORDER
         taken = take.taken_ids(engine.loaded, repository, stored.queues.get(repository)) if by_order else set()

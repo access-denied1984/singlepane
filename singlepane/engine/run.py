@@ -134,6 +134,12 @@ def flow_of_settings(loaded, name, repository=None):
     return SchemeFlow(found, settings.SettingsLive(loaded, repository), False)
 
 
+def runs_something(engine, ref):
+    """Whether the workflow of `ref` has a flow: an injected one, or a scheme in the settings. A workflow of old `steps` leaves only runs
+    nothing, and its leftover journal is no task for any list."""
+    return engine.workflow is not None or engine.loaded.scheme(engine.repository, ref.workflow) is not None
+
+
 def workflow_of(engine, ref):
     """The current `Flow` of `ref`'s workflow: the engine's own (one injected), else the scheme the settings hold."""
     if engine.workflow is not None:
@@ -1903,9 +1909,11 @@ def journals_of(engine):
         if repository != engine.repository:
             continue
         try:
-            found.append((refs.of_name(engine.loaded, repository, name), Journal(repository, name, engine.state).read()))
+            ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal of no workflow of the settings
             continue
+        if runs_something(engine, ref):
+            found.append((ref, Journal(repository, name, engine.state).read()))
     return found
 
 

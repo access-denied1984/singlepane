@@ -115,7 +115,7 @@ def test_prose_runs_the_gate_alone(path):
 
 @pytest.mark.parametrize("path, suite", [("docs/machine.example.toml", "core"), ("skills/retro/SKILL.md", "core"),
                                          ("defaults/retro/procedure.md", "core"),
-                                         ("tests/engine/golden/RECORDINGS.md", "engine"),
+                                         ("tests/engine/fixtures/facts_v1.json", "engine"),
                                          ("tests/engine/test_telegram_auth.py", "core")])
 def test_an_ignored_or_foreign_file_a_test_reads_still_selects_it(path, suite):
     assert suite in plan(path)
