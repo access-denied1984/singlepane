@@ -444,6 +444,10 @@ def test_the_findings_settings_are_shipped(home):
     assert loaded.repository_value("o/r", "findings.sources") == ["command"]
 
 
+def test_the_findings_file_is_shipped_empty(home):
+    assert home.load().value("repository_defaults.findings.file") == ""
+
+
 def test_a_repository_overrides_the_findings_settings(home):
     home.machine_layer('[repositories."o/r"]\nfindings.queue_at_once = true\nfindings.role = "qa"\n'
                        'findings.outcomes.needs_owner = []\nfindings.outcomes.allowed = ["drop"]\n')
