@@ -625,7 +625,7 @@ def stop_task(engine, ref):
             raise AnswerError("the task has no running round")
         if run.stopping_of(entries) or any(e.get("action") == STOP for e in live):
             raise AnswerError("already stopping")
-        handles = [{"step": step, "handle": handles[-1]} for step, started in run.unfinished(live).items()
+        handles = [{"step": step, "handle": handles[-1]} for (step, _token), started in run.unfinished(live).items()
                    if (handles := [e["handle"] for e in started if e.get("handle")])]
         if handles:
             journal.append({"stopping": handles, "source": "owner"})
