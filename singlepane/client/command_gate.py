@@ -7,6 +7,9 @@ A command that cannot be parsed is refused.
     git-add  stage explicit paths only: no -A/--all, -f/--force or whole-tree pathspecs
     wait     no waiting on a timer (sleep, usleep, watch, read -t), no empty command run to pass time,
              no third identical command in a row whose output did not change
+    test-run tests of a range only: no tools/test-affected without --range or with --all/--rerun/--merge
+             (--dry-run and --status run nothing and pass); where the repository has that tool, no pytest
+             over `tests` or the repository root
 """
 
 import json
@@ -15,7 +18,7 @@ import re
 import sys
 from pathlib import Path
 
-from .shell_command import Refused, walk_text
+from .shell_command import PYTHON, PYTHON_VALUE_OPTIONS, UNDER_XARGS, Refused, walk_text
 
 RUN_UNTIL = "`singlepane run-until`"
 
@@ -116,7 +119,90 @@ def idle(command, payload):
                       f"end the turn, or wait for the state with {RUN_UNTIL}.")
 
 
-RULES = {"git-add": git_add, "wait": waiting}
+TEST_TOOL = "tools/test-affected"
+RANGE_RUN = f"`{TEST_TOOL} --range <target>...HEAD` (<target>: the branch the work merges into)"
+TOOL_FLAGS = ("--range", "--all", "--merge", "--dry-run", "--status", "--rerun", "--retry-red", "--config", "--help")
+WHOLE_RUN_FLAGS = ("--all", "--rerun", "--merge")
+PYTEST_NO_RUN = {"-h", "--help", "-V", "--version", "--co", "--collect-only", "--fixtures", "--markers"}
+PYTEST_VALUE_OPTIONS = {"-k", "-m", "-p", "-n", "-c", "-o", "-W", "-r", "--dist", "--deselect", "--ignore",
+                        "--ignore-glob", "--rootdir", "--confcutdir", "--basetemp", "--junitxml", "--maxfail",
+                        "--tb", "--durations", "--timeout", "--log-level", "--color", "--import-mode"}
+CWD = "cwd:"  # like UNDER_XARGS, not a shell variable name
+
+
+def python_program(args):
+    """The module or script a python command line runs, and that program's arguments."""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and not args[i].startswith(("-m", "-c")):
+        i += 2 if args[i] in PYTHON_VALUE_OPTIONS else 1
+    if i >= len(args) or args[i].startswith("-c"):
+        return None, []
+    if args[i] == "-m":
+        i += 1
+    program = args[i].removeprefix("-m") if i < len(args) else ""
+    return os.path.basename(program), args[i + 1:]
+
+
+def tool_flags(args):
+    """The tool's flags among `args`; argparse takes any unambiguous beginning of a long flag."""
+    found = {"--help"} if "-h" in args else set()
+    for arg in args:
+        matches = [flag for flag in TOOL_FLAGS if arg.startswith("--") and flag.startswith(arg.split("=", 1)[0])]
+        if len(matches) == 1:
+            found.add(matches[0])
+    return found
+
+
+def check_tool_run(args):
+    flags = tool_flags(args)
+    if flags & {"--dry-run", "--status", "--help"}:
+        return
+    whole = [flag for flag in WHOLE_RUN_FLAGS if flag in flags]
+    if whole or "--range" not in flags:
+        found = f"with {', '.join(whole)}" if whole else "without --range"
+        raise Refused(f"Blocked {TEST_TOOL} {found}: run the tests of what you changed with {RANGE_RUN}.")
+
+
+def repository_root(folder):
+    return next((path for path in (folder, *folder.parents) if (path / ".git").exists()), None)
+
+
+def pytest_targets(args):
+    targets, i = [], 0
+    while i < len(args):
+        if args[i] in PYTEST_VALUE_OPTIONS:
+            i += 1
+        elif not args[i].startswith("-") and not args[i].isdigit():  # digits: the descriptor of `2>&1`
+            targets.append(args[i])
+        i += 1
+    return targets
+
+
+def check_pytest(args, env):
+    if PYTEST_NO_RUN & set(args):
+        return
+    targets = pytest_targets(args)
+    if not targets and UNDER_XARGS in env:
+        return
+    folder = Path(env[CWD]).resolve()
+    root = repository_root(folder)
+    if root is None or not (root / TEST_TOOL).is_file():
+        return
+    if any((folder / target.split("::")[0]).resolve() in (root, root / "tests") for target in targets or ["."]):
+        raise Refused(f"Blocked pytest over the whole suite: run the tests of what you changed with {RANGE_RUN}, "
+                      "or name the test files.")
+
+
+def test_run(name, args, env):
+    if PYTHON.match(name):
+        name, args = python_program(args)
+    if name == os.path.basename(TEST_TOOL):
+        check_tool_run(args)
+    elif name == "pytest":
+        check_pytest(args, env)
+
+
+RULES = {"git-add": git_add, "wait": waiting, "test-run": test_run}
 WHOLE_RULES = {"wait": idle}
 
 
@@ -131,9 +217,15 @@ def main(rules):
     except (ValueError, AttributeError):
         return 0
 
+    folder = payload.get("cwd") or os.getcwd()
+
     def visit(name, args, env):
+        nonlocal folder
+        if name == "cd":
+            path = next((arg for arg in args if not arg.startswith("-")), "~")
+            folder = os.path.join(folder, os.path.expanduser(path))
         for rule in rules:
-            RULES[rule](name, args, env)
+            RULES[rule](name, args, {**env, CWD: folder})
 
     try:
         for rule in rules:
