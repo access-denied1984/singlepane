@@ -3,7 +3,7 @@ import pytest
 
 from singlepane.engine import interpret, run, scheme_check, settings
 from singlepane.engine.ports import Task
-from tests.engine.golden.cases import CHECKED, EARLY, PR, e, facts
+from tests.engine.cases import CHECKED, EARLY, PR, e, facts
 
 LOADED = settings.load(None, machine_text="")
 LIVE = settings.SettingsLive(LOADED, "")
@@ -108,5 +108,5 @@ def test_names_test_still_passes():
     """The names test of #380, with its rule for the role `qa`, runs here too."""
     from tests.engine import test_names_in_decide
     test_names_in_decide.test_no_engine_module_but_settings_names_the_role_qa()
-    for module in (test_names_in_decide.decide_module, settings):
-        test_names_in_decide.test_decide_and_settings_hold_no_step_event_or_action_name(module)
+    for module in (test_names_in_decide.interpret, settings):
+        test_names_in_decide.test_interpret_and_settings_hold_no_step_event_or_action_name(module)

@@ -225,6 +225,18 @@ skills = []
 passes = ["answer"]
 rounds = 5                       # answers a task takes before the owner is asked
 
+# Takes one finding handed to a role (see #412): reproduces it, never fixes it. `confirmed` carries the cause, the reproduction and the tasks to write;
+# `disproved` the reason; `escalate` asks the owner. Provisional: a role of its own, not the `orchestrator`; the name will be read from `findings.role`.
+[roles.triage]
+instruction = "roles/triage.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["confirmed", "disproved", "escalate"]
+skills = ["systematic-debugging", "verification-before-completion"]
+passes = ["confirmed", "disproved"]
+rounds = 3
+
 [roles.fixer]
 instruction = "roles/fixer.md"
 models = ["claude:sonnet", "codex:terra"]
@@ -274,6 +286,7 @@ kind = "action"
 do = "set status"
 args = { status = "taken" }
 passes = ["ok"]
+tags = ["takes"]
 next = "branch"
 
 [workflows."task".nodes.branch]
@@ -288,6 +301,7 @@ next = "merge base"
 kind = "action"
 do = "setup"
 passes = ["ok"]
+tags = ["retries"]
 next = "merge base"
 
 [workflows."task".nodes."merge base"]
@@ -409,6 +423,7 @@ next = "close task"
 kind = "action"
 do = "close task"
 passes = ["ok"]
+tags = ["closes"]
 next = "done"
 
 [workflows."task".nodes."split task"]
@@ -921,6 +936,7 @@ kind = "action"
 do = "set status"
 args = { status = "taken" }
 passes = ["ok"]
+tags = ["takes"]
 next = "branch"
 
 [workflows."task local".nodes.branch]
@@ -935,6 +951,7 @@ next = "merge base"
 kind = "action"
 do = "setup"
 passes = ["ok"]
+tags = ["retries"]
 next = "merge base"
 
 [workflows."task local".nodes."merge base"]
@@ -1037,6 +1054,7 @@ next = "close task"
 kind = "action"
 do = "close task"
 passes = ["ok"]
+tags = ["closes"]
 next = "done"
 
 [workflows."task local".nodes."split task"]
@@ -1438,6 +1456,7 @@ next = "merge base"
 kind = "action"
 do = "setup"
 passes = ["ok"]
+tags = ["retries"]
 next = "merge base"
 
 [workflows.epic.nodes."merge base"]
@@ -1524,6 +1543,7 @@ kind = "action"
 do = "members"
 args = { what = "closed" }
 passes = ["ok"]
+tags = ["closes"]
 max_visits = 3
 on_limit = "close tasks: round limit"
 next = "task status: done"
@@ -1539,6 +1559,7 @@ next = "close task"
 kind = "action"
 do = "close task"
 passes = ["ok"]
+tags = ["closes"]
 next = "done"
 
 # Run only for the interrupt `retarget`, which returns: its edge is never taken.
@@ -2046,6 +2067,7 @@ next = "merge base"
 kind = "action"
 do = "setup"
 passes = ["ok"]
+tags = ["retries"]
 next = "merge base"
 
 [workflows."epic local".nodes."merge base"]
@@ -2109,6 +2131,7 @@ kind = "action"
 do = "members"
 args = { what = "closed" }
 passes = ["ok"]
+tags = ["closes"]
 max_visits = 3
 on_limit = "close tasks: round limit"
 next = "task status: done"
@@ -2124,6 +2147,7 @@ next = "close task"
 kind = "action"
 do = "close task"
 passes = ["ok"]
+tags = ["closes"]
 next = "done"
 
 [workflows."epic local".nodes.done]
@@ -2632,7 +2656,7 @@ next = "close task"
 kind = "action"
 do = "close task"
 passes = ["ok"]
-tags = ["final"]
+tags = ["final", "closes"]
 next = "done"
 
 # One queued sub-task of the epic per finding of the last walk; the epic stays open and waits for them to close.

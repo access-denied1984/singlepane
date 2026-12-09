@@ -76,12 +76,12 @@ def test_git_branch_journals_the_target_only_when_asked_by_args(monkeypatch):
     facts = SimpleNamespace(epic=None, target="main", wanted=None)
     ctx = SimpleNamespace(task=object(), facts=facts, args={}, do="branch")
     assert run.git_branch(ctx, "branch") == run.Done("ok", {"target": "main"})
-    ctx.do = "pr branch"
-    assert run.git_branch(ctx, "pr branch") == run.Done("ok")
+    assert run.git_pr_branch(ctx, "pr branch") == run.Done("ok")
     ctx.args = {"journal_target": True}
-    assert run.git_branch(ctx, "pr branch") == run.Done("ok", {"target": "main"})
-    ctx.args, ctx.do = {"journal_target": False}, "branch"
+    assert run.git_pr_branch(ctx, "pr branch") == run.Done("ok", {"target": "main"})
+    ctx.args = {"journal_target": False}
     assert run.git_branch(ctx, "branch") == run.Done("ok")
+    assert run.ACTIONS["branch"].run is run.git_branch and run.ACTIONS["pr branch"].run is run.git_pr_branch
     assert made == ["main", None, "main", None]
 
 
