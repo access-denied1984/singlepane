@@ -418,6 +418,24 @@ def test_a_member_merged_into_the_remote_epic_branch_after_the_worktree_exists_i
     assert checks
 
 
+def test_the_epic_branch_is_pushed_a_second_time_over_the_head_the_first_push_published(remote):
+    remote.all_members()
+    commit(remote.repo, "first.txt")
+    sh(remote.repo, "push", "origin", "master")              # the first merge of the base makes a commit: the first push moves the remote
+    members = sh(remote.origin, "rev-parse", f"refs/heads/{EPIC_BRANCH}")
+    remote.euntil(("open PR", "ok"))
+    first = sh(remote.origin, "rev-parse", f"refs/heads/{EPIC_BRANCH}")
+    assert first != members
+    assert remote.e() == ("owner yes on merge", None)
+    commit(remote.repo, "second.txt")
+    sh(remote.repo, "push", "origin", "master")              # the target moves under the open question
+    remote.yes()
+    assert remote.e() == ("merge base", "ok")
+    assert remote.e() == ("push", "ok")
+    second = sh(remote.origin, "rev-parse", f"refs/heads/{EPIC_BRANCH}")
+    assert second != first and sh(remote.origin, "merge-base", first, second) == first
+
+
 def test_a_worktree_that_is_not_at_the_head_the_command_checks_are_for_is_changed_and_goes_to_merge_base(tmp_path, monkeypatch, world):  # noqa: F811
     h = EpicHarness(tmp_path, monkeypatch, world, EPIC_REMOTE, PR_FLOW, host=WideHost,
                     text_replace=(("{more}", 'checks_from = "command"\ncheck = "true"\n{more}'),))
@@ -584,6 +602,9 @@ def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_ch
         assert routes["checks: changed"] == "merge base" and routes["tasks status: done: partial"] == "tasks status: done"
         assert [scheme.nodes[gate].until for gate in ("checks gate", "merge gate")] == ["!members_not_ready"] * 2
         assert scheme.nodes["setup"].do == "setup"
+        merge = "merge" if name == "epic" else "merge locally"
+        assert {id: set(n.tags) for id, n in scheme.nodes.items() if n.tags} == {
+            "checks": {"pr_checks"}, merge: {"delivers", "final"}, **({"push": {"publishes", "head_made"}} if name == "epic" else {})}
         assert {n.recommended for id, n in scheme.nodes.items() if id.endswith(": round limit")} == {"one more round"}
     assert loaded.scheme("demo", "epic").nodes["open PR gate"].until == "!members_not_ready"
     assert loaded.repository_value("demo", "workflows") == ["task", "pr comments", "pr review", "mention"]

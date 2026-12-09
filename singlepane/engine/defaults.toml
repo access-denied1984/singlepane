@@ -670,6 +670,7 @@ kind = "action"
 do = "push"
 passes = ["ok"]
 per = ["commit"]
+tags = ["publishes", "head_made"]
 next = "checks gate"
 
 [workflows.epic.nodes."checks gate"]
