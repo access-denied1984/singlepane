@@ -1,7 +1,7 @@
 // The Inbox screen and its question page in each state: the page's own code, answered by the fixtures of `states.json`.
 import { expect, userEvent, waitFor, within } from "storybook/test";
 import * as frame from "../singlepane/web/frame.js";
-import { render as screen } from "./harness.js";
+import { ensureShared, render as screen } from "./harness.js";
 import { fixtureOf, handlerOf, handlersFor } from "./mocks/handlers.js";
 
 export default { title: "Inbox" };
@@ -29,6 +29,7 @@ export const Empty = story("inbox/empty.json", async (canvas, root) => {
 
 // A story opened after another one starts clean: what that one left in the shared footer and notice is gone.
 Empty.render = () => {
+  ensureShared();
   frame.footer(frame.button("Left over", () => {}));
   frame.notice("Left over");
   return screen("inbox", "inbox");

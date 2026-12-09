@@ -62,12 +62,27 @@ def test_every_state_has_story_and_fixture():
     assert "UnhandledRoute" in re.findall(r"^export const (\w+)", (STORIES / "tasks.stories.js").read_text(), re.M)
 
 
+SPEC_STATES = {
+    "tasks": {"Empty", "Running", "AgentQuestion", "NowWithoutEnded", "DoneThisWeek", "GroupedByEpic"},
+    "inbox": {"QuestionWithOptions", "Empty"},
+    "report": {"Week"},
+    "settings": {"Groups", "RefusedValue"},
+}
+
+
+def test_manifest_holds_spec_states():
+    for screen, wanted in SPEC_STATES.items():
+        assert wanted - set(states().get(screen, {})) == set(), screen
+
+
 def test_story_loads_the_fixtures_states_lists():
     for screen, listed in states().items():
         text = (STORIES / f"{screen}.stories.js").read_text()
         for state, files in listed.items():
-            loaded = re.search(rf'^export const {state} = story\("([^"]+)"', text, re.M)
-            assert loaded and [loaded.group(1)] == files, (screen, state)
+            loaded = re.search(rf'^export const {state} = story\(("[^"]+"|\[[^\]]*\])', text, re.M)
+            assert loaded, (screen, state)
+            named = json.loads(loaded.group(1))     # one fixture, or the list of those a screen with several reads needs
+            assert ([named] if isinstance(named, str) else named) == files, (screen, state)
 
 
 def properties(node, defs, seen=()):
