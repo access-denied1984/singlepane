@@ -13,6 +13,7 @@ import pytest
 
 from singlepane.engine import ports, settings
 from singlepane.engine.adapters import forgejo
+from singlepane.ports.tracker import TrackerError
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "recorded.json").read_text())
 N = RECORDED["numbers"]
@@ -276,6 +277,14 @@ def test_close_patches_the_state_and_is_false_when_closed():
     assert server.issues[N["c1"]]["state"] == "closed" and ("PATCH", "/issues/4", {"state": "closed"}) in server.writes
     assert tracker.close(N["c1"], "completed") is False
     assert tracker.close_epic("1", "completed") is True
+
+
+def test_close_refuses_a_reason_outside_the_trackers_set_before_any_request():
+    tracker, server = served()
+    writes = len(server.writes)
+    with pytest.raises(TrackerError, match="split into"):
+        tracker.close(N["c1"], "split into #1, #2")
+    assert len(server.writes) == writes and server.issues[N["c1"]]["state"] != "closed"
 
 
 def children_of(server, parent):
