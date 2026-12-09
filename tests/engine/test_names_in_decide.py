@@ -20,3 +20,14 @@ def test_decide_and_settings_hold_no_step_event_or_action_name(module):
     found = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
              and id(node) not in docstrings}
     assert found.isdisjoint(NAMES), sorted(found & set(NAMES))
+
+
+def test_no_engine_module_but_settings_names_the_role_qa():
+    """`qa` is a role name: only the settings table `qa` (settings.py) may hold it as a literal."""
+    import pathlib
+    for path in sorted(pathlib.Path(settings.__file__).parent.glob("*.py")):
+        if path.name == "settings.py":
+            continue
+        found = {node.value for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        assert found.isdisjoint({"qa", "qa again", "qa gate"}), path.name

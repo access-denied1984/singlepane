@@ -1,9 +1,7 @@
 """Role `qa` in the shipped schemes `task` and `task local` (defaults.toml): where the gate sends a task, and how the walk's results route."""
-import pathlib
-
 import pytest
 
-from singlepane.engine import interpret, scheme_check, settings
+from singlepane.engine import interpret, run, scheme_check, settings
 from singlepane.engine.ports import Task
 from tests.engine.golden.cases import CHECKED, EARLY, PR, e, facts
 
@@ -42,6 +40,8 @@ def test_a_pass_goes_on_to_the_owner():
 def test_qa_fail_returns_to_worker_with_findings_in_history():
     journal = CHECKED + [e("qa", "fail", "h1", data=FINDINGS)]
     assert decide(qa_facts(**PR), journal) == ("Step", "worker")
+    seen = run.history(journal, "worker")
+    assert "- qa: fail" in seen and FINDINGS["findings"][0]["title"] in seen and FINDINGS["findings"][0]["body"] in seen
 
 
 def test_new_head_reruns_qa():
@@ -105,9 +105,8 @@ def test_scheme_check_passes(workflow):
 
 
 def test_names_test_still_passes():
-    """The names test of #380 is not in this tree: this is its rule for `qa`, a role name, written by a literal only in settings.py."""
-    engine = pathlib.Path(settings.__file__).parent
-    for path in sorted(engine.glob("*.py")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if '"qa"' in line and not line.lstrip().startswith("#"):
-                assert path.name == "settings.py", f"{path.name}:{number}"
+    """The names test of #380, with its rule for the role `qa`, runs here too."""
+    from tests.engine import test_names_in_decide
+    test_names_in_decide.test_no_engine_module_but_settings_names_the_role_qa()
+    for module in (test_names_in_decide.decide_module, settings):
+        test_names_in_decide.test_decide_and_settings_hold_no_step_event_or_action_name(module)
