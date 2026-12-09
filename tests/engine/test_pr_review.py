@@ -104,16 +104,16 @@ def test_describe_names_the_fork(tmp_path):
     assert "fork" not in WORKS_ON["pr"].describe(plain, facts_of(plain))
 
 
-def decide(engine, facts, entries):
+def decisions_of(engine, facts, entries):
     return run.workflow_of(engine, refs.parse(engine.loaded, f"{REPOSITORY}#review-8")).decisions(facts, list(entries))
 
 
 def test_a_reviewed_head_starts_no_round_with_starts_when_unreviewed(tmp_path):
     host = Host([pr(8)], [{"id": "1", "commit": HEAD, "body": "", "state": "COMMENTED"}])
     engine = engine_of(tmp_path, host, '[workflows."pr review"]\nstarts_when = "unreviewed"\n')
-    assert decide(engine, facts_of(engine), []) == [End("nothing to do")]
+    assert decisions_of(engine, facts_of(engine), []) == [End("nothing to do")]
     off = engine_of(tmp_path / "off", host, '[workflows."pr review"]\nstarts_when = ""\n')
-    assert decide(off, facts_of(off), []) == [Step("review checkout")]
+    assert decisions_of(off, facts_of(off), []) == [Step("review checkout")]
 
 
 # ---- the workflow: review checkout -> pr reviewer -> owner yes on review -> post review
