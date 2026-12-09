@@ -1544,14 +1544,6 @@ def step_of(engine, ref, entries, facts=None):
     return ("asks: " if isinstance(decision, Ask) else "waits: ") + decision.step
 
 
-def round_ended(entries, on_end):
-    """Whether the work of the journal has ended and was cleaned up, and no new round has begun since: the task is not in work."""
-    last = last_ended(entries)
-    after = entries[last + 1:]
-    cleaned = any(e.get("step") == on_end and e.get("result") in ("ok", run.KEPT) for e in after)
-    return last >= 0 and cleaned and not begun(after)
-
-
 def tree_node(ref, stored):
     """The stored queue tree node of `ref`; None when no tree holds it."""
     tree = stored.queues.get(ref.repository)

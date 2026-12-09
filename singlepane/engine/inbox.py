@@ -367,9 +367,8 @@ def node_of(workflow, asked):
     """The step an owner's action on the question `asked` is written for: a scheme's node by its whole id (`replay.retry_target` finds what
     a limit ask retries), also under a daemon's or guard's `<node>: <why>`."""
     name = asked["asked"]
-    nodes = getattr(getattr(workflow, "scheme", None), "nodes", {})
     about = name.rpartition(": ")[0]
-    return about if name not in nodes and about in nodes else name
+    return about if workflow.node_kind(name) is None and workflow.node_kind(about) is not None else name
 
 
 def asking_flow(engine, ref, entries):

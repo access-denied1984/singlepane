@@ -72,7 +72,7 @@ def test_a_changed_test_file_selects_its_suite():
 
 
 def test_the_trees_are_the_suites():
-    assert owners("tests/engine/golden/test_scenarios.py") == ["engine"]
+    assert owners("tests/engine/test_deleted_path.py") == ["engine"]
     assert owners("tests/client/test_wait_gate.py") == ["client"]
     assert owners("tests/test_config.py") == ["core"]
     assert owners("plugins/singlepane/tests/test_views.py") == ["plugins"]

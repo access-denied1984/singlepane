@@ -16,6 +16,7 @@ class StubFlow:
     def __init__(self, options=("alpha",), retry=False, per=("threads",), round_=None, on_end="tidy", read=()):
         self.options, self.retry, self.per, self.round_, self.end, self.read = list(options), retry, per, round_ or [], on_end, read
 
+    def node_kind(self, node): return None
     def own_options(self, node, asked): return list(self.options)
     def retryable(self, node): return self.retry
     def per_facts(self): return self.per

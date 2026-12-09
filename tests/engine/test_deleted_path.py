@@ -6,6 +6,8 @@ from singlepane.engine import run
 
 ROOT = Path(__file__).resolve().parents[2]
 OLD_NAMES = {"Workflow", "STEPS", "ENGINE_OWN", "StepSpec"}
+OWN_WORKFLOW = ("tests/test_after_merge.py", "tests/test_forgejo_card_writes.py", "tests/test_forgejo_workflow.py",
+                "tests/test_public_guard_workflow.py", "tests/test_public_surface.py")      # the Forgejo adapter has a `Workflow` of its own
 SKIPPED = ("tests/engine/golden/oracle/",)
 
 
@@ -47,7 +49,7 @@ def test_no_module_imports_the_old_decider():
 
 def test_no_test_imports_the_old_decider():
     found = scan("tests", SKIPPED)
-    assert [line for line in found if "Workflow" not in line] == []      # the Forgejo adapter has a `Workflow` of its own
+    assert [line for line in found if not ("Workflow" in line and line.startswith(OWN_WORKFLOW))] == []
 
 
 def test_kinds_are_role_action_ask_command():
