@@ -701,6 +701,10 @@
             "minLength": 1,
             "description": "Where its references come from: a key of the registry `SOURCES` whose `yields` is the `works_on` of the workflow."
           },
+          "needs_epic_branch": {
+            "type": "boolean",
+            "description": "For a workflow that works on epics. true (also when unset): it finds the undelivered epics of the queue while `epic_branch` is on; false: every open epic of the queue."
+          },
           "folder": {
             "type": "string",
             "minLength": 1,
@@ -2075,6 +2079,10 @@
                   "type": "string",
                   "minLength": 1,
                   "description": "Where its references come from: a key of the registry `SOURCES` whose `yields` is the `works_on` of the workflow."
+                },
+                "needs_epic_branch": {
+                  "type": "boolean",
+                  "description": "For a workflow that works on epics. true (also when unset): it finds the undelivered epics of the queue while `epic_branch` is on; false: every open epic of the queue."
                 },
                 "folder": {
                   "type": "string",

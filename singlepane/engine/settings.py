@@ -181,6 +181,7 @@ WORKFLOW = Table({
     "id_pattern": _text(),                  # the regular expression the rest of the reference must match
     "works_on": Leaf("str", description="What the workflow works on: a key of the registry `WORKS_ON` (how its facts are read, what a role is told, which branch it uses)."),
     "starts_from": Leaf("str", description="Where its references come from: a key of the registry `SOURCES` whose `yields` is the `works_on` of the workflow."),
+    "needs_epic_branch": Leaf("bool", description="For a workflow that works on epics. true (also when unset): it finds the undelivered epics of the queue while `epic_branch` is on; false: every open epic of the queue."),
     "folder": Leaf("str", description="The worktree folder of a reference that has none by its branch: a template ending with `{id}`, its literal start unlike any other workflow's."),
     "steps": Leaf("list"),
     "per": Each(Leaf("list")),              # fact (head | commit | threads) -> the steps whose result counts only for the value it had then
@@ -868,10 +869,16 @@ class Settings:
                               f"which the workflow {workflow!r} needs ({why})", repository)
 
     def check_enabled(self, repository):
-        """Among a repository's enabled workflows at most one finds its references in each source, and its task and epic workflows read
+        """Among a repository's enabled workflows at most one works on epics, at most one finds its references in each source, and its task and epic workflows read
         their base from the same place (`base_from`)."""
         from . import refs
         sources, bases = {}, {}
+        on_epics = [w for w in refs.enabled(self, repository) if self.workflow_value(repository, w, "works_on") == "epic"]
+        if len(on_epics) > 1:
+            own = f"repositories.{repository}.workflows.{on_epics[1]}.works_on"
+            self.fail(own if own in self.values else "repository_defaults.workflows",
+                      f"enables {' and '.join(on_epics)} {f'for {repository}' if repository else 'by default'}, each with works_on = 'epic': "
+                      "a repository runs at most one such workflow", repository or None)
         for workflow in refs.enabled(self, repository):
             source = self.workflow_value(repository, workflow, "starts_from")
             if source is not None and source in sources:
