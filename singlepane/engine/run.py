@@ -1082,14 +1082,15 @@ def approved_commit(flow, engine, facts, step):
 
 
 def question(ctx, step, options, source="engine", **more):
-    """Record a question for the owner once: not again while nothing has happened since the same one."""
+    """Record a question for the owner once: not again while its token has taken no step since the same one."""
     entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.flow, ctx.engine, ctx.facts, step), **marks_token(ctx), **more}
     if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.flow.per_facts() if fact != "head" and PER[fact].applies(ctx.facts)}:
         entry["per"] = per
-    asked = [i for i, e in enumerate(ctx.entries) if "asked" in e and entries_module.token_of(e) == getattr(ctx, "token", "")]
+    own = [e for e in ctx.entries if entries_module.token_of(e) == getattr(ctx, "token", "")]
+    asked = [i for i, e in enumerate(own) if "asked" in e]
     if asked:
-        last = ctx.entries[asked[-1]]
-        if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in ctx.entries[asked[-1] + 1:]):
+        last = own[asked[-1]]
+        if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in own[asked[-1] + 1:]):
             return
     ctx.journal.append({**entry, "source": source})
 

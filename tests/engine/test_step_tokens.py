@@ -103,3 +103,7 @@ def test_a_question_in_one_branch_is_recorded_with_its_token_and_the_other_branc
     assert [(e["asked"], e["token"]) for e in asked] == [("review a", A)]
     run.step(engine, TASK)              # b is settled; a's question is not recorded again
     assert len([e for e in task_journal(tmp_path).read() if "asked" in e]) == 1
+    run.step(engine, TASK)              # b's step came after a's question: it is another token's, a's still stands
+    entries = task_journal(tmp_path).read()
+    assert ("review b", "go") in [(e.get("step"), e.get("result")) for e in entries]
+    assert [(e["asked"], e["token"]) for e in entries if "asked" in e] == [("review a", A)]
