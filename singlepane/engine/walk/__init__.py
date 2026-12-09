@@ -12,6 +12,7 @@ from . import scenarios, verdict
 
 NAME = "walk"
 NONE = "no scenario"             # the role is not started: there is nothing to walk, or the scenarios cannot be read
+FINDING_FIELDS = ("scenario", "step")      # the fields of a finding that its sub-task names, in this order
 INVALID = "invalid verdict"      # the report does not cover the scenarios the role was started with
 TEMPLATES = {"subject_tags.task": {"number"}, "subject_tags.epic": {"number"}, "preview_url": {"pr", "branch", "head"}}
 SETTINGS = {

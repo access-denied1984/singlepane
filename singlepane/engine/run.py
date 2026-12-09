@@ -331,12 +331,12 @@ def role_findings(ctx, role):
     return None, []
 
 
-def finding_task(finding, number):
+def finding_task(finding, number, fields=()):
     """`(title, body)` of the task of one finding. One without a title is not dropped: its first line of text names it."""
     finding = finding if isinstance(finding, dict) else {"title": str(finding)}
     text = str(finding.get("body") or "")
     title = str(finding.get("title") or "").strip() or next((line.strip() for line in text.splitlines() if line.strip()), f"Finding {number}")
-    where = "\n".join(f"{name.title()}: {finding[name]}" for name in finding if name not in ("title", "body") and isinstance(finding[name], str) and finding[name])
+    where = "\n".join(f"{name.title()}: {finding[name]}" for name in fields if finding.get(name))
     return title, "\n\n".join(part for part in (text, where) if part)
 
 
@@ -354,10 +354,12 @@ def run_add_tasks(ctx, node):
     if not subject.isdigit():
         return Aborted(f"add tasks: {subject!r} is no task number, so nothing can be made its sub-task")
     parent = int(subject)
+    check = role_check(ctx, role)
+    fields = getattr(check, "FINDING_FIELDS", ())
     tasks, failed = [], []
     for index, finding in enumerate(findings):
         marker = ADD_MARKER.format(subject=subject, generation=generation, index=index)
-        title, body = finding_task(finding, index + 1)
+        title, body = finding_task(finding, index + 1, fields)
         what = f"finding {index + 1}"
         try:
             found = ctx.tracker.find_marked(marker)
@@ -1429,8 +1431,9 @@ def role_recover(ctx, step, started):
             verdict, data = "changed", moved
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
-    if "check" in info and not moved and verdict != processes.FAILED and (wrong := role_check(ctx, role).problems(verdict, data, info["check"])):
-        verdict, data = role_check(ctx, role).INVALID, {"problems": wrong}
+    check = role_check(ctx, role) if "check" in info else None      # a role whose check setting was removed since the start is unchecked
+    if check and not moved and verdict != processes.FAILED and (wrong := check.problems(verdict, data, info["check"])):
+        verdict, data = check.INVALID, {"problems": wrong}
     if verdict != processes.FAILED and isinstance(data, dict) and data.get("findings"):
         _, problems = findings_module.enter_all(ctx.engine, data["findings"])      # once: a finding already entered is not entered again
         for problem in problems:

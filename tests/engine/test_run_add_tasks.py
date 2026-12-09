@@ -69,8 +69,9 @@ def finding(title="the button does nothing", body="press it"):
     return {"title": title, "body": body, "scenario": "S", "step": "Then it opens"}
 
 
-def ctx_for(tracker, *entries, subject=None):
+def ctx_for(tracker, *entries, subject=None, check="walk"):
     return SimpleNamespace(tracker=tracker, entries=list(entries), flow=FLOW, args={"from": "walker"},
+                           loaded=SimpleNamespace(value=lambda key: check if key == "roles.walker.check" else None),
                            subject=subject or SimpleNamespace(number=9))
 
 
@@ -235,3 +236,22 @@ def test_a_subject_whose_id_is_no_number_is_aborted():
     tracker = Tracker()
     done = run.run_add_tasks(ctx_for(tracker, verdict(finding()), subject=Epic("E-7", "e", "open", "queue")), "file")
     assert isinstance(done, run.Aborted) and tracker.issues == {}
+
+
+def test_a_finding_of_a_role_without_a_check_gets_no_extra_lines():
+    tracker = Tracker()
+    add(ctx_for(tracker, verdict({**finding(), "severity": "nit"}), check=None))
+    assert tracker.issues[100]["body"].endswith("press it") and "Scenario" not in tracker.issues[100]["body"]
+
+
+def test_a_check_that_declares_no_finding_fields_adds_no_lines(monkeypatch):
+    tracker = Tracker()
+    monkeypatch.setitem(run.checks.CHECKS, "bare", SimpleNamespace())
+    add(ctx_for(tracker, verdict(finding()), check="bare"))
+    assert tracker.issues[100]["body"].endswith("press it")
+
+
+def test_the_check_names_the_fields_in_its_order_and_others_are_left_out():
+    tracker = Tracker()
+    add(ctx_for(tracker, verdict({**finding(), "severity": "nit"})))
+    assert tracker.issues[100]["body"].endswith("press it\n\nScenario: S\nStep: Then it opens")
