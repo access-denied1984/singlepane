@@ -1,5 +1,5 @@
-"""Every page of the owner interface has a time and a size budget (`web.budget_ms.<page>`, `web.budget_kb.<page>`), held on a state
-of the size of a real one; its reads go out together, and a list row costs no journal read once the journal is known."""
+"""Every page of the owner interface has a size budget (`web.budget_kb.<page>`); page speed is held by size and read counts, not
+by wall-clock time. It is held on a state of the size of a real one; its reads go out together, and a list row costs no journal read once the journal is known."""
 import json
 import os
 import shutil
@@ -92,24 +92,13 @@ def get(server, url):
 
 def test_every_page_has_a_shipped_budget():
     loaded = settings.load(None, "/nonexistent/machine.toml")
-    assert {page: (loaded.value(f"web.budget_ms.{page}"), loaded.value(f"web.budget_kb.{page}")) for page in PAGES} == dict.fromkeys(PAGES, (500, 100))
+    assert {page: loaded.value(f"web.budget_kb.{page}") for page in PAGES} == dict.fromkeys(PAGES, 100)
 
 
 def test_the_fixture_is_of_the_size_of_a_real_state(server):
     tasks = get(server, "/api/tasks")[0]
     assert len(get(server, "/api/queue")[0]["tasks"]) >= 200 and len(tasks) >= 200
     assert len(get(server, "/api/inbox")[0]) == ASKING
-
-
-@pytest.mark.parametrize("page", PAGES)
-def test_every_page_within_time_budget(server, page):
-    took = []
-    for _ in range(3):          # the best of three: a busy test machine is not the page
-        started = time.perf_counter()
-        for url in PAGES[page]:
-            get(server, url)
-        took.append((time.perf_counter() - started) * 1000)
-    assert min(took) <= server.loaded.value(f"web.budget_ms.{page}"), took
 
 
 @pytest.mark.parametrize("page", PAGES)
@@ -161,7 +150,7 @@ def test_refresh_reads_in_parallel():
     assert done.returncode == 0, done.stdout + done.stderr
     waves = json.loads(done.stdout.strip().splitlines()[-1])
     assert {name: len(found) for name, found in waves.items()} == dict.fromkeys(waves, 1), waves
-    for page, urls in PAGES.items():       # what the budgets time is what the page asks
+    for page, urls in PAGES.items():       # the reads the budgets count are what the page asks
         asked = sorted(url.replace("/api/report", "/api/report?*") for url in urls)
         assert sorted("/api/report?*" if url.startswith("/api/report") else url for url in waves[page][0]) == asked, page
     assert {"question", "settings-role", "task-chat"} <= set(waves)

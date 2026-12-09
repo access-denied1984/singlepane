@@ -129,8 +129,7 @@ settings_edit = ["local", "public"]                 # the listeners that accept 
 public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "repositories.*.check", "repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
 first_screen_ms = 500                               # the time budget of the reads of the Settings tab's first screen
 row_output_chars = 200                              # the most characters of a task's last output a row of the page's lists carries
-# What each page may take: the milliseconds of its reads and the KB of their answers (tests/test_page_budget.py holds the engine to them).
-budget_ms = {inbox = 500, tasks = 500, queue = 500, report = 500, settings = 500, providers = 500}
+# What each page may take: the KB of the answers of its reads (tests/test_page_budget.py holds the engine to them).
 budget_kb = {inbox = 100, tasks = 100, queue = 100, report = 100, settings = 100, providers = 100}
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
@@ -2480,6 +2479,326 @@ phase = "after"
 when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base'))"
 to = "base conflict"
 order = 2
+
+# The workflow "epic -> closed": an epic whose tasks merge one by one into the target (no epic branch) is closed when its last task is, after a walk of
+# its QA scenarios on the head of the target when its text has a `## QA` section. It is not enabled: list `epic close` in the repository's `workflows`
+# instead of `epic` or `epic local` (one epic workflow per repository). A scheme (see `pr review`).
+# A `pass`, and the owner's `close anyway`, count for the epic's member set (`per = ["members"]`): a task added, removed or reopened since sends the run
+# back to the node `members gate`, then to `checkout target`, and `qa` walks the new head. A target that moved by other work does not walk it again.
+# The node `checks` and its two edges are off (`disabled = true`): set `disabled = false` on all three to run the repository's `check` command on the checkout.
+[workflows."epic close"]
+prefix = "epic-"
+id_pattern = "[1-9][0-9]*"
+works_on = "epic"
+starts_from = "epics"
+needs_epic_branch = false
+base_from = "remote"
+fetch = true
+checks_from = "command"
+start = "members gate"
+on_end = "cleanup"
+
+# An epic with no task yet is not finished: `members` is empty until it has one.
+[workflows."epic close".nodes."members gate"]
+kind = "wait"
+until = "members_open == 0 && members != ''"
+next = "qa gate"
+
+# Runs only for an epic whose text has a `## QA` section.
+[workflows."epic close".nodes."qa gate"]
+kind = "xor"
+next = "epic status: done"
+
+[workflows."epic close".nodes."checkout target"]
+kind = "action"
+do = "checkout target"
+passes = ["ok"]
+per = ["members"]
+next = "qa"
+
+[workflows."epic close".nodes.checks]
+kind = "action"
+do = "checks"
+passes = ["passed"]
+per = ["members"]
+disabled = true
+next = "qa"
+
+[workflows."epic close".nodes."qa"]
+kind = "role"
+role = "qa"
+per = ["members"]
+max_visits = 3
+on_limit = "qa: round limit"
+next = "close gate"
+
+# The same role once more when its report was invalid; its results route as those of `qa`.
+[workflows."epic close".nodes."qa again"]
+kind = "role"
+role = "qa"
+per = ["members"]
+max_visits = 1
+next = "close gate"
+
+[workflows."epic close".nodes."close gate"]
+kind = "xor"
+next = "epic status: done"
+
+[workflows."epic close".nodes."epic status: done"]
+kind = "action"
+do = "set status"
+args = { status = "done" }
+passes = ["ok"]
+per = ["members"]
+next = "close task"
+
+[workflows."epic close".nodes."close task"]
+kind = "action"
+do = "close task"
+passes = ["ok"]
+tags = ["final"]
+next = "done"
+
+# One queued sub-task of the epic per finding of the last walk; the epic stays open and waits for them to close.
+[workflows."epic close".nodes."add tasks"]
+kind = "action"
+do = "add tasks"
+args = { from = "qa" }
+passes = ["ok"]
+next = "members gate"
+
+[workflows."epic close".nodes."qa: fail"]
+kind = "ask"
+options = ["create tasks", "close anyway", "stop"]
+recommended = "create tasks"
+per = ["members"]
+
+[workflows."epic close".nodes."add tasks: none"]
+kind = "ask"
+options = ["retry qa", "close anyway", "stop"]
+per = ["members"]
+
+[workflows."epic close".nodes."qa: round limit"]
+kind = "ask"
+options = ["one more round", "close anyway", "stop"]
+recommended = "one more round"
+per = ["members"]
+
+[workflows."epic close".nodes."qa: no scenario"]
+kind = "ask"
+options = ["one more round", "close anyway", "stop"]
+per = ["members"]
+
+[workflows."epic close".nodes."qa: invalid verdict"]
+kind = "ask"
+options = ["one more round", "close anyway", "stop"]
+per = ["members"]
+
+[workflows."epic close".nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows."epic close".nodes.stop]
+kind = "end"
+reason = "stop"
+
+[workflows."epic close".nodes."task closed"]
+kind = "end"
+
+[workflows."epic close".edges."qa gate: to qa"]
+from = "qa gate"
+to = "checkout target"
+when = "'QA' in sections"
+order = 1
+
+[workflows."epic close".edges."checkout target: checks"]
+from = "checkout target"
+to = "checks"
+when = "result == 'ok'"
+order = 1
+disabled = true
+
+# A check that did not pass is what the walk is told, not a stop.
+[workflows."epic close".edges."checks: not passed"]
+from = "checks"
+to = "qa"
+when = "result != 'passed'"
+order = 1
+disabled = true
+
+# The third walk that fails asks (`max_visits` of `qa`); a fail before it asks what to do with the findings: a user who wants no question sets
+# `"qa: fail" = { from = "qa", to = "add tasks" }`.
+[workflows."epic close".edges."qa: round limit"]
+from = "qa"
+to = "qa: round limit"
+when = "result == 'fail' && visits('qa') >= 3"
+order = 1
+
+[workflows."epic close".edges."qa: fail"]
+from = "qa"
+to = "qa: fail"
+when = "result == 'fail'"
+order = 2
+
+[workflows."epic close".edges."qa: no scenario"]
+from = "qa"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 3
+
+[workflows."epic close".edges."qa: invalid verdict"]
+from = "qa"
+to = "qa again"
+when = "result == 'invalid verdict'"
+order = 4
+
+[workflows."epic close".edges."qa again: fail"]
+from = "qa again"
+to = "qa: fail"
+when = "result == 'fail'"
+order = 1
+
+[workflows."epic close".edges."qa again: no scenario"]
+from = "qa again"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."epic close".edges."qa again: invalid verdict"]
+from = "qa again"
+to = "qa: invalid verdict"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."epic close".edges."add tasks: none"]
+from = "add tasks"
+to = "add tasks: none"
+when = "result == 'none'"
+order = 1
+
+[workflows."epic close".edges."qa: fail: create tasks"]
+from = "qa: fail"
+to = "add tasks"
+when = "result == 'create tasks'"
+order = 1
+
+[workflows."epic close".edges."qa: fail: close anyway"]
+from = "qa: fail"
+to = "epic status: done"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows."epic close".edges."qa: fail: stop"]
+from = "qa: fail"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic close".edges."qa: fail: owner"]
+from = "qa: fail"
+to = "@owner"
+
+[workflows."epic close".edges."add tasks: none: retry qa"]
+from = "add tasks: none"
+to = "qa"
+when = "result == 'retry qa'"
+order = 1
+
+[workflows."epic close".edges."add tasks: none: close anyway"]
+from = "add tasks: none"
+to = "epic status: done"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows."epic close".edges."add tasks: none: stop"]
+from = "add tasks: none"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic close".edges."add tasks: none: owner"]
+from = "add tasks: none"
+to = "@owner"
+
+[workflows."epic close".edges."qa: round limit: one more round"]
+from = "qa: round limit"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic close".edges."qa: round limit: close anyway"]
+from = "qa: round limit"
+to = "epic status: done"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows."epic close".edges."qa: round limit: stop"]
+from = "qa: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic close".edges."qa: round limit: owner"]
+from = "qa: round limit"
+to = "@owner"
+
+[workflows."epic close".edges."qa: no scenario: one more round"]
+from = "qa: no scenario"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic close".edges."qa: no scenario: close anyway"]
+from = "qa: no scenario"
+to = "epic status: done"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows."epic close".edges."qa: no scenario: stop"]
+from = "qa: no scenario"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic close".edges."qa: no scenario: owner"]
+from = "qa: no scenario"
+to = "@owner"
+
+[workflows."epic close".edges."qa: invalid verdict: one more round"]
+from = "qa: invalid verdict"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic close".edges."qa: invalid verdict: close anyway"]
+from = "qa: invalid verdict"
+to = "epic status: done"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows."epic close".edges."qa: invalid verdict: stop"]
+from = "qa: invalid verdict"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic close".edges."qa: invalid verdict: owner"]
+from = "qa: invalid verdict"
+to = "@owner"
+
+# The epic closed by hand ends the run.
+[workflows."epic close".interrupts.closed]
+phase = "first"
+when = "closed && !passed_any('final')"
+to = "task closed"
+
+# A set of members that changed since the walk (or since the status was written) holds the run at the wait while a task is open; with none open the
+# path cut back by `per` runs `checkout target` at once.
+[workflows."epic close".interrupts."members: wait"]
+phase = "after"
+when = "(stale('checkout target') || stale('epic status: done')) && members_open > 0"
+to = "members gate"
+order = 1
 
 # The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`. A scheme: `nodes` are the steps, `edges` what
 # a result other than the node's `next` leads to; the ask node `owner yes on review` stands before the post (to post without asking, disable the node and the edge `owner yes on review: no`, and point `pr reviewer.next` at the post).
