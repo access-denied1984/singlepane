@@ -5,13 +5,12 @@ Outside is fakes: one world holds several tasks, their branches and PRs; the jou
 import pytest
 
 from tests.engine.numbered import read_queue
-from singlepane.engine import daemon, decide, queue_tree, run, settings, works_on
-from singlepane.engine.decide import Workflow
+from singlepane.engine import daemon, queue_tree, run, settings, works_on
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
+from singlepane.engine.scheme_flow import SchemeFlow
 from singlepane.engine.ports import Facts, Task
-from tests.engine.golden import oracle
 from tests.product import world as product_world
 from tests.product.world import LOADED, REF1, REPOSITORY, go
 
@@ -43,15 +42,15 @@ def test_the_second_task_of_an_epic_branches_from_the_first_ones_pr_and_is_retar
 def test_a_task_waits_while_its_blocker_has_no_open_pr(tmp_path):
     world, engine = build(tmp_path)
     outcome = run.step(engine, Ref(engine.repository, 'task', str(2), ''))
-    assert outcome.decision == Wait("blocked by #1") and Journal(REPOSITORY, 2, tmp_path / "state").read() == []
+    assert outcome.decision == Wait("blocked") and Journal(REPOSITORY, 2, tmp_path / "state").read() == []
 
 
 def test_plain_queued_tasks_follow_their_blockers_a_waits_then_b_stacks_on_a_pr_or_starts_from_the_base(tmp_path):
     world, engine = build(tmp_path)
     world.members, world.queued = {}, [2, 1]
     assert queue_tree.ordered(read_queue(engine.tracker).tree)[0] == [1, 2]          # the blocker first, whatever the queue's order
-    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Wait("blocked by #1") and world.prepared == []
-    assert run.render(run.step(engine, Ref(engine.repository, 'task', str(2), ''))) == "wait blocked by #1"
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Wait("blocked") and world.prepared == []
+    assert run.render(run.step(engine, Ref(engine.repository, 'task', str(2), ''))) == "wait blocked"
     go(engine, 1, None)                                              # A's PR opens
     assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Step("take task")
     go(engine, 2, "branch")
@@ -60,17 +59,17 @@ def test_plain_queued_tasks_follow_their_blockers_a_waits_then_b_stacks_on_a_pr_
 
 def test_a_blocker_that_closes_before_the_task_starts_lets_it_start_from_the_base(tmp_path):
     world, engine = build(tmp_path)
-    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Wait("blocked by #1")
+    assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Wait("blocked")
     world.states[1] = "closed"
     go(engine, 2, "branch")
     assert {base for number, base in world.prepared if number == 2} == {"main"}
 
 
-def test_blockers_that_cannot_be_read_hold_the_task_with_the_reason(tmp_path):
+def test_blockers_that_cannot_be_read_hold_the_task(tmp_path):
     world, engine = build(tmp_path)
     world.unreadable = "a blocker of #2 is in another repository"
-    decision = run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision
-    assert decision == Wait("blockers unreadable: a blocker of #2 is in another repository")
+    outcome = run.step(engine, Ref(engine.repository, 'task', str(2), ''))
+    assert outcome.decision == Wait("blocked")       # the scheme's node `blocked` holds it; it names no reason
     assert world.prepared == []
 
 
@@ -103,11 +102,11 @@ def facts(**kw):
     return Facts(**{**base, **kw})
 
 
-WORKFLOW = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
+WORKFLOW = SchemeFlow(LOADED.scheme(REPOSITORY, "task"), settings.SettingsLive(LOADED, REPOSITORY), False)
 
 
 def build(tmp_path, verdicts=None, loaded=LOADED):
-    """The product world over the old `task` workflow built from the frozen settings."""
+    """The product world over the shipped `task` scheme."""
     world, engine = product_world.build(tmp_path, verdicts, loaded)
     engine.workflow = WORKFLOW
     return world, engine
@@ -123,21 +122,21 @@ SPLIT = e("worker", "split", "h1", data={"tasks": ["a", "b"]})
 
 
 @pytest.mark.parametrize("found, journal, expected", [
-    (facts(blocked=(1,), wanted="main"), [], Wait("blocked by #1")),
+    (facts(blocked=(1,), wanted="main"), [], Wait("blocked")),
     (facts(blocked=(1,), wanted="main"), EARLY[:1], Step("branch")),                        # begun: not stopped any more
-    (facts(pr=7, base="feat/x", wanted="main"), CHECKED, Step("retarget")),
+    (facts(pr=7, base="feat/x", wanted="main"), CHECKED, Step("retarget", via="retarget")),
     (facts(pr=7, base="feat/x", wanted="feat/x"), CHECKED, Wait("owner yes on merge")),
     (facts(pr=7, base="feat/x", wanted="main"), CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1")],
      Step("task status: done")),                                                          # merged: no retarget any more
     (facts(pr=7, base="main", wanted="main"), CHECKED, Wait("owner yes on merge")),
-    (facts(), EARLY[:3] + [SPLIT], Ask("worker: split", {"yes": "split task", "no": "worker"})),
+    (facts(), EARLY[:3] + [SPLIT], Ask("worker: split", {"yes": "", "no": ""})),
     (facts(), EARLY[:3] + [SPLIT, {**e("worker", "split", "h1", "owner"), "answer": "yes"}], Step("split task")),
     (facts(), EARLY[:3] + [SPLIT, {**e("worker", "split", "h1", "owner"), "answer": "no"}], Step("worker")),
     (facts(), EARLY[:3] + [SPLIT, {**e("worker", "split", "h1", "owner"), "answer": "yes"}, e("split task", "ok", "h1", "engine")],
      End("split into sub-tasks")),
 ])
 def test_decide_stacking_and_splitting(found, journal, expected):
-    assert decide.decide(WORKFLOW, found, journal) == expected
+    assert WORKFLOW.decisions(found, journal)[0] == expected
 
 
 # ---- split

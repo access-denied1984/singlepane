@@ -11,10 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from singlepane.engine import api_json, decide, inbox, run, settings
-from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Ask, Step
 from singlepane.engine.ports import read_facts
-from tests.engine.golden import oracle
 
 def shared_fakes():
     """The fakes of test_run.py, loaded by path: tests/engine is no package."""
@@ -29,11 +27,11 @@ def shared_fakes():
 fakes = shared_fakes()
 LOADED, NUMBER, TASK, REPOSITORY, SCRIPT = fakes.LOADED, fakes.NUMBER, fakes.TASK, fakes.REPOSITORY, fakes.SCRIPT
 drive, engine_step, journal, label = fakes.drive, fakes.engine_step, fakes.journal, fakes.label
+shipped_task = fakes.shipped_task
 
 
 def build(tmp_path, script=None, **kw):
-    """The fakes' engine over the old `task` workflow built from the frozen settings."""
-    kw.setdefault("workflow", Workflow.from_settings(oracle.settings(), "task", run.STEPS, REPOSITORY))
+    """The fakes' engine over the shipped `task` scheme."""
     return fakes.build(tmp_path, script, **kw)
 
 REF = f"{REPOSITORY}#{NUMBER}"
@@ -59,7 +57,7 @@ def at_merge_question(tmp_path):
 def next_decision(tmp_path, engine):
     entries = journal(tmp_path).read()
     facts = read_facts(engine.tracker, engine.host, NUMBER, engine.git.branch(None), "main", engine.git)
-    return decide.decide(Workflow.from_settings(oracle.settings(), "task", run.STEPS), facts, entries)
+    return shipped_task().decisions(facts, entries)[0]
 
 
 def test_the_round_limit_is_an_entry_with_the_three_options_of_the_settings(tmp_path):
@@ -86,9 +84,8 @@ def test_one_more_round_sends_the_workflow_back_to_the_worker_at_once(tmp_path):
     assert isinstance(next_decision(tmp_path, engine), Ask)
     outcome = inbox.answer(engine, TASK, "one more round")
     assert label(outcome) == ("worker", "started")                  # one `step` ran right away
-    entry = [e for e in journal(tmp_path).read() if "answer" in e][0]
-    assert (entry["step"], entry["result"], entry["answer"], entry["source"]) == \
-           ("reviewer", "round limit", "one more round", "owner")
+    entry = [e for e in journal(tmp_path).read() if e.get("source") == "owner"][0]
+    assert (entry["step"], entry["result"], entry["source"]) == ("reviewer: round limit", "one more round", "owner")     # the ask node is the step
     assert next_decision(tmp_path, engine) == Step("worker")
     assert inbox.find(engine, TASK) is None                       # answered: no longer in the inbox
 
@@ -122,11 +119,13 @@ def test_a_failed_worker_asks_the_owner_and_an_answer_is_the_steps_own_result(tm
     for _ in range(6):
         engine_step(engine)
     item = inbox.find(engine, TASK)
-    assert item.step == "worker" and item.options == ["done", "retry", "stop"] and "failed" in item.output
-    outcome = inbox.answer(engine, TASK, "done", "I fixed it by hand")
+    assert item.step == "worker" and item.options == ["retry", "stop"] and "failed" in item.output
+    with pytest.raises(inbox.BadOption):                # the scheme's worker has no result `done` for the owner to give
+        inbox.answer(engine, TASK, "done", "I fixed it by hand")
+    outcome = inbox.answer(engine, TASK, "retry", "I fixed it by hand")
     entry = [e for e in journal(tmp_path).read() if e.get("source") == "owner"][0]
-    assert (entry["step"], entry["result"], entry["data"]) == ("worker", "done", {"text": "I fixed it by hand"})
-    assert label(outcome)[0] == "push"
+    assert (entry["step"], entry["result"], entry["data"]) == ("worker", "retry", {"text": "I fixed it by hand"})
+    assert label(outcome) == ("worker", "started")
 
 
 def test_no_with_a_text_goes_back_to_the_worker_who_is_told_the_text(tmp_path):
@@ -161,7 +160,8 @@ def test_retry_runs_the_asked_step_again(tmp_path):
 
 def test_retry_on_a_round_limit_runs_the_routed_step_again_with_fresh_rounds(tmp_path):
     world, agent, engine = at_round_limit(tmp_path)
-    assert label(inbox.answer(engine, TASK, "retry"))[0] == "worker"       # where the reviewer's no_go leads
+    agent.script["reviewer"].append(("go", {}))
+    assert label(inbox.answer(engine, TASK, "retry"))[0] == "reviewer"     # the scheme runs the node that hit the limit again
     assert inbox.find(engine, TASK) is None
 
 
@@ -177,7 +177,7 @@ def test_the_actions_every_entry_gets_are_a_setting(tmp_path):
     assert LOADED.value("inbox.actions") == ["retry", "stop", "repin"]
     engine.loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
     engine.loaded.values["inbox.actions"] = (["stop"], "machine")
-    assert inbox.find(engine, TASK).options == ["done", "stop"]
+    assert inbox.find(engine, TASK).options == ["stop"]
     with pytest.raises(inbox.AnswerError):
         inbox.answer(engine, TASK, "retry")
 
@@ -330,7 +330,7 @@ def test_asked_question_stale(tmp_path):
 def test_an_invalid_question_shows_as_today(tmp_path):
     world, agent, engine = at_worker_question(tmp_path, {"question": "free text only"})
     item = inbox.find(engine, TASK)
-    assert item.question is None and item.recommended is None and item.options == ["done", "retry", "stop"]
+    assert item.question is None and item.recommended is None and item.options == ["retry", "stop"]
 
 
 def test_choice_is_retry_with_data(tmp_path):
@@ -475,7 +475,7 @@ def test_tap_engine_choice(tmp_path):
     world, agent, engine = at_round_limit(tmp_path)
     fake = SimpleNamespace(engine=lambda repository: engine)
     assert daemon.Daemon.answer_tap(fake, inbox.qid_of(REF, journal(tmp_path).read()), "e:one more round", 42) == "ok"
-    assert [e["answer"] for e in journal(tmp_path).read() if "answer" in e] == ["one more round"]
+    assert [e["result"] for e in journal(tmp_path).read() if e.get("source") == "owner"] == ["one more round"]
 
 
 # The shapes a role's ask comes in: the stored ones of tests/fixtures/ask_shapes, and the other ways a role writes the same.
@@ -524,7 +524,7 @@ def test_unreadable_ask_has_reason_and_actions(tmp_path, data, reason):
     world, agent, engine = at_worker_question(tmp_path, data)
     item = inbox.find(engine, TASK)
     assert item.question is None and reason in item.reason
-    assert item.options == ["done", "retry", "stop"]
+    assert item.options == ["retry", "stop"]
     sent = api_json.item(item, "q")
     assert sent["question"] is None and sent["reason"] == item.reason
     assert {"e:retry", "e:stop"} <= {c["key"] for c in sent["choices"]}
