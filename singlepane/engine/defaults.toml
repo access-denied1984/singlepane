@@ -225,6 +225,18 @@ skills = []
 passes = ["answer"]
 rounds = 5                       # answers a task takes before the owner is asked
 
+# Takes one finding handed to a role (see #412): reproduces it, never fixes it. `confirmed` carries the cause, the reproduction and the tasks to write;
+# `disproved` the reason; `escalate` asks the owner. Provisional: a role of its own, not the `orchestrator`; the name will be read from `findings.role`.
+[roles.triage]
+instruction = "roles/triage.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["confirmed", "disproved", "escalate"]
+skills = ["systematic-debugging", "verification-before-completion"]
+passes = ["confirmed", "disproved"]
+rounds = 3
+
 [roles.fixer]
 instruction = "roles/fixer.md"
 models = ["claude:sonnet", "codex:terra"]
