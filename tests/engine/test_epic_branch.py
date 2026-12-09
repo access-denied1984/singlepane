@@ -156,9 +156,10 @@ def shipped(name, steps, per, **taken):
     return flow_of(schemes.cut(base.LOADED.scheme("demo", name), steps, on=on, per=per, **taken))
 
 
-PR_FLOW = shipped("task", PR_STEPS, {"commit": ["push"]}, gates=("merge gate",), nodes=("retarget", "blocked"), edges=("merge: in epic",),
-                  interrupts=("retarget", "blocked"))
-LOCAL_FLOW = shipped("task local", LOCAL_STEPS, {}, gates=("merge gate", "checkout gate"), nodes=("blocked",), interrupts=("blocked",))
+PR_FLOW = shipped("task", PR_STEPS, {"commit": ["push"]}, gates=("merge gate",), nodes=("retarget", "blocked"), edges=("merge: in epic", "task status: done: in epic"),
+                  interrupts=("retarget", "blocked", "redo"))
+LOCAL_FLOW = shipped("task local", LOCAL_STEPS, {}, gates=("merge gate", "checkout gate"), nodes=("blocked",),
+                   edges=("merge locally: in epic", "task status: done: in epic"), interrupts=("blocked", "redo"))
 
 
 
