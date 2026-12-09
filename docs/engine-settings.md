@@ -231,6 +231,9 @@ result and non-empty evidence, each `fail` or `not run` one has a finding, and a
 - `sources` (shipped `["command"]`): where findings come from, keys of the registry `SOURCES` that yield `finding`. An unknown
   source, or one that yields something else (`mentions` yields `mention`), stops the load; the error names the path, the key and
   the repository.
+- `file` (shipped empty): the Markdown list the source `file` reads, relative to the repository's `path` when not absolute. Each
+  item (`- file:line | what was seen | why it looks wrong`) is entered once, by the marker of its record; a re-read enters nothing
+  again. Text that is no item, and items that are no finding, are passed over. The workflow that takes them has `starts_from = "file"`.
 - `role` (shipped `reviewer`): the role that checks a finding and proposes its outcome.
 - `outcomes.allowed` (shipped `["new task", "attach to epic", "dismiss"]`): the outcomes a finding may end in.
 - `outcomes.needs_owner` (shipped `["attach to epic"]`): the allowed outcomes that wait for the owner's yes. One that is not in
