@@ -30,3 +30,15 @@ def test_no_engine_module_but_settings_names_the_role_qa():
         found = {node.value for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
                  if isinstance(node, ast.Constant) and isinstance(node.value, str)}
         assert found.isdisjoint({"qa", "qa again", "qa gate"}), path.name
+
+
+def test_no_engine_module_names_the_roles_orchestrator_or_architect():
+    """A role is data: `orchestrator` and `architect` are no string literal of any engine module (comments and docstrings aside)."""
+    import pathlib
+    for path in sorted(pathlib.Path(settings.__file__).parent.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                      if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
+                      and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+        found = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings}
+        assert found.isdisjoint({"orchestrator", "architect"}), path.name

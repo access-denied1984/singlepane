@@ -2,8 +2,8 @@
 
 Read from the journals only (no second store). Predicates: merged = `step == "merge"` with `result == "ok"` (its PR is
 `data.pr_url`; a journal written before that existed asks `pr_of(ref)`); ended = an `ended` entry; rounds = distinct agent
-handles in `started` entries per role; owner_answers = entries with `source == "owner"`; orchestrator_answers = the `answer` entries with
-`source == "orchestrator"`; gave_up = `asked` ending in `": gave up"`.
+handles in `started` entries per role; owner_answers = entries with `source == "owner"`; orchestrator_answers = the `answer` entries whose
+`source` is the name of the role that wrote them (the role of `questions.answered_by`); gave_up = `asked` ending in `": gave up"`.
 
 `period` is the report of any range `[from, to)` (C7): the old keys above, the `done`, `limits` and `stuck` blocks. Steps are told
 apart by the tags of their nodes (`takes`, `delivers`), never by name; the review roles, fix labels, causes and the days of
@@ -12,7 +12,7 @@ calibration are settings.
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from .entries import ORCHESTRATOR, closing_token, token_of
+from .entries import answered_by_role, closing_token, token_of
 from .vocabulary import REPIN
 
 KINDS = ("input", "output", "cache_read", "cache_write")
@@ -67,7 +67,7 @@ def week(entries_by_ref, week, tz, pr_of=lambda ref: None, roles=None, tags_of=l
                 handles.setdefault(role, set()).add(entry["handle"])
             if entry.get("source") == "owner" and entry.get("action") != REPIN:      # a repin moves the pin, it answers nothing
                 out["owner_answers"] += 1
-            elif entry.get("source") == ORCHESTRATOR and entry.get("result") == "answer":
+            elif answered_by_role(entry):
                 out["orchestrator_answers"] += 1
             if str(entry.get("asked", "")).endswith(": gave up") and ref not in out["gave_up"]:
                 out["gave_up"].append(ref)
@@ -233,7 +233,7 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
                 handles.setdefault(role, set()).add(entry["handle"])
             if entry.get("source") == "owner" and entry.get("action") != REPIN:      # a repin moves the pin, it answers nothing
                 out["owner_answers"] += 1
-            elif entry.get("source") == ORCHESTRATOR and entry.get("result") == "answer":
+            elif answered_by_role(entry):
                 out["orchestrator_answers"] += 1
             asked = str(entry.get("asked", ""))
             if asked.endswith(": gave up") and ref not in out["gave_up"]:

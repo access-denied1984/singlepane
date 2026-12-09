@@ -53,7 +53,7 @@ from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
 from . import findings as findings_module
 from . import flow as flow_module
-from . import pin
+from . import pin, vocabulary
 from .pin import PinnedJournal
 from .scheme_flow import SchemeFlow
 from .decisions import Ask, End, Step, Wait
@@ -320,7 +320,7 @@ def role_findings(ctx, role, field="findings"):
     """`(g, items)` of the last verdict of `role`: `g` is the journal index of its entry, `items` the list its `data[field]` holds; `(None, [])` when it gave none."""
     for index in range(len(ctx.entries) - 1, -1, -1):
         entry = ctx.entries[index]
-        if entry.get("source") in entries_module.ROLE_SOURCES and ctx.flow.role_of_node(entry.get("step")) == role:
+        if entries_module.is_role_source(entry) and ctx.flow.role_of_node(entry.get("step")) == role:
             found = (entry.get("data") or {}).get(field)
             return index, found if isinstance(found, list) else []
     return None, []
@@ -1200,7 +1200,7 @@ def marks(ctx, step):
 def history(journal, role):
     """What was recorded since this role last ran (its last entry of `source: role`): the other steps' findings and
     reasons, and the owner's answers, with their text, to this role's own questions."""
-    mine = [i for i, e in enumerate(journal) if entries_module.role_of(e, [role]) == role and e.get("source") in entries_module.ROLE_SOURCES]
+    mine = [i for i, e in enumerate(journal) if entries_module.role_of(e, [role]) == role and entries_module.is_role_source(e)]
     seen = journal[mine[-1] + 1:] if mine else journal
     lines = [f"- {e['step']}: {e.get('result') or e.get('answer')}" + (f" {json.dumps(e['data'], ensure_ascii=False)}" if e.get("data") else "")
              for e in seen if e.get("step") and (e.get("data") or e.get("source") == "owner")]
@@ -1411,6 +1411,12 @@ def untouched(ctx, info):
     return {"head": now, "paths": paths} if now != info["local"] or paths else {}
 
 
+def answering_role(ctx):
+    """The role that answers a task's questions before the owner (`questions.answered_by`), None when the owner does."""
+    name = ctx.loaded.repository_value(ctx.engine.repository, "questions.answered_by")
+    return name if name != vocabulary.OWNER else None
+
+
 def role_recover(ctx, step, started):
     begun = [e for e in started if e.get("handle")]
     if not begun:
@@ -1431,13 +1437,13 @@ def role_recover(ctx, step, started):
     if values is None or (home is not None and not processes.hidden_unchanged(home(info["handle"]), values)):
         if not scrub_folder(ctx, info["handle"], None):
             return Pending(f"agent {info['handle']} is being scrubbed")
-        return Done("failed", {"reason": WITHHELD_REASON}, info.get("head"), entries_module.source_of(role), None, None, info.get("model"))     # nothing of the output is read
+        return Done("failed", {"reason": WITHHELD_REASON}, info.get("head"), entries_module.source_of(role, answering_role(ctx)), None, None, info.get("model"))     # nothing of the output is read
     if values and not scrub_folder(ctx, info["handle"], values):        # the role's own result file is redacted before it is read
         return Pending(f"agent {info['handle']} is being scrubbed")
     try:
         found = ctx.agent.result(info["handle"], hidden=list(values.values())) if values else ctx.agent.result(info["handle"])
     except AgentError as error:
-        return Done("failed", {"reason": str(error)}, info.get("head"), entries_module.source_of(role), None, None, info.get("model"))
+        return Done("failed", {"reason": str(error)}, info.get("head"), entries_module.source_of(role, answering_role(ctx)), None, None, info.get("model"))
     if values and not scrub_folder(ctx, info["handle"], values):        # the raw files and result.json: the result is journalled after
         return Pending(f"agent {info['handle']} is being scrubbed")
     verdict, data, head = found["verdict"], found["data"], info.get("head")
@@ -1457,7 +1463,7 @@ def role_recover(ctx, step, started):
         _, problems = findings_module.enter_all(ctx.engine, data["findings"], task=ctx.task.number if ctx.task is not None else ctx.facts.origin)      # once: a finding already entered is not entered again
         for problem in problems:
             ctx.journal.append({"note": f"a finding of {role} was not entered: {problem}", "source": "engine"})
-    return Done(verdict, data, head, entries_module.source_of(role), found.get("session"), found.get("usage"), info.get("model"))
+    return Done(verdict, data, head, entries_module.source_of(role, answering_role(ctx)), found.get("session"), found.get("usage"), info.get("model"))
 
 
 SETUP, MARKER_DIR = "setup", ".singlepane"      # the step, and the folder of the worktree whose file `setup` holds the digest of the command that ran

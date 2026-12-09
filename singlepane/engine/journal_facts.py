@@ -1,5 +1,5 @@
 """The journal facts a condition may read (spec §6): derived from the replay of the round alone, registered with `kind = "journal"`."""
-from . import rounds
+from . import rounds, vocabulary
 from .per import entry_value, new_work
 from .agent import FAILED
 from .fact_registry import Fact, fact, register
@@ -71,10 +71,10 @@ def _limit_reached(r, node):
     return limit is not None and r.visits(node) >= limit
 
 
-def _orchestrated(r, node):
-    """Whether the question of `node`'s latest result goes to the `orchestrator` role: `questions.answered_by` says so and the question is
-    not marked with a kind of `questions.always_owner`."""
-    if r.live.setting("questions.answered_by") != "orchestrator":
+def _role_answers(r, node):
+    """Whether the question of `node`'s latest result goes to the role `questions.answered_by` names: it names one (not `owner`) and the
+    question is not marked with a kind of `questions.always_owner`."""
+    if r.live.setting("questions.answered_by") == vocabulary.OWNER:
         return False
     kind = _data(r, node, "kind")
     return not (isinstance(kind, str) and kind in (r.live.setting("questions.always_owner") or ()))
@@ -100,6 +100,6 @@ _journal("begun", "bool", lambda r: rounds.begun([e for e in r.entries if isinst
 _journal("cleaned", "bool", _cleaned)
 _journal("came_from", "bool", _came_from, ("node", "node"))      # the visit before the latest visit of the first node is a visit of the second
 _journal("limit_reached", "bool", _limit_reached, ("node",))      # the node has used its visits: the return edge to it would take its `on_limit`
-_journal("orchestrated", "bool", _orchestrated, ("node",))      # the question of the node's latest result is the `orchestrator` role's (`questions.answered_by`, `questions.always_owner`)
+_journal("role_answers", "bool", _role_answers, ("node",))      # the question of the node's latest result is the answering role's (`questions.answered_by`, `questions.always_owner`)
 _journal("setting", "string", lambda r, key: r.live.setting(key), ("setting",), nullable=True)
 _journal("waiting", "bool", None)      # bound by the interpreter (task 13)
