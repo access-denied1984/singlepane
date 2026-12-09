@@ -79,10 +79,9 @@ def test_no_test_builds_an_old_workflow_from_the_shipped_settings():
     from pathlib import Path
 
     tests = Path(__file__).resolve().parents[1]
-    allowed = {tests / "engine" / "test_pr_review.py"}  # until task 32: a machine-layer override of `pr review`
     bad = []
     for path in sorted(tests.rglob("*.py")):
-        if "oracle" in path.relative_to(tests).parts[:-1] or path in allowed:
+        if "oracle" in path.relative_to(tests).parts[:-1]:
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "from_settings" \
