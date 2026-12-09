@@ -5,3 +5,4 @@ build/
 stories/node_modules
 stories/storybook-static
 stories/public
+uv.lock
