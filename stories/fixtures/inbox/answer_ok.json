@@ -1,0 +1,8 @@
+{
+  "route": "POST /api/answer",
+  "status": 200,
+  "schema": "c2bdadcedaf2550735b46b29bb51b24e84873002da0fd9277cb36d0f1c1c37e2",
+  "body": {
+    "ok": true
+  }
+}

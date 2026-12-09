@@ -2,8 +2,10 @@
 import "../singlepane/web/api.js";
 import * as frame from "../singlepane/web/frame.js";
 import * as tasks from "../singlepane/web/screens/tasks.js";
+import * as inbox from "../singlepane/web/screens/inbox.js";
+import * as report from "../singlepane/web/screens/report.js";
 
-const SCREENS = { tasks };
+const SCREENS = { tasks, inbox, report };
 
 // The frame keeps its notice and footer in the page; a story has none, so the elements are made once.
 for (const id of ["notice", "footer"]) {
@@ -18,7 +20,7 @@ export function render(screen, page, arg) {
   main.id = "page";
   const root = { fresh: true, live: () => true, replaceChildren: (...children) => main.replaceChildren(...children) };
   const again = () => pages[page].render(root, arg);
-  SCREENS[screen].register(pages, { ...frame, refresh: again, show: () => {}, state: { pending: null, messages: {} } });
+  SCREENS[screen].register(pages, { ...frame, refresh: again, show: () => {}, back: () => {}, count: () => {}, state: { pending: null, messages: {} } });
   main.ready = again().catch((error) => {
     main.replaceChildren(frame.el("p", { class: "err" }, error.message));
     main.dataset.failed = "";
