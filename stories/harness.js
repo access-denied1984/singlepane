@@ -8,14 +8,18 @@ import * as settings from "../singlepane/web/screens/settings.js";
 
 const SCREENS = { tasks, inbox, report, settings };
 
-// The frame keeps its notice and footer in the page; a story has none, so the elements are made once.
-for (const id of ["notice", "footer"]) {
-  if (!document.getElementById(id)) document.body.append(Object.assign(document.createElement("div"), { id, style: "display:none" }));
+// The frame keeps its notice and footer in the page; a story has none, so the elements are made when first needed. Not at
+// import: Storybook imports the next story's module while the last story's elements are still in the document.
+export function ensureShared() {
+  for (const id of ["notice", "footer"]) {
+    if (!document.getElementById(id)) document.body.append(Object.assign(document.createElement("div"), { id, style: "display:none" }));
+  }
 }
 
 // render(screen, page, arg) -> the page's <main>; it fills when the screen's reads answer, and `ready` settles then.
 // A failed read is shown as the frame shows it, as a `.err` line.
 export function render(screen, page, arg) {
+  ensureShared();
   frame.footer(null);   // the footer and the notice are outside the story's canvas: what the last story left there goes
   frame.notice("");
   const pages = frame.makePages();

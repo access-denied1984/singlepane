@@ -10,10 +10,16 @@ import { fixtureOf, handlersFor } from "./mocks/handlers.js";
 export default { title: "Frame" };
 
 // app.js runs once and holds on to the elements it found, so the story keeps one page. It is parked, hidden, when the
-// story is left: the router's timers still find their elements.
+// story is left: the router's timers still find their elements. Parked, it gives up the footer's and the notice's ids,
+// which the other stories use (`harness.js`).
 let app = null;
+let shared = [];      // [element, id]
 const page = () => {
-  if (!app) app = new DOMParser().parseFromString(html, "text/html").querySelector("ion-app");
+  if (!app) {
+    app = new DOMParser().parseFromString(html, "text/html").querySelector("ion-app");
+    shared = ["notice", "footer"].map((id) => [app.querySelector(`#${id}`), id]);
+  }
+  for (const [node, id] of shared) node.id = id;
   app.style.display = "";
   return app;
 };
@@ -27,6 +33,7 @@ export const TabsSwitch = {
   beforeEach: () => () => {
     if (!app) return;
     app.style.display = "none";
+    for (const [node] of shared) node.removeAttribute("id");
     document.body.append(app);
   },
   parameters: {
@@ -43,7 +50,7 @@ export const TabsSwitch = {
       tasks: ['ion-segment-button[value="queue"]', "Tests are green."],
       inbox: ["ion-item[data-qid]", "Pick the export format"],
       report: ['ion-segment-button[value="week"]', "Onboarding"],
-      settings: ["ion-searchbar[data-search]", "Subscriptions"],
+      settings: ["ion-searchbar[data-search]", "Roboto"],
     };
     const showing = async (tab) => waitFor(() => {
       for (const [name, [own]] of Object.entries(screens)) expect([name, main.querySelector(own) !== null]).toEqual([name, name === tab]);
