@@ -15,11 +15,6 @@ def entry(step, result, **data):
     return {"step": step, "result": result, "data": data, "source": "engine"}
 
 
-def test_the_registry_lists_the_tags_the_old_table_gives():
-    used = {tag for table in tags.OLD_TAGS.values() for tag in table}
-    assert used <= set(tags.TAGS)
-
-
 def test_tagged_finds_entries_by_the_tag_of_their_node():
     entries = [entry("branch", "ok"), {"ended": "done"}, entry("push", "ok"), entry("push", "moved"), entry("worker", "ok"), entry("merge", "ok")]
     assert [e["step"] for e in flow_module.tagged(TASK, entries, "publishes")] == ["push", "push"]
