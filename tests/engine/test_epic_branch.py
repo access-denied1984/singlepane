@@ -1,23 +1,23 @@
 """The tasks of an epic are delivered into the epic's branch (singlepane/engine/epics.py, run.py, works_on.py, ports.py).
 
 Real git (a bare `origin` and a clone); the tracker and the code host are fakes that keep one world: an epic #10 with the tasks #11, #12 (blocked
-by #11) and #13. The journals are real ones in a temporary folder. The workflows are the shipped tables, or short ones defined here.
+by #11) and #13. The journals are real ones in a temporary folder. The workflows are the shipped schemes, or chains cut from them here (`schemes.cut`).
 """
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
 from tests.engine.numbered import Numbered
-from singlepane.engine import decide, epics, guard, run, settings, works_on
-from singlepane.engine.decide import Workflow
+from singlepane.engine import epics, guard, run, settings, works_on
+from singlepane.engine.scheme_flow import SchemeFlow
 from singlepane.engine.decisions import Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, Pr, Task, Thread
-from tests.engine.golden import oracle
+from tests.engine import schemes
 from singlepane.engine.refs import Ref
-from singlepane.engine.vocabulary import ENGINE_OWN
 from tests.engine import test_run as base
 from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
 
@@ -126,13 +126,13 @@ class Raising:
         return call
 
 
-def workflow(name, steps, waits=None, on=None, per=None):
-    specs = {**ENGINE_OWN, **{step: run.STEPS[step] for step in steps if step in run.STEPS}}
-    passes = {step: frozenset({"ok"}) for step in steps}
-    passes["checks"] = frozenset({"passed"})
-    return Workflow(name, tuple(steps), {"merge: behind": "merge base", "merge: changed": "merge base", "merge locally: behind": "merge base",
-                                         "merge locally: changed": "merge base", **(on or {})},
-                    per or {}, waits=waits or {}, passes=passes, specs=specs)
+def flow_of(scheme):
+    """The flow of `scheme` over the live settings of the fakes."""
+    return SchemeFlow(scheme, settings.SettingsLive(base.LOADED, "demo"), False)
+
+
+def workflow(name, steps, on=None, per=None):
+    return flow_of(schemes.linear(name, steps, on=on, per=per))
 
 
 PR_STEPS = ["branch", "merge base", "push", "open PR", "merge", "task status: done", "close task"]
@@ -146,16 +146,21 @@ def _machine_with(loaded, line):
     return folder / "machine.toml"
 
 
-def shipped(name, steps):
-    """The shipped table `name` cut down to `steps`: its waits, routes, limits and per-fact steps are the shipped ones."""
-    full = Workflow.from_settings(oracle.settings(), name, run.STEPS, "demo")
-    return Workflow(name, tuple(steps), full.on, {fact: tuple(s for s in listed if s in steps) for fact, listed in full.per.items()}, full.again_on,
-                    full.starts_when, full.waits, full.rounds, {s: full.passes[s] for s in steps}, full.conflict_rounds,
-                    {**ENGINE_OWN, **{s: run.STEPS[s] for s in steps if s in run.STEPS}})
+DELIVERY = {"merge: behind": "merge base", "merge: changed": "merge base", "merge locally: behind": "merge base", "merge locally: changed": "merge base"}
 
 
-PR_FLOW = shipped("task", PR_STEPS)
-LOCAL_FLOW = shipped("task local", LOCAL_STEPS)
+def shipped(name, steps, per, **taken):
+    """The chain of `steps` with the routes of the delivery the shipped scheme `name` has (a moved target or a changed delivery goes back to
+    `merge base`) and the parts `taken` from it (`schemes.cut`)."""
+    on = {key: to for key, to in DELIVERY.items() if key.split(": ")[0] in steps}
+    return flow_of(schemes.cut(base.LOADED.scheme("demo", name), steps, on=on, per=per, **taken))
+
+
+PR_FLOW = shipped("task", PR_STEPS, {"commit": ["push"]}, gates=("merge gate",), nodes=("retarget", "blocked"), edges=("merge: in epic", "task status: done: in epic"),
+                  interrupts=("retarget", "blocked", "redo"))
+LOCAL_FLOW = shipped("task local", LOCAL_STEPS, {}, gates=("merge gate", "checkout gate"), nodes=("blocked",),
+                   edges=("merge locally: in epic", "task status: done: in epic"), interrupts=("blocked", "redo"))
+
 
 
 class Harness:
@@ -240,7 +245,7 @@ def test_a_delivered_member_records_target_and_merge_and_skips_its_statuses_and_
 
 def test_a_blocked_member_waits_while_the_blockers_pr_is_open_and_starts_from_the_epic_head_when_it_is_in(remote):
     remote.deliver(11, ("open PR", "ok"))
-    assert remote.step(12)[0] == "blocked by #11"                                 # no stacking inside an epic
+    assert remote.step(12)[0] == "blocked"                                 # no stacking inside an epic
     assert remote.git.branch_head("feat/sp-12/task-12", "local") is None
     assert remote.until(11, ("merge", "ok"))[-1] == ("merge", "ok")
     assert remote.step(12) == ("branch", "ok")
@@ -263,7 +268,7 @@ def test_a_member_starts_from_the_remote_epic_head_and_the_local_epic_branch_and
 
 def test_members_are_delivered_in_the_epics_order_whatever_order_they_are_ready_in(remote):
     remote.deliver(11, ("merge", "ok"))
-    remote.deliver(13, ("merge: earlier_members_pending", None))                 # #12 is earlier: #13 is ready and waits
+    remote.deliver(13, ("merge gate", None))                 # #12 is earlier: #13 is ready and waits
     remote.deliver(12, ("merge", "ok"))
     assert remote.until(13, ("merge", "ok"))[-1] == ("merge", "ok")
     merged = sh(remote.origin, "log", "--first-parent", "--format=%s", EPIC_BRANCH).splitlines()
@@ -273,7 +278,7 @@ def test_members_are_delivered_in_the_epics_order_whatever_order_they_are_ready_
 def test_unresolved_comments_hold_a_member_that_is_next_in_the_epics_order_through_the_shipped_waits(remote):
     remote.deliver(11, ("merge", "ok"))
     remote.w.threads = [Thread("t1", "a.py", 1, False, (Comment("c1", "someone", "fix it", "2026-01-01", False),))]
-    remote.deliver(12, ("merge: needs_work", None))                              # #12 is next, a comment needs work: the shipped waits hold it
+    remote.deliver(12, ("merge gate", None))                              # #12 is next, a comment needs work: the shipped waits hold it
     remote.w.threads = []
     assert remote.until(12, ("merge", "ok"))[-1] == ("merge", "ok")
 
@@ -288,7 +293,7 @@ def test_an_epic_that_is_delivered_sends_its_members_to_the_target_and_their_prs
 
 
 def test_a_member_whose_epic_is_delivered_after_the_facts_were_read_is_changed_and_nothing_is_merged(remote, monkeypatch):
-    remote.deliver(13, ("merge: earlier_members_pending", None))
+    remote.deliver(13, ("merge gate", None))
     remote.deliver(11, ("merge", "ok"))
     remote.deliver(12, ("merge", "ok"))
     remote.until(13, ("push", "ok"))
@@ -298,7 +303,7 @@ def test_a_member_whose_epic_is_delivered_after_the_facts_were_read_is_changed_a
         remote.epic_journal().append({"step": "merge", "result": "ok", "head": "x", "data": {"target": "master", "merged": "y"}, "source": "engine"})
         return entered(engine, number)
     monkeypatch.setattr(epics, "lock", late)
-    assert remote.step(13) == ("merge", "changed")
+    assert remote.until(13, ("merge", "changed"))[-1] == ("merge", "changed")
     assert remote.w.prs["feat/sp-13/task-13"]["state"] == "open"
 
 
@@ -337,47 +342,65 @@ def test_a_local_member_merges_into_the_epic_worktree_and_the_target_and_main_ch
 
 def test_a_local_member_blocked_by_a_task_outside_the_epic_waits_on_its_journal_and_never_stacks(local):
     local.w.blockers[13] = [20]
-    assert local.step(13) == ("blocked by #20", None)                           # no journal: held while it is open
+    assert local.step(13) == ("blocked", None)                           # no journal: held while it is open
     local.journal(20).append({"step": "branch", "result": "ok", "head": None, "data": {"target": "master"}, "source": "engine"})
-    assert local.step(13) == ("blocked by #20", None)
+    assert local.step(13) == ("blocked", None)
     local.journal(20).append({"step": "merge locally", "result": "ok", "head": "h", "data": {"target": "master", "merged": sh(local.repo, "rev-parse", "master")}, "source": "engine"})
     assert local.step(13) == ("branch", "ok")
 
 
 def test_a_local_member_waits_for_the_earlier_members_and_is_held_by_a_busy_epic_worktree(local):
     local.deliver(11, ("merge locally", "ok"))
-    local.deliver(13, ("merge locally: earlier_members_pending", None))
+    local.deliver(13, ("merge gate", None))
     local.deliver(12, ("merge locally", "ok"))
     folder = local.git.worktree_of(EPIC_BRANCH)
     (Path(folder) / "mine.txt").write_text("a user's file\n")
-    assert local.until(13, ("merge locally: checkout_busy", None))[-1] == ("merge locally: checkout_busy", None)
+    assert local.until(13, ("checkout gate", None))[-1] == ("checkout gate", None)
     (Path(folder) / "mine.txt").unlink()
     assert local.until(13, ("merge locally", "ok"))[-1] == ("merge locally", "ok")
 
 
 # ---- the shipped workflows
 
+def shipped_flow(name, loaded=None):
+    """The flow of the whole shipped scheme `name`, as the engine builds it."""
+    loaded = loaded or base.LOADED
+    return SchemeFlow(loaded.scheme("demo", name), settings.SettingsLive(loaded, "demo"), False)
+
+
+def _ready(name, delivered=None):
+    """A journal that has passed everything before the gate of the merge of `name`, and the facts of its task."""
+    steps = ["take task", "branch", "merge base", "worker", *(["push"] if name == "task" else []), "reviewer", "checks"]
+    if name == "task":
+        steps.append("open PR")
+    results = {"worker": "done", "reviewer": "go", "checks": "passed"}
+    journal = [{"step": step, "result": results.get(step, "ok"), "head": "h"} for step in steps] + [{"step": "owner yes on merge", "result": "yes", "head": "h", "source": "owner"}]
+    found = dict(task=Task(7, "t", "open", None), head="h", base="master", pr=7 if name == "task" else None, checks="passed", closed=False, no_setup=True)
+    return journal, lambda **more: Facts(**{**found, **more})
+
+
 def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_members_and_the_setting_only_drops_the_threads():
-    loaded = settings.load(None, base.no_skills_machine())
-    frozen = oracle.settings()                       # the old `task` table, frozen: it moves out of the shipped defaults
-    waits = decide.waits_of(frozen, None, "task")
-    assert waits == {"merge": ["needs_work", "earlier_members_pending"]}
-    local = loaded.scheme("demo", "task local")      # a scheme since task 34: the wait is a gate before the merge
+    local = base.LOADED.scheme("demo", "task local")
     assert local.nodes["merge gate"].until == "!earlier_members_pending" and [e.to for e in local.edges_from("merge gate")] == ["checkout gate"]
-    assert loaded.value("workflows.task local.waits") is None
-    assert decide.waits_of(frozen, "demo", "task") == waits
-    frozen.values["repositories.demo.merge_waits_for_threads"] = False
-    assert decide.waits_of(frozen, "demo", "task") == {"merge": ["earlier_members_pending"]}
+    assert base.LOADED.value("workflows.task local.waits") is None
+    task = base.LOADED.scheme("demo", "task")
+    assert task.nodes["merge gate"].until == "!(setting('merge_waits_for_threads') && needs_work) && !earlier_members_pending"
+    journal, facts = _ready("task")
+    thread = (("t1", "c1", "2026-01-01"),)
+    assert shipped_flow("task").decisions(facts(needs_work=thread), journal)[0] == Wait("merge gate")
+    assert shipped_flow("task").decisions(facts(earlier_members_pending=True), journal)[0] == Wait("merge gate")
+    assert shipped_flow("task").decisions(facts(), journal)[0] == Step("merge")
+    machine = Path(tempfile.mkdtemp(prefix="engine-test-")) / "machine.toml"
+    off = settings.load("demo", machine_file=machine, machine_text='[repositories.demo]\nmerge_waits_for_threads = false\n')
+    assert shipped_flow("task", off).decisions(facts(needs_work=thread), journal)[0] == Step("merge")
+    assert shipped_flow("task", off).decisions(facts(earlier_members_pending=True), journal)[0] == Wait("merge gate")
 
 
 def test_a_shipped_merge_waits_on_the_first_fact_that_is_true():
-    flow = Workflow.from_settings(oracle.settings(), "task local", run.STEPS, "demo")
-    done = [{"step": s, "result": r, "head": "h"} for s, r in (("take task", "ok"), ("branch", "ok"), ("merge base", "ok"))]
-    facts = Facts(task=Task(7, "t", "open", None), head="h", base="master", pr=None, checks="none", closed=False, earlier_members_pending=True)
-    journal = done + [{"step": "worker", "result": "done", "head": "h"}, {"step": "reviewer", "result": "go", "head": "h"},
-                      {"step": "checks", "result": "passed", "head": "h"}, {"step": "owner yes on merge", "result": "yes", "head": "h"}]
-    assert decide.decide(flow, facts, journal) == Wait("merge locally: earlier_members_pending")
-    assert flow.on["merge locally: changed"] == "merge base"
+    journal, facts = _ready("task local")
+    assert shipped_flow("task local").decisions(facts(earlier_members_pending=True), journal)[0] == Wait("merge gate")
+    assert shipped_flow("task local").decisions(facts(checkout_busy=True), journal)[0] == Wait("checkout gate")
+    assert shipped_flow("task local").decisions(facts(), journal)[0] == Step("merge locally")
 
 
 def test_the_step_epic_branch_chooses_the_pair_makes_the_branch_and_is_skipped_once_it_exists(tmp_path, monkeypatch, world):  # noqa: F811
@@ -395,20 +418,17 @@ def _entries(*pairs, head="h"):
 
 @pytest.mark.parametrize("name, delivering", (("task", "merge"), ("task local", "merge locally")))
 def test_a_changed_delivery_in_the_shipped_tables_goes_back_through_merge_base_reviewer_checks_and_the_yes(name, delivering):
-    flow = Workflow.from_settings(oracle.settings(), name, run.STEPS, "demo")
-    facts = lambda head: Facts(task=Task(7, "t", "open", None), head=head, base="master", pr=None, checks="passed", closed=False)
-    base = [("take task", "ok"), ("branch", "ok"), ("merge base", "ok")]
-    if name == "task":
-        base = base + [("push", "ok"), ("open PR", "ok")]
-    entries = _entries(*base, ("worker", "done"), ("reviewer", "go"), ("checks", "passed"), ("owner yes on merge", "yes"), (delivering, "changed"))
-    assert decide.decide(flow, facts("h"), entries) == Step("merge base")
+    flow = shipped_flow(name)
+    journal, facts = _ready(name)
+    entries = journal + _entries((delivering, "changed"))
+    assert flow.decisions(facts(), entries)[0] == Step("merge base")
     entries += _entries(("merge base", "ok"), head="h2")
-    again = [decide.decide(flow, facts("h2"), entries)]
-    again_steps = (("worker", "done"), ("push", "ok"), ("reviewer", "go"), ("checks", "passed"), ("open PR", "ok"), ("owner yes on merge", "yes"))
-    for step, result in (again_steps if name == "task" else [x for x in again_steps if x[0] in flow.steps]):
+    again = [flow.decisions(facts(head="h2"), entries)[0]]
+    again_steps = (("worker", "done"), ("push", "ok"), ("reviewer", "go"), ("checks", "passed"), ("owner yes on merge", "yes"))     # the open PR is not run again
+    for step, result in (again_steps if name == "task" else [x for x in again_steps if x[0] != "push"]):
         assert again[-1] == (Wait(step) if step == "owner yes on merge" else Step(step))   # the yes is an ask: the owner is waited for
         entries += _entries((step, result), head="h2")
-        again.append(decide.decide(flow, facts("h2"), entries))
+        again.append(flow.decisions(facts(head="h2"), entries)[0])
     assert again[-1] == Step(delivering)
 
 
