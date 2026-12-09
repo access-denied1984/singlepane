@@ -160,7 +160,20 @@ def test_the_scenarios_of_an_epic_workflow_are_the_ones_the_card_names(workflow)
 def test_every_epic_scenario_replays_to_its_committed_journal(workflow, name):
     scenario = next(s for s in scenarios_epic.scenarios(workflow) if s.name == name)
     assert committed(name, workflow), f"{workflow}/{name}: no committed journal"
-    assert project(play(scenario)) == project(committed(name, workflow))
+    played, record = without_options(project(play(scenarios_epic.on_the_scheme(scenario)))), without_options(project(committed(name, workflow)))
+    # the answer to the conflict of the base is the result of an ask node since task 35; the old engine recorded it as the owner's action
+    record = [("step", node, result) if (kind, node) == ("action", "base conflict") else (kind, node, result) for kind, node, result in record]
+    if (workflow, name) in scenarios_epic.ON_THE_SCHEME:
+        assert record[9:13] == [('started', 'merge locally', None), ('step', 'merge locally', 'behind'), ('started', 'merge base', None), ('step', 'merge base', 'ok')]
+        assert played == [*record[:13], ('started', 'merge base', None), ('step', 'merge base', 'ok'), *record[13:]]      # the base merged once more
+        return
+    assert played == record
+
+
+@pytest.mark.parametrize("workflow", EPIC_WORKFLOWS)
+def test_an_epic_workflow_records_the_options_of_the_ask_of_the_merge(workflow):
+    scenario = next(s for s in scenarios_epic.scenarios(workflow) if s.name == "usual")
+    assert [row[2] for row in project(play(scenario)) if row[:2] == ("asked", "owner yes on merge")] == [("no", "stop", "yes")]
 
 
 @pytest.mark.parametrize("workflow", EPIC_WORKFLOWS)
@@ -196,7 +209,7 @@ def test_every_fake_method_an_epic_scenario_calls_has_a_line_in_recordings(workf
     text = (HERE / "RECORDINGS.md").read_text()
     called = set()
     for scenario in scenarios_epic.scenarios(workflow):
-        called |= world.calls_of(scenario)
+        called |= world.calls_of(scenarios_epic.on_the_scheme(scenario))
     assert [name for name in sorted(called) if f"`{name}`" not in text] == []
 
 

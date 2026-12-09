@@ -34,7 +34,7 @@ class Flow(Protocol):
     def again_when(self) -> str: ...
     def on_end(self) -> str: ...                                # the action run once when the round ends ("" none)
     def waiting(self, decision: Decision) -> bool: ...          # a hold at a wait that blocks the "after" interrupts
-    def waits_on_fact(self, decision: Decision) -> bool: ...    # a hold on a live fact (a notice, the branch is released)
+    def waits_on_fact(self, decision: Decision) -> bool: ...    # a hold on a live fact: the branch is released; a notice unless `waiting`
     def replies(self) -> bool: ...                              # lists an action that posts per-thread replies
     def active_tokens(self, facts: Facts, entries: list[dict]) -> list[str]: ...
 
