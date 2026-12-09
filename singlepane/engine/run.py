@@ -1997,6 +1997,21 @@ def release_branch(ctx):
         ctx.journal.append({"branch": ctx.branch, "run": RELEASED, "source": "engine"})
 
 
+def journal_target(engine, ref, journal, entries):
+    """The entries of a reference whose workflow has `needs_epic_branch` false, with its `{target}` journalled once at its first step: resolved as a task's is
+    (the `base` setting), then kept, so that a newer release branch never moves it. Unresolvable: left to the steps."""
+    loaded = engine.loaded
+    if not works_on_of(engine, ref).branchless_target or loaded.workflow_value(ref.repository, ref.workflow, "needs_epic_branch", True) \
+            or epics.recorded_target(entries) is not None:
+        return entries
+    try:
+        target = targets.of_settings(loaded, engine.repository, ref.workflow, engine.git, engine.host)
+    except targets.NoTarget:
+        return entries
+    journal.append({"target": target, "source": "engine"})
+    return journal.read()
+
+
 def step(engine, ref):
     """One step of reference `ref`; returns an `Outcome`."""
     journal = Journal(engine.repository, ref.name(), engine.state, first={"workflow": ref.workflow, "source": "engine"})
@@ -2011,6 +2026,7 @@ def step(engine, ref):
             journal = PinnedJournal(journal, lambda: workflow.scheme)
         if engine.workflow is None and entries and (why := refs.idle(engine.loaded, engine.repository, ref, entries)):
             return Outcome(Wait(why), None, "nothing is started or stepped on it")
+        entries = journal_target(engine, ref, journal, entries)
         facts = read(engine, ref, entries)
         ctx = Ctx(engine, ref, journal, entries, facts, workflow)
         found = recover(ctx)

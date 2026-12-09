@@ -32,6 +32,7 @@ class WorksOn:
     subject: Callable | None = None     # (engine, facts) -> the Task or Epic the reference works on, as the facts read it
     set_status: Callable | None = None  # (engine, facts, event) -> bool: the tracker status of the subject
     close: Callable | None = None       # (engine, facts, reason) -> bool: close the subject; False when it is closed already
+    branchless_target: bool = False     # with `needs_epic_branch` false its target is journalled at the first step of a run (`{target}`)
     needs_host: tuple = ()              # the `CodeHost` methods reading its facts calls beyond the steps': a repository whose host lacks one cannot run the workflow
 
 
@@ -262,8 +263,9 @@ def epic_facts(engine, ref, entries):
     opened = tuple(n for n, state in members if state == "open")
     if fetch and not local and chosen:
         engine.git.fetch()          # the tasks delivered by others since are read from their commits
+    target = chosen[0] if chosen else epics.recorded_target(entries) or ""        # an epic without its own branch: the target journalled at its first step
     found = read_facts(engine.tracker, engine.host, number, branch, None, engine.git, False, checks_from(loaded, repository, ref.workflow) != "command", False,
-                       target=chosen[0] if chosen else "", base_from=base_from, fetch=fetch, subject=epic)
+                       target=target, base_from=base_from, fetch=fetch, subject=epic)
     inside = epics.members_in(engine, branch, found.head, local) if branch and found.head else ()
     pending = tuple(n for n in opened if n not in inside)
     found = replace(found, title=epic.title, url=epic.url, members_open=opened, members_in=inside,
@@ -464,7 +466,7 @@ def pr_branch(engine, facts):
 WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: engine.git.branch(facts.task), task_fingerprint, task_before,
                             subject=subject_of, set_status=task_status, close=task_close),
             "epic": WorksOn(epic_facts, epic_describe, epic_branch_of, epic_fingerprint, folder=epic_folder, sync=epic_sync, recheck=epics.recheck_own, exact_head=True,
-                            subject=subject_of, set_status=epic_status, close=epic_close),
+                            branchless_target=True, subject=subject_of, set_status=epic_status, close=epic_close),
             "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint, needs_host=("threads", "reviews_by")),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue, True), "epics": Source("epic", epics_in_queue, True), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),

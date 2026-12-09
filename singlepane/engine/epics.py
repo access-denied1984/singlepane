@@ -59,6 +59,12 @@ def pair(engine, epic):
     return (found["target"], found["epic_branch"]) if found else None
 
 
+def recorded_target(entries):
+    """The target journalled for an epic without its own branch (`{target}` alone: no step, no branch pair, no merge in it), else None."""
+    found = next((e for e in reversed(entries) if "target" in e and not {"step", "started", "epic_branch"} & e.keys()), None)
+    return found["target"] if found else None
+
+
 def choose(engine, ref, epic):
     """The epic's `(target, branch)`: the recorded pair, else made now, under the lock, from the repository's target and `epic_branch_name`, and journalled.
     `NoTarget` when the target cannot be known."""

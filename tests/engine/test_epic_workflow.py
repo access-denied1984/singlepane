@@ -613,3 +613,51 @@ def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_ch
 
 def test_the_new_steps_are_in_the_registry_as_tracker_steps():
     assert run.STEPS["tasks status: done"].kind == "tracker" and run.STEPS["close tasks"].kind == "tracker"
+
+
+# ---- the target of an epic without its own branch (Q9a)
+
+NO_BRANCH_EPIC = (("{more}", '[workflows.epic]\nneeds_epic_branch = false\n'),)
+
+
+def target_entries(h):
+    return [e for e in h.entries() if "target" in e and not {"step", "started", "epic_branch"} & e.keys()]
+
+
+def test_branchless_epic_target_resolved_and_journalled(tmp_path, monkeypatch, world):  # noqa: F811
+    h = EpicHarness(tmp_path, monkeypatch, world, EPIC_REMOTE, PR_FLOW, host=WideHost, text_replace=NO_BRANCH_EPIC)
+    journal = h.epic_journal()
+    run.journal_target(h.engine, h.epic_ref, journal, journal.read())
+    assert [e["target"] for e in target_entries(h)] == ["master"]
+    facts = works_on.WORKS_ON["epic"].facts(h.engine, h.epic_ref, h.entries())
+    assert facts.target == "master"
+
+
+def test_journalled_target_kept_when_release_branch_appears(tmp_path, monkeypatch, world):  # noqa: F811
+    repo, origin, git = world
+    sh(repo, "push", "origin", "master:refs/heads/release-1")
+    h = EpicHarness(tmp_path, monkeypatch, world, EPIC_REMOTE, PR_FLOW, host=WideHost,
+                    text_replace=NO_BRANCH_EPIC + (('base = "master"', 'base = "release-*"'),))
+    journal = h.epic_journal()
+    run.journal_target(h.engine, h.epic_ref, journal, journal.read())
+    sh(repo, "push", "origin", "master:refs/heads/release-2")
+    run.journal_target(h.engine, h.epic_ref, journal, journal.read())
+    assert [e["target"] for e in target_entries(h)] == ["release-1"]
+    assert works_on.WORKS_ON["epic"].facts(h.engine, h.epic_ref, h.entries()).target == "release-1"
+
+
+def test_branch_epic_target_unchanged(remote):
+    journal = remote.epic_journal()
+    assert run.journal_target(remote.engine, remote.epic_ref, journal, journal.read()) == []
+    assert target_entries(remote) == []
+    assert works_on.WORKS_ON["epic"].facts(remote.engine, remote.epic_ref, []).target == ""
+    journal.append({"target": "master", "epic_branch": EPIC_BRANCH, "source": "engine"})
+    assert works_on.WORKS_ON["epic"].facts(remote.engine, remote.epic_ref, remote.entries()).target == "master"
+
+
+def test_branchless_epic_target_journalled_by_the_first_step_only(tmp_path, monkeypatch, world):  # noqa: F811
+    h = EpicHarness(tmp_path, monkeypatch, world, EPIC_REMOTE, PR_FLOW, host=WideHost, text_replace=NO_BRANCH_EPIC)
+    h.estep()
+    assert [e["target"] for e in target_entries(h)] == ["master"]
+    h.estep()
+    assert [e["target"] for e in target_entries(h)] == ["master"]
