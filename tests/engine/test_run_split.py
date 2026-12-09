@@ -52,9 +52,10 @@ class Tracker:
         return SimpleNamespace(number=number, status=self.status.get(number), state="closed" if number in self.closed else "open")
 
 
-def ctx_for(tracker, tasks):
+def ctx_for(tracker, tasks, close_reason="completed"):
     entries = [{"result": "split", "data": {"tasks": tasks}}]
-    return SimpleNamespace(tracker=tracker, entries=entries, task=SimpleNamespace(number=9))
+    loaded = SimpleNamespace(repository_value=lambda repository, name: {"close_reason": close_reason}[name])
+    return SimpleNamespace(tracker=tracker, entries=entries, task=SimpleNamespace(number=9), loaded=loaded, engine=SimpleNamespace(repository="r"))
 
 
 def tasks(*needs):
@@ -82,7 +83,7 @@ def test_split_parts_queued_or_held():
 def test_split_closes_parent_with_parts():
     tracker = Tracker()
     run.run_split(ctx_for(tracker, tasks(None, [0])), "split task")
-    assert tracker.closed == {9: "split into #100, #101"}
+    assert tracker.closed == {9: "completed"}
 
 
 def test_split_partial_is_retried():
@@ -92,7 +93,7 @@ def test_split_partial_is_retried():
     assert first.result == "partial" and first.data["failed"][0]["reason"] == "HTTP 500"
     assert tracker.closed == {}                 # the parent stays open until every part is written
     assert run.run_split(ctx, "split task").result == "ok"
-    assert (40, 101) in tracker.edges and tracker.closed == {9: "split into #100, #101"}
+    assert (40, 101) in tracker.edges and tracker.closed == {9: "completed"}
 
 
 def test_split_without_needs_runs_parts_in_parallel():
@@ -106,3 +107,30 @@ def test_split_ignores_needs_that_name_no_part():
     tracker = Tracker()
     run.run_split(ctx_for(tracker, tasks([5], [1], [-1])), "split task")
     assert tracker.edges == set()
+
+
+class GitHubLike(Tracker):
+    """Closes as GitHub does: `state_reason` is `completed`, `not_planned` or `reopened`, any other text is HTTP 422."""
+
+    def __init__(self):
+        super().__init__()
+        self.close_calls = 0
+
+    def close(self, number, reason):
+        self.close_calls += 1
+        if reason not in ("completed", "not_planned", "reopened"):
+            raise RuntimeError("HTTP 422: Validation Failed: state_reason is not included in the list")
+        return super().close(number, reason)
+
+
+def test_split_closes_with_the_setting_and_says_the_split_in_the_note():
+    tracker = GitHubLike()
+    done = run.run_split(ctx_for(tracker, tasks(None, [0])), "split task")
+    assert done.result == "ok" and tracker.closed == {9: "completed"} and tracker.close_calls == 1
+    assert "split into #100, #101" in done.note
+
+
+def test_split_closes_with_the_close_reason_of_the_settings():
+    tracker = GitHubLike()
+    run.run_split(ctx_for(tracker, tasks(None), close_reason="not_planned"), "split task")
+    assert tracker.closed == {9: "not_planned"}
