@@ -213,7 +213,7 @@ skills = ["receiving-code-review", "verification-before-completion"]
 passes = ["go"]
 rounds = 3
 
-# Answers the questions of a task before the owner when `questions.answered_by` is `orchestrator` (the routes of `[workflows.task]`): a role's `ask_owner`
+# Answers the questions of a task before the owner when `questions.answered_by` names it (the routes of `[workflows.task]`): a role's `ask_owner`
 # or `escalate`, and the round limit of the reviewer. `answer` goes on with the chosen option and text; `escalate` asks the owner with its analysis.
 [roles.orchestrator]
 instruction = "roles/orchestrator.md"
@@ -336,7 +336,7 @@ next = "checks gate"
 # Entered by the routes `worker: ask orchestrator`, `reviewer: escalate orchestrator` and `reviewer: limit orchestrator` alone (`questions.answered_by = "orchestrator"`).
 [workflows."task".nodes.orchestrator]
 kind = "role"
-role = "orchestrator"
+role = "{setting:questions.answered_by}"
 
 [workflows."task".nodes."checks gate"]
 kind = "wait"
@@ -532,23 +532,23 @@ when = "result == 'no_go'"
 order = 1
 
 # `questions.answered_by = "orchestrator"`: a question of the worker or the reviewer, and the reviewer's round limit, go to the orchestrator first
-# (`orchestrated(node)` is false for a question marked with a kind of `questions.always_owner`: it stays the owner's).
+# (`role_answers(node)` is false for a question marked with a kind of `questions.always_owner`: it stays the owner's).
 [workflows."task".edges."worker: ask orchestrator"]
 from = "worker"
 to = "orchestrator"
-when = "result == 'ask_owner' && orchestrated('worker')"
+when = "result == 'ask_owner' && role_answers('worker')"
 order = 0
 
 [workflows."task".edges."reviewer: escalate orchestrator"]
 from = "reviewer"
 to = "orchestrator"
-when = "result == 'escalate' && orchestrated('reviewer')"
+when = "result == 'escalate' && role_answers('reviewer')"
 order = 0
 
 [workflows."task".edges."reviewer: limit orchestrator"]
 from = "reviewer"
 to = "orchestrator"
-when = "result == 'no_go' && limit_reached('reviewer') && orchestrated('reviewer')"
+when = "result == 'no_go' && limit_reached('reviewer') && role_answers('reviewer')"
 order = 0
 
 # The answer goes back to the step that asked, which finds the orchestrator's data in what was recorded since it ran. At the reviewer's round limit
@@ -3387,7 +3387,7 @@ setup = ""                         # a shell command run in the new worktree bef
 checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
 
 [repository_defaults.questions]
-answered_by = "owner"              # owner: every question of a task is the owner's | orchestrator: the `orchestrator` role answers first (see [roles.orchestrator])
+answered_by = "owner"              # owner: every question of a task is the owner's | the name of a role (say `orchestrator`, see [roles.orchestrator]): that role answers first
 always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
 [repository_defaults.findings]

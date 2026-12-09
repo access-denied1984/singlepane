@@ -2,13 +2,24 @@
 from typing import Iterable
 
 
-ORCHESTRATOR = "orchestrator"                   # the role that answers a task's questions before the owner (`questions.answered_by`)
-ROLE_SOURCES = ("role", ORCHESTRATOR)           # the `source` of a role's result: the orchestrator's own says who decided
+ROLE = "role"      # the `source` of a result of a role that is not the answering one
 
 
-def source_of(role: str) -> str:
-    """The `source` of a result of `role`: `orchestrator` for the orchestrator's (the task page and the report show who decided), else `role`."""
-    return ORCHESTRATOR if role == ORCHESTRATOR else "role"
+def source_of(role: str, answering: str | None = None) -> str:
+    """The `source` of a result of `role`: its own name for the role that answers questions before the owner (`questions.answered_by`:
+    the task page and the report show who decided), else `role`."""
+    return role if answering and role == answering else ROLE
+
+
+def is_role_source(entry: dict) -> bool:
+    """Whether the `source` of an entry is a role's: `role`, or the name of the role it carries (the answering role's own)."""
+    source = entry.get("source")
+    return source == ROLE or (isinstance(source, str) and role_of(entry, [source]) == source)
+
+
+def answered_by_role(entry: dict) -> bool:
+    """Whether the entry is the `answer` of the role that answers questions before the owner: its `source` is that role's name."""
+    return entry.get("result") == "answer" and entry.get("source") != ROLE and is_role_source(entry)
 
 
 def role_of(entry: dict, roles: Iterable[str]) -> str | None:
