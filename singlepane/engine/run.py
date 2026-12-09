@@ -3,7 +3,7 @@
 Nothing but the facts (tracker, code host, git) and the journal holds state; a step is one call and the engine may die
 between any two lines of it. So:
 - an outside action is recorded before (`{started, head, source}`) and after (`{step, result, head, source}`, the entry
-  `decide.py` replays); a role also records its agent's handle right after starting it;
+  the interpreter replays); a role also records its agent's handle right after starting it;
 - a step found started but not finished is checked against the facts, not repeated: a role by its handle (running: wait;
   finished: read its result), an action by what it changed (a PR open, a PR merged); an action with nothing to look at
   is repeated, because every port action first looks whether it is done;
@@ -12,10 +12,10 @@ between any two lines of it. So:
   Two references may work on one branch: a step takes the branch under a file lock (`{branch, run: taken}`), waits (`branch busy: <ref>`) while another
   runs on it, and gives it back (`released`) when its round waits on an ask or a fact and when it ends; `cleanup` leaves a worktree another round still keeps (`kept`).
 
-A step kind is a registry entry: `KINDS` (kind -> `Kind`) and `STEPS` (step -> `StepSpec`: its kind and what it can do; a role is the kind `role`). The
-kinds: `role` (an agent), `git`, `codehost` and `tracker` actions, and `ask` (a question for the owner; the entry
-`{asked, options, head}` is what an inbox reads). What flows where (counts, orders, what a result leads to) is the
-workflow of the settings; this module only does the step `decide` names.
+A node kind is a registry entry: `KINDS` (kind -> `Kind`): `role` (an agent), `command` (a process of the scheme's own), `action` (one entry of
+`ACTIONS`, which runs a git, code host or tracker action) and `ask` (a question for the owner; the entry `{asked, options, head}` is what an
+inbox reads). What flows where (counts, orders, what a result leads to) is the scheme of the settings; this module only does the node the
+interpreter names.
 
 The engine names an agent's handle and journals it before the agent starts, so a kill at any point leaves either no agent
 (the adapter says `unknown` for the handle: the step starts again under a new one) or one known by its handle.
@@ -57,14 +57,12 @@ from . import flow as flow_module
 from . import pin
 from .pin import PinnedJournal
 from .scheme_flow import SchemeFlow
-from .decide import RETARGET_STEP, SPLIT_TASK, Workflow
 from .decisions import Ask, End, Step, Wait
 from .per import PER, entry_value, recorded_value
 from .rounds import begun, last_ended
 from .journal import Journal, state_root
 from .ports import LockTimeout, PushRefused, RemoteMoved, StaleHead, read_facts, subject_id
 from .rounds import stopping_of
-from .vocabulary import CHECKOUT_BUSY, ENGINE_OWN, StepSpec
 from .works_on import WORKS_ON
 
 
@@ -79,7 +77,7 @@ class Engine:
     state: object = None        # the journal's root (None: the user's state directory)
     choose: object = providers.choose
     now: object = providers.now
-    workflow: object = None     # None: the repository's workflow `task` of the settings
+    workflow: object = None     # a `Flow` that stands for the workflow of every reference; None: the scheme the settings hold for it
     command: object = None      # runs the repository's check command (adapters/command_check.py); None: on the user's state directory
     hold: bool = False          # nothing new is begun (`queue.mode`, a drain): only a step already started is finished or run again
 
@@ -129,24 +127,28 @@ class Kind:
 
 
 def flow_of_settings(loaded, name, repository=None):
-    """The `Flow` of workflow `name` built from the settings alone: no engine, no host."""
-    return Workflow.from_settings(loaded, name, STEPS, repository)
+    """The `Flow` of workflow `name` built from the settings alone: no engine, no host. A workflow that is no scheme is a `ValueError`."""
+    found = loaded.scheme(repository, name)
+    if found is None:
+        raise ValueError(f"workflow {name!r} is not a scheme: it has no nodes")
+    return SchemeFlow(found, settings.SettingsLive(loaded, repository), False)
+
+
+def runs_something(engine, ref):
+    """Whether the workflow of `ref` has a flow: an injected one, or a scheme in the settings. A workflow of old `steps` leaves only runs
+    nothing, and its leftover journal is no task for any list."""
+    return engine.workflow is not None or engine.loaded.scheme(engine.repository, ref.workflow) is not None
 
 
 def workflow_of(engine, ref):
-    """The current `Flow` of `ref`'s workflow: the scheme when the settings hold one, else the settings' `Workflow` (an injected one is
-    given the live registry and roles it was built without)."""
+    """The current `Flow` of `ref`'s workflow: the engine's own (one injected), else the scheme the settings hold."""
     if engine.workflow is not None:
-        if not isinstance(engine.workflow, Workflow):
-            return engine.workflow
-        return replace(engine.workflow, registry=engine.workflow.registry or STEPS, roles=engine.workflow.roles or frozenset(engine.loaded.names("roles")))
-    if engine.loaded.is_scheme(engine.repository, ref.workflow):
-        return SchemeFlow(engine.loaded.scheme(engine.repository, ref.workflow), settings.SettingsLive(engine.loaded, engine.repository), False)
+        return engine.workflow
     return flow_of_settings(engine.loaded, ref.workflow, engine.repository)
 
 
 def flow_of(engine, ref, entries, journal=None):
-    """The `Flow` that decides the round of `entries`: an old workflow as `workflow_of`; a scheme flow on the scheme the round's pin holds,
+    """The `Flow` that decides the round of `entries`: an injected one as `workflow_of`; a scheme flow on the scheme the round's pin holds,
     else (no pin: scheme 0, spec §8) on the current one. A pin this engine cannot serve is an `Outcome` that waits, after one notice."""
     flow = workflow_of(engine, ref)
     if not isinstance(flow, SchemeFlow) or engine.workflow is not None:
@@ -215,7 +217,6 @@ class Ctx:
 
 # ---- tracker actions
 
-TRACKER = {"take task": "taken", "task status: done": "done"}      # step -> the event of the settings' statuses
 KEPT = "kept"       # the result of `cleanup` when another reference still uses the worktree
 TAKEN, RELEASED = "taken", "released"       # `{branch, run}`: a reference running on a branch, and giving it back
 PR_BODY = "pr_body"         # a journal entry `{pr_body: <digest of the text>, head}`: the body the PR has had since its last write
@@ -241,17 +242,10 @@ def split_tasks(entries):
     return []
 
 
-MEMBERS = {"tasks status: done": "done", "close tasks": "closed"}      # the steps that write every task of an epic that is in its branch -> what each ends as
-
-
 def epic_members(ctx):
     """The tasks delivered into the epic's branch as of the head its delivering step delivered (a task added later is no one's of these)."""
     entry = next((e for e in reversed(ctx.entries) if epics.delivering(ctx.flow, e)), None)
     return epics.members_in(ctx.engine, ctx.branch, entry["head"], ctx.local()) if entry and entry.get("head") else ()
-
-
-def members_run(ctx, step):
-    return write_members(ctx, MEMBERS[step])
 
 
 def run_members(ctx, node):
@@ -402,17 +396,6 @@ def run_set_status(ctx, node):
     return Done("ok")
 
 
-def tracker_run(ctx, step):
-    if step in MEMBERS:
-        return members_run(ctx, step)
-    if step == SPLIT_TASK:
-        return run_split(ctx, step)
-    if step == CLOSE:
-        return run_close(ctx, step)
-    ctx.args = {"status": TRACKER[step]}
-    return run_set_status(ctx, step)
-
-
 # ---- git actions
 
 def workspace(ctx, base=None):
@@ -432,10 +415,11 @@ def workspace(ctx, base=None):
     return ctx.git.worktree(ctx.branch, ctx.folder_name(), start, fetch=fetch)
 
 
-def git_branch(ctx, step):
+def git_branch(ctx, step, journal=True):
     """The worktree of the branch; for a task, first its target: the journalled one, else the repository's `base` resolved now, and
-    recorded in the result as `data.target` so that a newer release branch never moves a task under way."""
-    journal = ctx.args["journal_target"] if "journal_target" in ctx.args else ctx.do == "branch"
+    recorded in the result as `data.target` so that a newer release branch never moves a task under way. The node's `journal_target`
+    argument replaces `journal`."""
+    journal = ctx.args.get("journal_target", journal)
     if not journal or ctx.task is None:
         workspace(ctx)
         return Done("ok")
@@ -447,6 +431,11 @@ def git_branch(ctx, step):
         return Done("no target", note=f"{error}: set repositories.{ctx.engine.repository}.base to a branch, or to a glob that matches one")
     workspace(ctx, ctx.facts.wanted or target)
     return Done("ok", {"target": target})
+
+
+def git_pr_branch(ctx, step):
+    """The worktree of a PR's branch: no target to journal, unless the node's `journal_target` says so."""
+    return git_branch(ctx, step, journal=False)
 
 
 def make_epic_branch(ctx, epic):
@@ -660,7 +649,7 @@ def merge_under_lock(ctx, step, target, head):
     if plan.outcome == "already":
         return already_merged(ctx, step, target, head, plan.old, checkout)
     if plan.outcome == "busy":
-        notice(ctx, f"{step}: {CHECKOUT_BUSY}")
+        notice(ctx, f"{step}: checkout_busy")
         return Pending(f"{checkout} is not on {target} or has changes")
     if plan.outcome == "behind":
         return Done("behind", {"target": target, "old": plan.old}, head=head)
@@ -694,7 +683,7 @@ def already_merged(ctx, step, target, head, now, checkout):
 def git_recover(ctx, step, started):
     """A `merge locally` found started: the last `{old, new}` it recorded is looked at under the lock (`recover_merge`); `not applied` runs the step again."""
     begun = [e for e in started if "new" in e]
-    if ctx.do != "merge locally" or not begun:
+    if not begun:
         return None
     info = begun[-1]
     try:
@@ -730,13 +719,6 @@ def git_push_target(ctx, step):
         return Done("refused", {"target": target, "reason": str(error)}, head=ctx.facts.head)
     return Done("ok", {"remote_before": remote, "pushed": approved}, head=ctx.facts.head)
 
-
-GIT = {"checkout target": git_checkout_target, "review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup,
-       "merge locally": git_merge_locally, "push target": git_push_target, "epic branch": git_epic_branch}
-
-
-def git_run(ctx, step):
-    return GIT[step](ctx, step)
 
 
 # ---- code host actions
@@ -1054,26 +1036,19 @@ def host_post_review(ctx, step):
     return Done("ok", {"review": review}, head=pull.head)
 
 
-HOST = {"post review": host_post_review, "checks": host_checks, "open PR": host_open_pr, "merge": host_merge, RETARGET_STEP: host_retarget,
-        "reply in threads": host_reply, "resolve threads": host_resolve}
 
-
-def host_run(ctx, step):
-    return HOST[step](ctx, step)
-
-
-def host_recover(ctx, step, started):
-    if ctx.do == "checks":
-        return command_recover(ctx, step, started)
-    if ctx.do == "open PR" and ctx.facts.pr is not None:
+def open_pr_recover(ctx, step, started):
+    """An `open PR` found started: the PR is there, or the step runs again."""
+    if ctx.facts.pr is not None:
         return Done("ok", head=ctx.facts.head, note=f"found PR #{ctx.facts.pr}")
-    if ctx.do == "post review":
-        marker = marker_of(ctx, step)
-        mine = next((r for r in ctx.host.reviews_by(ctx.facts.pr, ctx.host.me()) if marker in r["body"]), None)
-        return Done("ok", {"review": str(mine["id"])}, head=mine["commit"], note="found the review") if mine else None
-    if ctx.do == "merge":
-        return merge_recover(ctx, step, started)
     return None
+
+
+def post_review_recover(ctx, step, started):
+    """A `post review` found started: the review carrying its marker is the one posted, or the step runs again."""
+    marker = marker_of(ctx, step)
+    mine = next((r for r in ctx.host.reviews_by(ctx.facts.pr, ctx.host.me()) if marker in r["body"]), None)
+    return Done("ok", {"review": str(mine["id"])}, head=mine["commit"], note="found the review") if mine else None
 
 
 def merge_recover(ctx, step, started):
@@ -1581,113 +1556,84 @@ def setup_recover(ctx, step, started):
 
 
 def command_node_of(ctx, step):
-    """The `command` node of a scheme `step` names, else None (the kind `command` is also that of `setup`)."""
+    """The `command` node of the scheme that `step` names."""
     found = ctx.flow.scheme.nodes.get(step) if isinstance(ctx.flow, SchemeFlow) else None
-    return found if found is not None and found.kind == "command" else None
+    if found is None or found.kind != "command":
+        raise ValueError(f"engine: {step!r} is no command node")
+    return found
 
 
 def command_step_run(ctx, step):
     from . import command_node          # it imports this module
-    node = command_node_of(ctx, step)
-    return command_node.run(ctx, node) if node else setup_run(ctx, step)
+    return command_node.run(ctx, command_node_of(ctx, step))
 
 
 def command_step_recover(ctx, step, started):
     from . import command_node
-    node = command_node_of(ctx, step)
-    return command_node.recover(ctx, node, started) if node else setup_recover(ctx, step, started)
+    return command_node.recover(ctx, command_node_of(ctx, step), started)
+
+
+def action_run(ctx, step):
+    """The node's action: the `run` of its `ACTIONS` entry (`ctx.do`), which reads `ctx.args`."""
+    return ACTIONS[ctx.do].run(ctx, step)
+
+
+def action_recover(ctx, step, started):
+    recover = ACTIONS[ctx.do].recover
+    return recover(ctx, step, started) if recover else None
 
 
 KINDS = {
     "command": Kind(command_step_run, command_step_recover),
     "role": Kind(role_run, role_recover, role_ready),
-    "git": Kind(git_run, git_recover),
-    "codehost": Kind(host_run, host_recover),
-    "tracker": Kind(tracker_run),
+    "action": Kind(action_run, action_recover),
     "ask": Kind(ask_run),
-}
-STEPS = {      # the only place step names live in code; a role is no entry (its kind is `role`)
-    "take task": StepSpec("tracker", takes=True),
-    "branch": StepSpec("git"),
-    SETUP: StepSpec("command", skip_if="no_setup", before_conflict=True, retries_failed=True),
-    REVIEW_CHECKOUT: StepSpec("git"),
-    "owner yes on review": StepSpec("ask", consumes="draft"),
-    "post review": StepSpec("codehost", approved_by="owner yes on review", consumes="draft", needs_host=("post_review",)),
-    "merge base": StepSpec("git", redo_while="base_ahead", until_delivered=True),
-    "push": StepSpec("git", approved_by="owner yes on push"),
-    "owner yes on push": StepSpec("ask"),
-    "inbox entry": StepSpec("ask"),         # a question with no answer to act on: the owner reads it and answers `seen`
-    "pr branch": StepSpec("git"),
-    "reply in threads": StepSpec("codehost", approved_by="owner yes on reply", consumes="replies", needs_host=("reply",)),
-    "resolve threads": StepSpec("codehost", approved_by="owner yes on resolve", consumes="replies", needs_host=("resolve",)),
-    "owner yes on reply": StepSpec("ask"),
-    "owner yes on resolve": StepSpec("ask"),
-    "checks": StepSpec("codehost", wait_while="checks_pending", needs_host=("checks",)),
-    "open PR": StepSpec("codehost", skip_if="pr", needs_host=("open_pr",)),
-    "merge": StepSpec("codehost", delivers=True, final=True, needs_host=("merge",)),
-    "merge locally": StepSpec("git", delivers=True, final=True, wait_while=CHECKOUT_BUSY),
-    "push target": StepSpec("git", approved_by="owner yes on push target"),
-    "owner yes on push target": StepSpec("ask", approves="target"),
-    "owner yes on merge": StepSpec("ask", auto_yes="merge_without_owner"),
-    "task status: done": StepSpec("tracker", skip_if="in_epic_branch"),
-    CLOSE: StepSpec("tracker", skip_if="in_epic_branch", closes_task=True),
-    "epic branch": StepSpec("git", skip_if="epic_branch_ready"),
-    "tasks status: done": StepSpec("tracker"),
-    "close tasks": StepSpec("tracker", closes_task=True),
-    **ENGINE_OWN,
 }
 
 
 @dataclass(frozen=True)
 class Action:
-    kind: str                   # the Kind of KINDS that readies it
+    kind: str                   # what it acts on: tracker | git | codehost | command
     run: object                 # (ctx, node) -> Done | Pending | Aborted; reads ctx.args
     recover: object = None      # (ctx, node, started) -> Done | Pending | None
-    needs_host: tuple = ()
-    approved_by: str = ""
-    consumes: str = ""
+    needs_host: tuple = ()      # the `CodeHost` methods it calls: a workflow listing it cannot be enabled for a host that lacks one
+    approved_by: str = ""       # the ask node that approves this write when the workflow lists it
+    consumes: str = ""          # the result field this action uses from the round's last role entry that has it
     results: frozenset = frozenset()
 
 
-def action(kind, run, name, *results, recover=None):
-    """An entry of `ACTIONS`: what STEPS says of the step of the same name (`needs_host`, `approved_by`, `consumes`) is copied, not written twice."""
-    spec = STEPS.get(name)
-    return Action(kind, run, recover, spec.needs_host if spec else (), spec.approved_by if spec else "", spec.consumes if spec else "", frozenset(results))
-
-
-def git_action(name, *results):
-    return action("git", GIT[name], name, *results, recover=git_recover)
-
-
-def host_action(name, *results):
-    return action("codehost", HOST[RETARGET_STEP if name == "retarget" else name], name, *results, recover=host_recover)
+def action(kind, run, *results, recover=None, needs_host=(), approved_by="", consumes=""):
+    """An entry of `ACTIONS`; `results` are the literals of every `Done` the function (and its helpers) can return."""
+    return Action(kind, run, recover, needs_host, approved_by, consumes, frozenset(results))
 
 
 _MERGE_BEHIND = ("behind", "changed")       # `epic_delivery` stops a delivering step with `changed`
-ACTIONS = {      # the actions a node's `do` names; `results` are the literals of every `Done` the function (and its helpers) can return
-    "set status": action("tracker", run_set_status, "set status", "ok"),
-    "close task": action("tracker", run_close, CLOSE, "ok"),
-    "split task": action("tracker", run_split, "split task", "ok"),
-    SETUP: action("command", setup_run, SETUP, "ok", "failed", recover=setup_recover),
-    "members": action("tracker", run_members, "members", "ok", "partial"),
-    "add tasks": action("tracker", run_add_tasks, "add tasks", "ok", "partial", "none"),
-    "branch": git_action("branch", "ok", "no target"),
-    "pr branch": git_action("pr branch", "ok", "no target"),
-    "checkout target": git_action("checkout target", "ok", "no target"),
-    "review checkout": git_action(REVIEW_CHECKOUT, "ok"),
-    "merge base": git_action("merge base", "ok"),
-    "push": git_action("push", "ok", "changed", "moved"),
-    "push target": git_action("push target", "ok", "changed", "diverged", "moved", "refused"),
-    "merge locally": git_action("merge locally", "ok", *_MERGE_BEHIND, "checkout not updated"),
-    "epic branch": git_action("epic branch", "ok", "no target"),
-    "cleanup": git_action("cleanup", "ok", KEPT),
-    "checks": host_action("checks", "none", "changed", "passed", "failed"),
-    "open PR": host_action("open PR", "ok"),
-    "merge": host_action("merge", "ok", "unchecked", "closed", "refused", *_MERGE_BEHIND),
-    "retarget": host_action("retarget", "ok"),
-    "post review": host_action("post review", "ok", "closed", "stale"),
-    "reply in threads": host_action("reply in threads", "ok", "closed", "stale"),
-    "resolve threads": host_action("resolve threads", "ok", "closed", "stale"),
+ACTIONS = {      # the actions a node's `do` names
+    "set status": action("tracker", run_set_status, "ok"),
+    "close task": action("tracker", run_close, "ok"),
+    "split task": action("tracker", run_split, "ok"),
+    SETUP: action("command", setup_run, "ok", "failed", recover=setup_recover),
+    "members": action("tracker", run_members, "ok", "partial"),
+    "add tasks": action("tracker", run_add_tasks, "ok", "partial", "none"),
+    "branch": action("git", git_branch, "ok", "no target"),
+    "pr branch": action("git", git_pr_branch, "ok", "no target"),
+    "checkout target": action("git", git_checkout_target, "ok", "no target"),
+    REVIEW_CHECKOUT: action("git", git_review_checkout, "ok"),
+    "merge base": action("git", git_merge_base, "ok"),
+    "push": action("git", git_push, "ok", "changed", "moved", approved_by="owner yes on push"),
+    "push target": action("git", git_push_target, "ok", "changed", "diverged", "moved", "refused", approved_by="owner yes on push target"),
+    "merge locally": action("git", git_merge_locally, "ok", *_MERGE_BEHIND, "checkout not updated", recover=git_recover),
+    "epic branch": action("git", git_epic_branch, "ok", "no target"),
+    "cleanup": action("git", git_cleanup, "ok", KEPT),
+    "checks": action("codehost", host_checks, "none", "changed", "passed", "failed", recover=command_recover, needs_host=("checks",)),
+    "open PR": action("codehost", host_open_pr, "ok", recover=open_pr_recover, needs_host=("open_pr",)),
+    "merge": action("codehost", host_merge, "ok", "unchecked", "closed", "refused", *_MERGE_BEHIND, recover=merge_recover, needs_host=("merge",)),
+    "retarget": action("codehost", host_retarget, "ok"),
+    "post review": action("codehost", host_post_review, "ok", "closed", "stale", recover=post_review_recover, needs_host=("post_review",),
+                          approved_by="owner yes on review", consumes="draft"),
+    "reply in threads": action("codehost", host_reply, "ok", "closed", "stale", needs_host=("reply",), approved_by="owner yes on reply", consumes="replies"),
+    "resolve threads": action("codehost", host_resolve, "ok", "closed", "stale", needs_host=("resolve",), approved_by="owner yes on resolve",
+                              consumes="replies"),
 }
 
 
@@ -1850,13 +1796,11 @@ def action_of(flow, node):
 
 
 def executor(ctx, node):
-    """The `Kind` that runs and recovers `node`, None when there is no such node; `ctx.do` and `ctx.args` are set for it.
-    An action of the registry is readied as the kind its entry names."""
+    """The `Kind` that runs and recovers `node`, None when there is no such node; `ctx.do` and `ctx.args` are set for it."""
     ctx.do, ctx.args = node, {}
     if found := action_of(ctx.flow, node):
         ctx.do, ctx.args = found
-        entry = ACTIONS[ctx.do]
-        return Kind(entry.run, entry.recover, KINDS[entry.kind].ready)
+        return KINDS["action"]
     kind = ctx.flow.node_kind(node)
     return KINDS[kind] if kind else None
 
@@ -1911,7 +1855,7 @@ def read(engine, ref, entries=None):
     works = works_on_of(engine, ref)
     facts = works.facts(engine, ref, entries or [])
     flow = workflow_of(engine, ref)
-    used = flow.reads("no_setup") if isinstance(flow, SchemeFlow) else SETUP in flow.steps
+    used = flow.reads("no_setup")
     if not used or not setup_command(engine):
         return facts
     return replace(facts, no_setup=False, setup_mark=setup_mark(engine, works, facts))
@@ -1974,9 +1918,11 @@ def journals_of(engine):
         if repository != engine.repository:
             continue
         try:
-            found.append((refs.of_name(engine.loaded, repository, name), Journal(repository, name, engine.state).read()))
+            ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal of no workflow of the settings
             continue
+        if runs_something(engine, ref):
+            found.append((ref, Journal(repository, name, engine.state).read()))
     return found
 
 
@@ -1989,7 +1935,7 @@ def branch_users(engine, branch):
 def worktree_keepers(engine, branch):
     """The references whose round on `branch` has begun and not ended: they keep its worktree, waiting included."""
     return [ref for ref, entries in journals_of(engine)
-            if begun(live := entries[last_ended(entries) + 1:]) and any(e.get("branch") == branch for e in live)]
+            if begun(live := entries[last_ended(entries) + 1:], workflow_of(engine, ref).on_end()) and any(e.get("branch") == branch for e in live)]
 
 
 @contextmanager

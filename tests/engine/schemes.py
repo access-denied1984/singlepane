@@ -2,11 +2,16 @@
 import json
 from dataclasses import replace
 
-from singlepane.engine import run, tags
+from singlepane.engine import run
 from singlepane.engine.scheme import Scheme, parse
 
 # step names the registry holds under another action: the node `do`es the action with these args
 DOES = {"take task": ("set status", {"status": "taken"}), "task status: done": ("set status", {"status": "done"})}
+ASKS = ("owner yes on review", "owner yes on push", "inbox entry", "owner yes on reply", "owner yes on resolve", "owner yes on push target",
+        "owner yes on merge")      # the step names a chain makes ask nodes
+TAGS = {"branch": ("target_journal",), "push": ("publishes", "head_made"), "review checkout": ("head_made",), "merge": ("delivers", "final"),
+        "merge locally": ("delivers", "final"), "worker": ("pr_summary",), "checks": ("pr_checks",), "reviewer": ("pr_review",), "take task": ("takes",),
+        "close task": ("closes",), "close tasks": ("closes",), "setup": ("retries",)}      # the tags a chain gives the node of such a name
 PASSES = {"worker": ("done",)}
 OWNER_ASK = ("yes",)
 
@@ -17,13 +22,13 @@ def _node(name, passes, per):
         node = {"kind": "action", "do": do, "args": args}
     elif name in run.ACTIONS:
         node = {"kind": "action", "do": name}
-    elif name in run.STEPS and run.STEPS[name].kind == "ask":
+    elif name in ASKS:
         node = {"kind": "ask"}
     else:
         node = {"kind": "role", "role": name}
     node["passes"] = list(passes.get(name) or PASSES.get(name) or (OWNER_ASK if node["kind"] == "ask" else ("ok",)))
-    if tags.OLD_TAGS.get(name):
-        node["tags"] = sorted(tags.OLD_TAGS[name])
+    if TAGS.get(name):
+        node["tags"] = sorted(TAGS[name])
     if per.get(name):
         node["per"] = list(per[name])
     return node

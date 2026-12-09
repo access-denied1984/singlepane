@@ -3,12 +3,10 @@ from types import SimpleNamespace
 
 from singlepane.engine import flow as flow_module
 from singlepane.engine import run, scheme_check, tags, works_on
-from singlepane.engine.decide import Workflow
-from tests.engine.golden import oracle
 from tests.engine.test_run import LOADED
 
 UNTAGGED = SimpleNamespace(tags=lambda node: frozenset())
-TASK = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
+TASK = run.flow_of_settings(LOADED, "task")
 
 
 def entry(step, result, **data):
@@ -41,7 +39,7 @@ def test_journalled_target_reads_the_target_journal_tag():
 
 
 def test_an_unlisted_tag_is_a_scheme_check_warning(monkeypatch):
-    assert set(tags.TAGS) >= {"target_journal", "publishes", "head_made", "delivers", "final", "pr_summary", "pr_checks", "pr_review", "code_host"}
+    assert set(tags.TAGS) >= {"target_journal", "publishes", "head_made", "delivers", "final", "pr_summary", "pr_checks", "pr_review", "code_host", "takes", "closes", "retries"}
     assert scheme_check._tags() is tags.TAGS
 
 
@@ -64,18 +62,6 @@ def test_report_counts_merged_by_the_delivers_tag():
     assert [m["ref"] for m in found["merged"]] == ["a/b#1", "a/b#2"]
     shipped = lambda ref: run.flow_of_settings(LOADED, "task").tags
     assert [m["ref"] for m in weekly({"a/b#1": [{**local, "step": "merge"}]}, shipped)["merged"]] == ["a/b#1"]
-
-
-def test_the_report_figures_are_unchanged_on_the_synthetic_task_journals():
-    from tests.engine.golden import corpus
-    by_ref = {f"a/b#{j.name}": [{**e, "at": AT} if e.get("at") == "<at>" else e for e in j.entries]
-              for j in corpus.synthetic_journals() if j.workflow == "task"}
-    found = weekly(by_ref, lambda ref: run.flow_of_settings(LOADED, "task").tags)
-    assert [m["ref"] for m in found["merged"]] == [f"a/b#{n}" for n in (
-        "checks-failed", "crash-merge-started", "epic-member-skips-statuses", "merge-behind", "owner-no", "push-moved", "review-no-go-twice",
-        "reviewer-limit-accept", "reviewer-limit-more", "threads-hold-merge", "usual")]
-    assert len(found["ended"]) == 16 and found["rounds"] == {"reviewer": 5, "worker": 7}
-    assert found["owner_answers"] == 32 and found["gave_up"] == []
 
 
 def test_pr_body_reads_by_tag():
@@ -114,10 +100,10 @@ def test_epics_delivering_and_finished_read_the_tags(monkeypatch):
     assert not epics.finished(ctx)
 
 
-def test_last_output_finds_a_codehost_node_by_its_kind(monkeypatch):
+def test_last_output_finds_a_codehost_node_by_its_action(monkeypatch):
     from singlepane.engine import epics, inbox
     kinds = {"publish": "codehost", "worker": "role", "gate": "git"}
-    flow = SimpleNamespace(node_kind=lambda node: kinds.get(node))
+    flow = SimpleNamespace(action_kind=lambda node: kinds.get(node, ""))
     monkeypatch.setattr(epics, "flow_of", lambda engine: flow)
     engine = SimpleNamespace(loaded=SimpleNamespace(names=lambda table: ["worker"]))
     entries = [entry("worker", "ok", replies=[]), entry("publish", "ok"), entry("gate", "ok")]

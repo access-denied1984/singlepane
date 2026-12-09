@@ -3,7 +3,7 @@ import pytest
 
 from singlepane.engine import interpret, scheme_check, settings
 from singlepane.engine.ports import Epic, Facts
-from tests.engine.golden.cases import e
+from tests.engine.cases import e
 
 FINDINGS = {"findings": [{"title": "t", "body": "b", "scenario": "s", "step": "a step"}]}
 WITH = Epic("10", "an epic", "open", "queue", body="intro\n\n## QA\n\n- a scenario\n")

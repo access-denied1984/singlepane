@@ -1,7 +1,7 @@
 """The `Flow` facade (C3): what the engine asks of a workflow, whatever it is made of.
 
-`run`, `inbox` and the daemon read a workflow only through these methods; `decide.Workflow` (the settings' `steps` list) implements them,
-a scheme-built flow will too. A `node` is a step name of the list (an action or a role); a `fact` is a key of `per.PER` or a Facts attribute.
+`run`, `inbox` and the daemon read a workflow only through these methods; `scheme_flow.SchemeFlow` implements them.
+A `node` is a node id of the scheme (an action, a role, an ask, ...); a `fact` is a key of `per.PER` or a Facts attribute.
 """
 from typing import Protocol, runtime_checkable
 
@@ -16,6 +16,7 @@ class Flow(Protocol):
     def decisions(self, facts: Facts, entries: list[dict]) -> list[Decision]: ...      # never empty
     def round_of(self, facts: Facts, entries: list[dict]) -> tuple[list[dict], End | None]: ...   # the entries of the round now, the End when none starts
     def node_kind(self, node: str) -> str | None: ...           # a key of `run.KINDS`; None: no such node
+    def action_kind(self, node: str) -> str: ...                # what the action node acts on (`run.Action.kind`: git, codehost, ...), "" for any other node
     def role_of_node(self, node: str) -> str: ...               # the role a role node runs, "" otherwise
     def per_facts(self) -> tuple[str, ...]: ...                 # the `per` facts any node lists
     def per_of(self, node: str) -> tuple[str, ...]: ...         # the `per` facts this node is listed under

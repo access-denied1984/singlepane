@@ -379,4 +379,4 @@ def test_the_shipped_workflow_and_role_are_in_the_settings():
     assert (loaded.value("workflows.pr review.again_when"), loaded.value("workflows.pr review.starts_when")) == ("head", "unreviewed")
     assert loaded.value("roles.pr reviewer.verdicts") == ["draft", "skip"] and loaded.value("roles.pr reviewer.writes_code") is False
     assert "pr review" in loaded.repository_value("o/r", "workflows")
-    assert run.STEPS["post review"].approved_by == "owner yes on review"
+    assert run.ACTIONS["post review"].approved_by == "owner yes on review"
