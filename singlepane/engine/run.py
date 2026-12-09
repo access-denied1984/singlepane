@@ -308,9 +308,10 @@ def run_split(ctx, node):
                 lambda part=part: ctx.tracker.task(part).status == ctx.tracker.statuses[PART_QUEUED])
     if failed:
         return Done("partial", {"tasks": parts, "failed": failed}, note=f"{len(failed)} writes of the split were not made")
-    reason = "split into " + ", ".join(f"#{part}" for part in parts)
+    said = "split into " + ", ".join(f"#{part}" for part in parts)       # for the note and the journal entry: the tracker is sent only the word of the setting
+    reason = ctx.loaded.repository_value(ctx.engine.repository, "close_reason")
     attempt("the split task closed", lambda: ctx.tracker.close(ctx.task.number, reason), lambda: ctx.tracker.task(ctx.task.number).state == "closed")
-    return Done("partial", {"tasks": parts, "failed": failed}, note="the split task was not closed") if failed else Done("ok", {"tasks": parts})
+    return Done("partial", {"tasks": parts, "failed": failed}, note=f"{said}; the split task was not closed") if failed else Done("ok", {"tasks": parts}, note=said)
 
 
 ADD_MARKER = "<!-- singlepane add-tasks {subject} {generation} {index} -->"      # in the body of the task of one finding: how a retry finds it
