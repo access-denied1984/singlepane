@@ -20,7 +20,8 @@ contract and the acceptance; the implementation inside the contract is yours.
 1. List the cases the acceptance implies (usual, boundaries, failures). Write a test for each, run it and see it
    fail.
 2. Write the code. Do not edit the tests to make them pass; change one only when a reviewer found a flaw in it.
-3. Run the affected tests after the last commit. Fix what fails.
+3. Run the affected tests after the last commit: `tools/test-affected --range <target>...HEAD`, where `<target>` is the
+   branch the work merges into (a project without that tool: the tests of the files you changed). Fix what fails.
 4. Commit with explicit paths and the trailer from the brief.
 5. On a review's findings: state the root cause of each, reread the module it is in, then fix, commit, rerun the
    affected tests and request the review again.

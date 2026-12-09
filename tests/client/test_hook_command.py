@@ -144,7 +144,7 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         root = self.project("p")
         self.connect(root)
         self.assertEqual(sorted(self.commands(root)), sorted([
-            "singlepane hook command-gate git-add wait", "singlepane hook output-gate claude",
+            "singlepane hook command-gate git-add wait test-run", "singlepane hook output-gate claude",
             "singlepane hook output-gate claude", "singlepane hook question-first", "singlepane hook rebuild-agents-md"]))
         self.assertIn("singlepane hook output-gate codex", self.commands(root, "hooks.json", ".codex"))
 
@@ -171,11 +171,21 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         self.assertFalse([c for c in commands if "playbook/hooks" in c])
         self.assertEqual(sum("command-gate" in c for c in commands), 1)
 
+    def test_reconnect_replaces_the_gate_line_without_test_run(self):
+        root = self.project("p")
+        path = root / ".claude" / "settings.local.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "singlepane hook command-gate git-add wait"}]}]}}))
+        self.connect(root)
+        self.assertEqual([c for c in self.commands(root) if "command-gate" in c],
+                         ["singlepane hook command-gate git-add wait test-run"])
+
     def test_committed_mode_writes_the_settings_files_a_project_keeps_in_git(self):
         root = self.project("p", hooks="committed")
         self.connect(root)
-        self.assertIn("singlepane hook command-gate git-add wait", self.commands(root, "settings.json"))
-        self.assertIn("singlepane hook command-gate git-add wait", self.commands(root, "hooks.json", ".codex"))
+        self.assertIn("singlepane hook command-gate git-add wait test-run", self.commands(root, "settings.json"))
+        self.assertIn("singlepane hook command-gate git-add wait test-run", self.commands(root, "hooks.json", ".codex"))
         self.assertFalse((root / ".claude" / "settings.local.json").exists())
 
     def test_acceptance_8_guards_refuse_git_add_dot_in_a_connected_project(self):
