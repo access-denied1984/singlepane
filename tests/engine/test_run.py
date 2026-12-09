@@ -21,6 +21,8 @@ from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
 from singlepane.engine.refs import Ref
+from singlepane.engine.scheme_flow import SchemeFlow
+from tests.engine import schemes
 from tests.engine.golden import oracle
 
 REPOSITORY = "demo"
@@ -455,9 +457,8 @@ def test_a_step_kind_is_a_registry_entry(tmp_path, monkeypatch):
     calls = []
     kind = run.Kind(run=lambda ctx, step: (calls.append(step), run.Done("ok"))[1])
     monkeypatch.setitem(run.KINDS, "ping", kind)
-    monkeypatch.setitem(run.STEPS, "ping", run.StepSpec("ping"))
-    flow = decide.Workflow("w", ("take task", "ping"), passes={"take task": frozenset({"ok"}), "ping": frozenset({"ok"})})
-    world, agent, engine = build(tmp_path, workflow=flow)
+    monkeypatch.setitem(run.ACTIONS, "ping", run.Action("ping", kind.run, results=frozenset({"ok"})))
+    world, agent, engine = build(tmp_path, workflow=flow("take task", "ping"))
     assert [label(engine_step(engine)) for _ in range(2)] == [("take task", "ok"), ("ping", "ok")]
     assert calls == ["ping"] and engine_step(engine).decision == End("done")
 
@@ -619,7 +620,7 @@ def command_engine(tmp_path, command, checks_from="command", script=None):
     from singlepane.engine.adapters.command_check import CommandCheck
     (tmp_path / "engine.toml").write_text(
         f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
-    world, agent, engine = build(tmp_path, script or SCRIPT)
+    world, agent, engine = build(tmp_path, script or SCRIPT, workflow=old_task(setup=True))
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     engine.command = CommandCheck(state=tmp_path / "commands")
     world.checks_result = "none"
@@ -802,12 +803,9 @@ def test_text_without_paths_is_unchanged():
 
 # ---- push is a step of its own (C7)
 
-def flow(*names, per=None, on=None, **more):
-    ok = frozenset({"ok"})
-    passes = {"worker": frozenset({"done"}), "owner yes on push": frozenset({"yes"}), "owner yes on reply": frozenset({"yes"})}
-    return decide.Workflow("w", names, on=on or {}, per=per or {}, passes={n: passes.get(n, ok) for n in names},
-                           rounds={"worker": 3}, specs={**{n: s for n, s in run.STEPS.items() if n in names},
-                                                        "owner yes on reply": run.StepSpec("ask")}, **more)
+def flow(*names, per=None, on=None, again_on="", **more):
+    """The linear scheme of `names` (tests/engine/schemes.py) as a flow over the live settings of the fakes."""
+    return SchemeFlow(schemes.linear("w", names, on=on, per=per, again_when=again_on, **more), settings.SettingsLive(LOADED, REPOSITORY), False)
 
 
 PUSHING = ("take task", "branch", "worker", "push")
