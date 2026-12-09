@@ -1,7 +1,6 @@
-"""Steps of the queue features, over the application layer (C3) and the fake world (C4). `scene` is shared with the other step modules."""
+"""Steps of the queue features, over the application layer (C3) and the fake world (C4). `scene` comes from conftest."""
 from types import SimpleNamespace
 
-import pytest
 from pytest_bdd import given, parsers, then, when
 
 from singlepane.engine import application, daemon
@@ -22,11 +21,6 @@ def serve(folder, verdicts=None):
 
 def journal(ctx, number):
     return Journal(REPOSITORY, number, ctx.folder / "state")
-
-
-@pytest.fixture
-def scene(tmp_path):
-    return SimpleNamespace(tmp=tmp_path / "scene", ctx=None, items=None, before=None, added=None)
 
 
 def rows_of(ctx):
@@ -95,7 +89,7 @@ def _label(scene):
     scene.ctx.daemon.poll()
 
 
-@when("the engine steps task 1 again")
+@when("the engine takes one more step of task 1")
 def _step(scene):
     scene.before = len(journal(scene.ctx, 1).read())
     scene.added = application.step_task(scene.ctx, f"{REPOSITORY}#1")["entries"]

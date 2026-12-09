@@ -42,11 +42,6 @@ def step_until_it_waits(scene):
     pytest.fail("task 1 did not settle in 40 steps")
 
 
-@pytest.fixture
-def scene(tmp_path):
-    return SimpleNamespace(tmp=tmp_path / "scene", ctx=None, starts=None)
-
-
 def reviewers_started(scene):
     return [start for start in scene.ctx.engine.agent.starts if start[:2] == ("reviewer", 1)]
 
