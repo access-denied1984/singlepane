@@ -580,6 +580,13 @@ on (`pytest-timeout`, in the `test` extra: reinstall it in an older environment)
 `@pytest.mark.timeout(<seconds>)`. The method is `signal`: it needs `SIGALRM`, and it cannot stop a call into C code
 that never checks for signals.
 
+The engine names no workflow, node, edge, interrupt or role of the shipped schemes outside its registries.
+`tests/engine/test_renamed_schemes.py` checks it by running: it replaces every such name of the shipped settings with a
+generated one (also the names inside conditions, such as `result('reviewer')`), runs a flow of each shipped scheme
+(`task`, `task local`, `epic`, `epic local`, `pr review`, `pr comments`) to its end with fake agents on both sets of names,
+and requires the same journal shape. A new literal of a shipped name in `decide` or `interpret` fails it; no test reads
+source text.
+
 The list of private names (`tests/test_deny_terms.py`) is not in the repository: it is the file `deny_terms.txt` in
 the machine folder (`~/.config/singlepane/`), one term per line,
 compared case-insensitively as substrings. `SINGLEPANE_DENY_TERMS=<file>` points to another file. A machine without
