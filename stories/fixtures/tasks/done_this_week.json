@@ -1,0 +1,37 @@
+{
+  "route": "GET /api/tasks",
+  "status": 200,
+  "schema": "81cbe2fd25f67c48baa0412a6f3792b0704018001449c1936cb501fa7376e053",
+  "body": [
+    {
+      "ref": "demo/app#15",
+      "title": "Fix the footer",
+      "step": "merge",
+      "state": "done",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": "https://example.com/pr/15",
+      "workflow": "task",
+      "id": "15",
+      "number": 15,
+      "epic": null,
+      "position": null,
+      "kind": "done"
+    },
+    {
+      "ref": "demo/app#16",
+      "title": "Tidy the strings",
+      "step": "merge",
+      "state": "done",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": null,
+      "workflow": "task",
+      "id": "16",
+      "number": 16,
+      "epic": null,
+      "position": null,
+      "kind": "done"
+    }
+  ]
+}

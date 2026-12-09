@@ -1,0 +1,37 @@
+{
+  "route": "GET /api/tasks",
+  "status": 200,
+  "schema": "81cbe2fd25f67c48baa0412a6f3792b0704018001449c1936cb501fa7376e053",
+  "body": [
+    {
+      "ref": "demo/app#13",
+      "title": "Speed up the report",
+      "step": "worker",
+      "state": "running",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": null,
+      "workflow": "task",
+      "id": "13",
+      "number": 13,
+      "epic": null,
+      "position": null,
+      "kind": "now"
+    },
+    {
+      "ref": "demo/app#14",
+      "title": "Fix the footer",
+      "step": "merge",
+      "state": "done",
+      "since": null,
+      "last_output": null,
+      "pr": "https://example.com/pr/14",
+      "workflow": "task",
+      "id": "14",
+      "number": 14,
+      "epic": null,
+      "position": null,
+      "kind": "done"
+    }
+  ]
+}

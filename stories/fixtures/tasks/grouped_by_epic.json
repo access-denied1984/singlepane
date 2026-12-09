@@ -1,0 +1,82 @@
+{
+  "route": "GET /api/tasks",
+  "status": 200,
+  "schema": "81cbe2fd25f67c48baa0412a6f3792b0704018001449c1936cb501fa7376e053",
+  "body": [
+    {
+      "ref": "demo/app#17",
+      "title": "Write the intro",
+      "step": "worker",
+      "state": "running",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": null,
+      "workflow": "task",
+      "id": "17",
+      "number": 17,
+      "epic": {
+        "ref": "demo/app#e-1",
+        "title": "Onboarding",
+        "done": 1,
+        "all": 3,
+        "read": true
+      },
+      "position": 1,
+      "kind": "now"
+    },
+    {
+      "ref": "demo/app#18",
+      "title": "Draw the first page",
+      "step": "worker",
+      "state": "queued",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": null,
+      "workflow": "task",
+      "id": "18",
+      "number": 18,
+      "epic": {
+        "ref": "demo/app#e-1",
+        "title": "Onboarding",
+        "done": 1,
+        "all": 3,
+        "read": true
+      },
+      "position": 2,
+      "kind": "queued"
+    },
+    {
+      "ref": "demo/app#19",
+      "title": "Review the plan",
+      "step": "worker",
+      "state": "running",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": null,
+      "workflow": "task",
+      "id": "19",
+      "number": 19,
+      "epic": {
+        "ref": "demo/app#e-2",
+        "read": false
+      },
+      "position": null,
+      "kind": "now"
+    },
+    {
+      "ref": "demo/app#20",
+      "title": "Stand-alone fix",
+      "step": "worker",
+      "state": "running",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": null,
+      "pr": null,
+      "workflow": "task",
+      "id": "20",
+      "number": 20,
+      "epic": null,
+      "position": null,
+      "kind": "now"
+    }
+  ]
+}

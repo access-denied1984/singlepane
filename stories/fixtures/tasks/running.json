@@ -1,0 +1,22 @@
+{
+  "route": "GET /api/tasks",
+  "status": 200,
+  "schema": "81cbe2fd25f67c48baa0412a6f3792b0704018001449c1936cb501fa7376e053",
+  "body": [
+    {
+      "ref": "demo/app#11",
+      "title": "Add the export button",
+      "step": "worker",
+      "state": "running",
+      "since": "2026-12-07T09:00:00Z",
+      "last_output": "Tests are green.",
+      "pr": null,
+      "workflow": "task",
+      "id": "11",
+      "number": 11,
+      "epic": null,
+      "position": null,
+      "kind": "now"
+    }
+  ]
+}

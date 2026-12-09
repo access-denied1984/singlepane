@@ -1,0 +1,22 @@
+{
+  "tasks": {
+    "Empty": [
+      "tasks/empty.json"
+    ],
+    "Running": [
+      "tasks/running.json"
+    ],
+    "AgentQuestion": [
+      "tasks/agent_question.json"
+    ],
+    "NowWithoutEnded": [
+      "tasks/now_without_ended.json"
+    ],
+    "DoneThisWeek": [
+      "tasks/done_this_week.json"
+    ],
+    "GroupedByEpic": [
+      "tasks/grouped_by_epic.json"
+    ]
+  }
+}
