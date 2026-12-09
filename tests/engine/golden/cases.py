@@ -1,4 +1,4 @@
-"""The CASES of the old `tests/engine/test_decide.py`, copied: facts and journals with the decision the old decider gave.
+"""The CASES of the old decider tests, copied: facts and journals with the decision the old decider gave.
 
 The decision classes are the frozen ones (`oracle.decide_frozen`), the facts types those of `ports`."""
 from singlepane.engine.ports import Facts, Task

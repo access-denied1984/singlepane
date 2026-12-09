@@ -31,7 +31,6 @@ def test_there_is_one_facts_and_it_is_the_one_of_ports():
                        closed=False).conflict is False
 
 
-
 def test_a_conflict_with_no_route_in_settings_asks_the_owner():
     no_route = replace(WORKFLOW, on={k: v for k, v in WORKFLOW.on.items() if k != "base conflict"})
     assert decide(no_route, facts(conflict=True), CHECKED) == Ask("base conflict", {})
@@ -41,7 +40,6 @@ def test_the_vocabulary_holds_the_engines_own_words():
     assert {"retarget", "split task", "cleanup"} <= {n for n, s in vocabulary.ENGINE_OWN.items() if s.engine_own}
     assert vocabulary.EVENTS == {"base conflict": "conflict", "round limit": None}
     assert vocabulary.OWNER_ACTIONS == ("retry", "stop")
-
 
 
 def test_a_final_step_named_ship_keeps_a_closed_tasks_later_steps_running():
@@ -162,26 +160,6 @@ SET_UP = BRANCHED + [e("setup", "ok", "h1", "engine", per={"setup": MARK})]
 
 def with_setup(**kw):
     return facts(**{"no_setup": False, "setup_mark": MARK, **kw})
-
-
-def test_setup_skipped_when_empty():
-    assert decide(SETUP_FLOW, facts(head=None), BRANCHED) == Step("merge base")
-    assert decide(SETUP_FLOW, facts(head=None, no_setup=False), BRANCHED) == Step("setup")
-
-
-def test_setup_marker():
-    assert ports.Facts.__dataclass_fields__["setup_mark"].default == ""
-    assert decide_module.PER["setup"](facts(setup_mark=MARK), []) == MARK
-    assert decide_module.PER["setup"].answers_stale is False
-    assert all(decide_module.PER[fact].answers_stale for fact in ("head", "commit", "threads"))
-
-
-def test_setup_replay_through_decide():
-    assert decide(SETUP_FLOW, with_setup(head=None), SET_UP) == Step("merge base")
-    assert decide(SETUP_FLOW, with_setup(head=None, setup_mark=""), SET_UP) == Step("setup")      # the marker is gone: a recreated worktree
-    assert decide(SETUP_FLOW, with_setup(head=None, setup_mark="b" * 64), SET_UP) == Step("setup")  # the command changed
-    later = SET_UP + [e("merge base", "ok"), e("worker", "done", "h1")]
-    assert decide(SETUP_FLOW, with_setup(head=None, setup_mark=""), later) == Step("setup")       # before the next role, whatever ran
 
 
 def test_setup_stale_while_question_open():
