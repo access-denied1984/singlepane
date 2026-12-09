@@ -128,6 +128,10 @@ page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a
 settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
 public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
 first_screen_ms = 500                               # the time budget of the reads of the Settings tab's first screen
+row_output_chars = 200                              # the most characters of a task's last output a row of the page's lists carries
+# What each page may take: the milliseconds of its reads and the KB of their answers (tests/test_page_budget.py holds the engine to them).
+budget_ms = {inbox = 500, tasks = 500, queue = 500, report = 500, settings = 500, providers = 500}
+budget_kb = {inbox = 100, tasks = 100, queue = 100, report = 100, settings = 100, providers = 100}
 
 # The Tailscale Funnel that carries the public listener to the internet (`singlepane engine funnel on|off|status`). Machine layer only.
 [funnel]

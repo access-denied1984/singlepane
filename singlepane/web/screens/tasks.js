@@ -49,9 +49,9 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
     return rows.length ? [el("ion-list", {}, rows.map((task) => item(task)))] : [el("p", { class: "muted" }, t("tasks.none_done"))];
   }
 
-  async function queue(list) {
-    const found = await SP.get("/api/queue");
-    const settings = await SP.get("/api/settings?section=queue");
+  const queueReads = () => Promise.all([SP.get("/api/queue?view=page"), SP.get("/api/settings?section=queue")]);
+
+  function queue(list, [found, settings]) {
     const queued = list.filter((task) => task.kind === "queued");
     const windows = (settings.sections.find((section) => section.path === "queue.schedule") || {}).value || [];
     const edit = (change) => guard(async () => { await SP.put("/api/queue", change); await refresh(); });
@@ -104,8 +104,11 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
   PAGES.tasks = {
     tab: "tasks", lists: true, title: () => t("page.tasks"),
     async render(root) {
-      const list = await SP.get("/api/tasks");
-      const body = view === "queue" ? await queue(list).catch(unread) : view === "done" ? done(list) : now(list);
+      const shown = view;
+      const reading = shown === "queue" ? queueReads().then((found) => ({ found }), (error) => ({ error })) : null;   // beside the tasks
+      const list = await SP.get("/api/tasks?view=page");
+      const queued = await reading;
+      const body = queued ? (queued.error ? unread(queued.error) : queue(list, queued.found)) : shown === "done" ? done(list) : now(list);
       root.replaceChildren(segment(view, { now: t("segment.now"), queue: t("segment.queue"), done: t("segment.done") }, (value) => { view = value; guard(() => PAGES.tasks.render(root)); }), ...body);
     },
   };
@@ -122,13 +125,16 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
       : message.state === "failed" ? el("div", { class: "msg bad" }, message.error || t("chat.failed"))
       : el("div", { class: "msg muted" }, message.state + "…")));
 
-  async function chat(root, ref) {
-    const list = state.messages[ref] = state.messages[ref] || [];
-    for (const [index, message] of list.entries()) {
-      if (message.state === "queued" || message.state === "sent") {
-        try { list[index] = await SP.get("/api/chat" + SP.ref(ref) + "&id=" + encodeURIComponent(message.id)); } catch (error) { /* shown on send */ }
-      }
+  const messagesOf = (ref) => (state.messages[ref] = state.messages[ref] || []);
+  // The messages still on their way are read again.
+  const reread = (ref) => Promise.all(messagesOf(ref).map(async (message, index) => {
+    if (message.state === "queued" || message.state === "sent") {
+      try { messagesOf(ref)[index] = await SP.get("/api/chat" + SP.ref(ref) + "&id=" + encodeURIComponent(message.id)); } catch (error) { /* shown on send */ }
     }
+  }));
+
+  function chat(root, ref) {
+    const list = messagesOf(ref);
     const text = el("input", { placeholder: t("chat.placeholder"), "data-chat": "" });
     const send = () => guard(async () => {
       if (!text.value.trim()) return;
@@ -148,7 +154,7 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
     if (asking(row)) return action(t("button.answer"), () => show("inbox"));
     if (row.kind === "queued" || row.state === "queued") {
       return action(t("button.top"), () => guard(async () => {
-        const found_ = await SP.get("/api/queue");
+        const found_ = await SP.get("/api/queue?view=page");
         const moved = [ref, ...found_.order.filter((one) => one !== ref)];
         await SP.put("/api/queue", byOrder(found_) ? { rows: moved } : { order: moved });
         await refresh();
@@ -164,7 +170,9 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
     async render(root, ref) {
       if (!ref) return root.replaceChildren(el("p", { class: "muted" }, t("pick.task")));
       if (ref !== taskRef) { taskRef = ref; taskView = "log"; }
+      const reading = taskView === "chat" ? reread(ref) : null;
       const found = await SP.get("/api/task" + SP.ref(ref));
+      await reading;
       footer(footerOf(found, ref), root);
       const row = found.row;
       const head = [
@@ -172,7 +180,7 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
         el("div", { class: "muted" }, t("history.step", { step: found.step || "—" }) + (row ? " · " + row.state : "")),
         row && row.epic ? el("div", { class: "muted" }, epicHeader(row.epic) + (row.position ? " · #" + row.position : "")) : null,
         found.pr ? el("a", { href: found.pr, target: "_blank", rel: "noopener" }, t("button.pr")) : null];
-      const body = taskView === "chat" ? await chat(root, ref) : logOf(found);
+      const body = taskView === "chat" ? chat(root, ref) : logOf(found);
       root.replaceChildren(...head.filter(Boolean), segment(taskView, { log: t("segment.log"), chat: t("segment.chat") }, (value) => { taskView = value; guard(() => PAGES.task.render(root, ref)); }), ...body);
     },
   };

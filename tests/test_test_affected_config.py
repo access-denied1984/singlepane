@@ -104,7 +104,7 @@ def test_data_read_at_run_time_runs_engine_and_client_whole(path):
 def test_a_web_file_runs_the_page_tests_only():
     found = plan("singlepane/web/app.js")
     assert "tests/engine/test_web_page.py" in found["engine"]
-    assert found["core"] == ["tests/test_package.py"]
+    assert sorted(found["core"]) == ["tests/test_package.py", "tests/test_page_budget.py"]
     assert set(found) == {"engine", "core", "deny-terms"}
 
 
@@ -124,7 +124,12 @@ def test_an_ignored_or_foreign_file_a_test_reads_still_selects_it(path, suite):
 @pytest.mark.parametrize("path, test", [
     ("plugins/singlepane/desktop/plugin.js", "tests/test_capacity_ui.py"),
     ("plugins/singlepane/desktop/plugin.js", "tests/test_controls_scope_ui.py"),
-    (".gitignore", "tests/test_package.py")])
+    (".gitignore", "tests/test_package.py"),
+    ("singlepane/web/app.js", "tests/test_page_budget.py"),
+    ("tests/engine/page_waves.js", "tests/test_page_budget.py"),
+    ("tests/engine/numbered.py", "tests/test_page_budget.py"),
+    ("tests/engine/test_daemon.py", "tests/test_page_budget.py"),
+    ("tests/engine/test_settings_sections.py", "tests/test_page_budget.py")])
 def test_a_file_a_core_test_reads_in_another_tree_runs_that_test(path, test):
     found = plan(path)
     assert "core" in found and (found["core"] is None or test in found["core"])
@@ -200,11 +205,18 @@ RECORDED_MERGES = {
 
 
 @pytest.mark.parametrize("merge", RECORDED_MERGES)
-def test_a_dry_run_of_a_recorded_merge_names_its_suites(merge):
+def test_a_dry_run_of_a_recorded_merge_names_its_suites(merge, tmp_path):
     if subprocess.run(["git", "cat-file", "-e", merge + "^2"], cwd=ROOT, capture_output=True).returncode:
         pytest.skip(f"merge {merge} is not in this clone")
+    then, tree = json.loads(json.dumps(CONFIG)), TOOL.CommitTree(str(ROOT), merge)
+    for rule in then["rules"]:              # the tool refuses a rule naming a test file that was written after the merge
+        if "files" in rule:
+            rule["files"] = [path for path in rule["files"] if not path.startswith("tests/") or tree.has(path)]
+    then["rules"] = [rule for rule in then["rules"] if rule.get("files") != []]
+    config = tmp_path / "test-affected.json"
+    config.write_text(json.dumps(then))
     done = subprocess.run([sys.executable, "tools/test-affected", "--dry-run", "--range", f"{merge}^1..{merge}",
-                           "--config", "tools/test-affected.json"], cwd=ROOT, capture_output=True, text=True)
+                           "--config", str(config)], cwd=ROOT, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     named = done.stdout.splitlines()[0].removeprefix("suites: ").split(", ")
     assert set(named) == RECORDED_MERGES[merge]
