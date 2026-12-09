@@ -41,7 +41,7 @@ terra = "gpt-6.1-terra"                  # the codex CLI refuses `terra` (HTTP 4
 # What the owner may do with every inbox entry besides its own options: `retry` runs the asked step again, `stop` ends the
 # task's workflow (the engine's own work on it is cleaned up). An option of the entry with the same name wins.
 [inbox]
-actions = ["retry", "stop"]
+actions = ["retry", "stop", "repin"]
 answer_wait = 30                 # seconds an answer waits for a running step of the task before it is refused as busy
 # An ask that is no question (a custom option id, a text over the bounds) still gets a button per option it names: the button
 # answers with this action or option of the entry, the option sent as the owner's own text. One the entry lacks: no such buttons.
