@@ -150,7 +150,7 @@ def test_refresh_reads_in_parallel():
     assert done.returncode == 0, done.stdout + done.stderr
     waves = json.loads(done.stdout.strip().splitlines()[-1])
     assert {name: len(found) for name, found in waves.items()} == dict.fromkeys(waves, 1), waves
-    for page, urls in PAGES.items():       # what the budgets time is what the page asks
+    for page, urls in PAGES.items():       # the reads the budgets count are what the page asks
         asked = sorted(url.replace("/api/report", "/api/report?*") for url in urls)
         assert sorted("/api/report?*" if url.startswith("/api/report") else url for url in waves[page][0]) == asked, page
     assert {"question", "settings-role", "task-chat"} <= set(waves)
