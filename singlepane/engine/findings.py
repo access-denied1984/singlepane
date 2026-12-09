@@ -5,9 +5,12 @@ the first 12 hex digits of the sha256 of the location, what was seen and why, sp
 `<prefix><marker>` (`finding-<marker>`), so the same finding is never entered twice: the journal is made once, under its lock, and holds the
 record in its second entry (the first names the workflow). The workflow is the enabled one that `works_on` findings and `starts_from` the
 `command` (`engine finding add`); the daemon finds its journals through the source `command` and steps them like any other reference.
+The source `file` reads a Markdown list (`findings.file`), one finding per item, `- file:line | what was seen | why it looks wrong`, and enters
+each the same way: a re-read enters nothing again. It feeds the enabled workflow that `works_on` findings and `starts_from` the `file`.
 """
 import hashlib
 import re
+from pathlib import Path
 from dataclasses import asdict, dataclass
 
 from . import refs
@@ -16,6 +19,8 @@ from .journal import Journal
 UNVERIFIED = "unverified"
 WORKS_ON = "finding"
 SOURCE = "command"
+FILE_SOURCE = "file"
+ITEM = re.compile(r"\s*[-*+]\s+(.*\S)\s*")      # an item of a Markdown list
 LOCATION = re.compile(r"[^:\s][^:]*:[1-9][0-9]*(-[1-9][0-9]*)?")      # file:line, or file:first-last
 _LABELS = (("Location", "location"), ("Seen", "seen"), ("Why it looks wrong", "why"), ("Status", "status"))
 
@@ -78,25 +83,43 @@ def record_of(entries):
     raise ValueError("the journal holds no finding")
 
 
-def workflow_of(loaded, repository):
-    """The enabled workflow that works on findings and takes them from the command (the settings allow one source to one workflow);
+def read_list(body):
+    """`(findings, bad)` of a Markdown list: each item `file:line | seen | why` is a finding; `bad` is `[(line number, reason)]` of the items
+    that are none. Text that is no item is passed over."""
+    found, bad = [], []
+    for number, line in enumerate(str(body).splitlines(), 1):
+        item = ITEM.fullmatch(line)
+        if item is None:
+            continue
+        parts = [part.strip() for part in item.group(1).split("|")]
+        try:
+            if len(parts) != 3:
+                raise ValueError("an item is `file:line | what was seen | why it looks wrong`")
+            found.append(make(*parts))
+        except ValueError as error:
+            bad.append((number, str(error)))
+    return found, bad
+
+
+def workflow_of(loaded, repository, source=SOURCE):
+    """The enabled workflow that works on findings and takes them from `source` (the settings allow one source to one workflow);
     ValueError when there is none."""
     for name in refs.enabled(loaded, repository):
-        if loaded.workflow_value(repository, name, "works_on") == WORKS_ON and loaded.workflow_value(repository, name, "starts_from") == SOURCE:
+        if loaded.workflow_value(repository, name, "works_on") == WORKS_ON and loaded.workflow_value(repository, name, "starts_from") == source:
             return name
-    raise ValueError(f"{repository} runs no workflow with works_on = \"finding\" and starts_from = \"command\": a finding has nowhere to go")
+    raise ValueError(f"{repository} runs no workflow with works_on = \"finding\" and starts_from = \"{source}\": a finding has nowhere to go")
 
 
-def enter(engine, finding):
+def enter(engine, finding, source=SOURCE):
     """`(Ref, entered)`: the finding's journal, made now (`entered`) or there already. The record is written once, under the journal's lock."""
     loaded, repository = engine.loaded, engine.repository
-    name = workflow_of(loaded, repository)
+    name = workflow_of(loaded, repository, source)
     prefix = loaded.workflow_value(repository, name, "prefix") or ""
     ref = refs.of_name(loaded, repository, f"{prefix}{marker(finding)}")
     if ref.workflow != name:
         raise ValueError(f"the reference {ref.text()} belongs to {ref.workflow}, not to {name}: give the workflows distinct prefixes")
     journal = Journal(repository, ref.name(), engine.state, first={"workflow": name, "source": "engine"})
-    entered = journal.append({"finding": asdict(finding), "marker": marker(finding), "source": SOURCE}, only_new=True)
+    entered = journal.append({"finding": asdict(finding), "marker": marker(finding), "source": source}, only_new=True)
     return ref, entered is not None
 
 
@@ -113,3 +136,23 @@ def of_command(engine, workflow, since):
         if ref.workflow == workflow:
             found.append((ref, ""))
     return found
+
+
+def list_path(engine):
+    """The Markdown file `findings.file` names (relative to the repository's `path` when it has one); None when none is set."""
+    value = engine.loaded.repository_value(engine.repository, "findings.file")
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    base = engine.loaded.value(f"repositories.{engine.repository}.path")
+    return path if path.is_absolute() or not base else Path(base).expanduser() / path
+
+
+def of_file(engine, workflow, since):
+    """Enters the findings of the Markdown list (once each: a re-read enters nothing again), then gives the journals of `workflow`.
+    No file set, or none there: nothing is entered. An item that is no finding is passed over."""
+    path = list_path(engine)
+    if path is not None and path.is_file():
+        for one in read_list(path.read_text())[0]:
+            enter(engine, one, FILE_SOURCE)
+    return of_command(engine, workflow, since)
