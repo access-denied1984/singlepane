@@ -1,4 +1,4 @@
-"""Steps of the report features, over the application layer (C3) and the fake world (C4); `scene` comes from workflow_steps."""
+"""Steps of the report features, over the application layer (C3) and the fake world (C4); `scene` comes from conftest."""
 from datetime import datetime, timedelta
 
 from pytest_bdd import given, parsers, then, when
@@ -16,9 +16,9 @@ def iso_week(day):
 @given("task 1 is merged after the owner's yes")
 def _merged(scene):
     reach_the_ask(scene)
-    application.answer_option(scene.ctx, inbox.qid_of(REFERENCE, journal(scene)), "yes", None)
+    application.answer_option(scene.ctx, inbox.qid_of(REFERENCE, journal(scene.ctx).read()), "yes", None)
     step_until_it_waits(scene)
-    assert any(entry.get("step") == "merge" and entry.get("result") == "ok" for entry in journal(scene))
+    assert any(entry.get("step") == "merge" and entry.get("result") == "ok" for entry in journal(scene.ctx).read())
 
 
 @when("the owner opens the report of this week")

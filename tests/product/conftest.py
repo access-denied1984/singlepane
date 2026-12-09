@@ -1,6 +1,7 @@
 """The spec's features run under pytest-bdd; the tags `@target`, `@live` and `@doc` keep an example out of the normal run."""
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,3 +40,9 @@ def pytest_make_collect_report(collector):
             report.result = []
             break
     return report
+
+
+@pytest.fixture
+def scene(tmp_path):
+    """What the steps of every area share: the folder, the context and what a step noted for a later one."""
+    return SimpleNamespace(tmp=tmp_path / "scene", ctx=None, items=None, before=None, added=None, starts=None)
