@@ -71,11 +71,6 @@ to = "@owner"
 """)      # a scheme workflow of the owner's own: a role, its failure route, and the ask the round limit opens
 
 
-def leaf(node, name):
-    """A leaf of a scheme node by name (the same words are the keys of the old workflow tables)."""
-    return getattr(node, name)
-
-
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
@@ -326,7 +321,7 @@ def test_per_names_a_fact_of_per_and_a_role_first_under_threads(home):
     with pytest.raises(settings.SettingsError, match="per: 'push' is no fact"):
         home.load()
     home.machine_layer('[workflows.own.nodes.worker]\nper = ["head", "commit"]\n')
-    assert leaf(home.load().scheme(None, "own").nodes["worker"], "per") == ("head", "commit")
+    assert home.load().scheme(None, "own").nodes["worker"].per == ("head", "commit")
 
 
 def test_again_when_starts_when_and_waits_name_what_exists(home):
@@ -346,8 +341,8 @@ def test_again_when_starts_when_and_waits_name_what_exists(home):
 
 def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_node(home):
     scheme = home.load().scheme(None, "task")
-    assert {n for n, node in scheme.nodes.items() if "head" in leaf(node, "per")} == {"reviewer", "checks", "owner yes on merge"}
-    assert {n for n, node in scheme.nodes.items() if "commit" in leaf(node, "per")} == {"push"}
+    assert {n for n, node in scheme.nodes.items() if "head" in node.per} == {"reviewer", "checks", "owner yes on merge"}
+    assert {n for n, node in scheme.nodes.items() if "commit" in node.per} == {"push"}
     assert [e.to for e in scheme.edges_from("push") if e.when == "result == 'moved'"] == ["worker"]
 
 
@@ -355,7 +350,7 @@ def test_passes_and_limits_are_settings(home):
     found = home.load()
     assert found.table("roles.reviewer")["passes"] == ["go"]
     scheme = found.scheme(None, "task")
-    assert leaf(scheme.nodes["checks"], "passes") == ("passed",)
+    assert scheme.nodes["checks"].passes == ("passed",)
     assert found.value("roles.worker.rounds") == 3
     assert {e.to for e in scheme.edges_from("base conflict: round limit")} >= {"worker"}       # the agent that resolves a conflict is a setting
     assert scheme.nodes["worker: round limit"].options == ("one more round", "stop")
