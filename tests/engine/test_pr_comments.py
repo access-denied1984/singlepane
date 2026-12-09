@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.engine.numbered import Numbered
+from tests.engine.pr_comments_trim import trimmed
 from singlepane.engine import refs, run, settings, works_on
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, IncompleteRead, Pr, Task, Thread
@@ -463,6 +464,17 @@ class FlowAgent:
 
     def result(self, handle): return self.f.done[handle]
 
+# The scheme of the repository's layer: the shipped one with nodes disabled (a layer changes one leaf, `disabled = true` removes an entry of a lower layer).
+REPO = 'repositories.demo.'
+WORKER_ONLY = trimmed(["pr branch", "worker", "reply in threads"], prefix=REPO, extra=(     # a worker in place of the fixer: the snapshot is taken by the first node under per.threads
+    f'[{REPO}workflows."pr comments".nodes."pr branch"]\nnext = "worker"\n'
+    f'[{REPO}workflows."pr comments".nodes.worker]\nkind = "role"\nrole = "worker"\nper = ["threads"]\nnext = "reply in threads"\n'
+    f'[{REPO}workflows."pr comments".nodes."reply in threads"]\nnext = "done"\n'))
+ASK_ON_REPLY_REMOVED = trimmed(drop=["owner yes on reply"], prefix=REPO,
+                               extra=f'[{REPO}workflows."pr comments".nodes.push]\nnext = "reply in threads"\n')
+BOTH_ASKS_REMOVED = trimmed(drop=["owner yes on reply", "owner yes on push"], prefix=REPO, extra=(
+    f'[{REPO}workflows."pr comments".nodes.checks]\nnext = "push"\n[{REPO}workflows."pr comments".nodes.push]\nnext = "reply in threads"\n'))
+
 
 def needing(flow):
     """The threads whose last comment is not mine: what a fixer started now has to answer."""
@@ -528,8 +540,7 @@ def test_a_comment_that_arrives_before_the_result_sends_the_round_back_to_the_fi
 
 
 def test_a_comment_that_arrives_before_the_result_acts_the_same_for_a_worker_in_place_of_the_fixer(tmp_path):
-    flow = Flow(tmp_path, '[repositories.demo.workflows."pr comments"]\nsteps = ["pr branch", "worker", "reply in threads"]\n'
-                          'per = { threads = ["worker", "reply in threads"] }\n')
+    flow = Flow(tmp_path, WORKER_ONLY)
     flow.script = {"worker": [("done", answers()), ("done", answers())]}
     flow.running = 1
     flow.say("t1")
@@ -605,8 +616,7 @@ def test_the_head_moving_before_the_replies_makes_them_stale_and_goes_back_to_th
 
 
 def test_with_the_ask_removed_a_head_change_just_before_the_reply_is_stale(tmp_path):
-    flow = Flow(tmp_path, '[repositories.demo.workflows."pr comments"]\nsteps = ["pr branch", "merge base", "fixer", "reviewer", "checks", '
-                          '"owner yes on push", "push", "reply in threads"]\n')
+    flow = Flow(tmp_path, ASK_ON_REPLY_REMOVED)
     flow.script = {"fixer": [("done", answers())] * 3, "reviewer": [("go", {})] * 3}
     flow.say("t1")
     flow.drive()
@@ -673,8 +683,7 @@ def test_a_comment_edited_after_the_snapshot_and_before_the_end_starts_the_next_
 
 
 def test_both_ask_steps_removed_the_workflow_runs_without_a_question(tmp_path):
-    flow = Flow(tmp_path, '[repositories.demo.workflows."pr comments"]\nsteps = ["pr branch", "merge base", "fixer", "reviewer", "checks", '
-                          '"push", "reply in threads"]\n')
+    flow = Flow(tmp_path, BOTH_ASKS_REMOVED)
     flow.script = {"fixer": [("done", answers())], "reviewer": [("go", {})]}
     flow.say("t1")
     outcome = flow.drive()
@@ -683,8 +692,7 @@ def test_both_ask_steps_removed_the_workflow_runs_without_a_question(tmp_path):
 
 
 def test_a_worker_in_place_of_the_fixer_replies_and_records_handled_the_same_way(tmp_path):
-    flow = Flow(tmp_path, '[repositories.demo.workflows."pr comments"]\nsteps = ["pr branch", "worker", "reply in threads"]\n'
-                          'per = { threads = ["worker", "reply in threads"] }\n')
+    flow = Flow(tmp_path, WORKER_ONLY)
     flow.script = {"worker": [("done", answers())]}
     flow.say("t1")
     outcome = flow.drive()
@@ -766,3 +774,48 @@ def test_pr_branch_asks_for_the_worktree_of_the_prs_branch_in_the_workflows_fold
     flow.say("t1")
     flow.step()
     assert flow.steps() == ["pr branch"] and flow.worktrees == [(BRANCH, "pr-12", "origin/main")]
+
+
+# ---- the shipped scheme: the snapshot of the comments is taken by the first node under per.threads, a role
+
+def test_the_shipped_scheme_is_a_scheme_whose_first_node_under_threads_is_the_fixer_role():
+    loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"))
+    assert loaded.is_scheme(None, "pr comments") and loaded.value("workflows.pr comments.start") == "pr branch"
+    scheme = loaded.scheme(None, "pr comments")
+    first, walked = "pr branch", []
+    while "threads" not in scheme.nodes[first].per:         # the first node of the walk from the start that is listed under threads
+        walked.append(first)
+        first = next(e.to for e in scheme.edges_from(first) if e.id == f"{first}: next")
+    assert (first, scheme.nodes[first].kind, walked) == ("fixer", "role", ["pr branch", "merge base"])
+    assert sorted(n for n, node in scheme.nodes.items() if "commit" in node.per) == ["checks", "owner yes on push", "reviewer"]
+    assert (loaded.value("workflows.pr comments.again_when"), loaded.value("workflows.pr comments.starts_when")) == ("threads", "needs_work")
+    assert loaded.value("workflows.pr comments.steps") is None
+
+
+def test_the_flow_replies_so_the_fixer_takes_the_snapshot_and_the_reviewer_takes_none(flow):
+    assert flow.engine.loaded.is_scheme(REPOSITORY, "pr comments") and run.workflow_of(flow.engine, flow.ref).replies()
+    flow.say("t1")
+    flow.drive()
+    started = {e["started"]: e for e in flow.entries() if "handle" in e and "started" in e}
+    assert started["fixer"]["snapshot"] == {"t1": {"t1-c1": flow.threads["t1"][0].updated}} and not started["reviewer"].get("snapshot")
+
+
+def test_an_unchanged_world_takes_every_step_exactly_once(flow):
+    flow.say("t1")
+    asked, outcome = flow.say_yes_until_settled()
+    taken = [e["step"] for e in flow.entries() if "step" in e]
+    assert taken == ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push",
+                     "owner yes on reply", "reply in threads", "cleanup"]
+    assert isinstance(outcome.decision, End) and asked == ["owner yes on push", "owner yes on reply"]
+
+
+def test_unseen_is_true_for_a_comment_no_run_of_a_role_in_the_round_was_shown():
+    from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
+    from singlepane.engine.fact_registry import fact
+    from singlepane.engine.replay import Replay
+    scheme = settings.load(None, machine_file=Path("/nonexistent/machine.toml")).scheme(None, "pr comments")
+    facts = Facts(None, None, "main", None, "none", False, needs_work=(("t1", "c1", "u1"),))
+    unseen = lambda entries: fact("unseen").read(Replay(scheme, entries, None), facts=facts)
+    assert unseen([]) is True
+    assert unseen([{"started": "fixer", "snapshot": {"t1": {"c1": "u1"}}}]) is False
+    assert unseen([{"started": "fixer", "snapshot": {"t1": {"c1": "u0"}}}]) is True      # the comment was edited after the snapshot

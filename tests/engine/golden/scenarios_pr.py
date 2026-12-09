@@ -95,9 +95,7 @@ def base_moved_on(w):
 
 
 CHECKS_AT_THE_HOST = '[repositories.demo.workflows."pr comments"]\nchecks_from = "codehost"\n'
-ASKED_AT_PUSH = '''[repositories.demo.workflows."pr comments".per]
-commit = ["reviewer", "checks"]
-'''
+ASKED_AT_PUSH = "".join(f'[repositories.demo.workflows."pr comments".nodes."{node}"]\nper = ["threads"]\n' for node in ("reviewer", "checks", "owner yes on push"))     # no node is tied to the commit
 TO_PUSH = (says(), SETTLE)                      # one comment: the fixer, the reviewer, the checks, the question before the push
 TO_REPLY = (*TO_PUSH, YES, SETTLE)              # the push, the question before the replies
 FINISHED = (*TO_REPLY, YES, SETTLE)             # the replies, the end
