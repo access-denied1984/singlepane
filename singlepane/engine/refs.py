@@ -29,12 +29,14 @@ class Ref:
 
 def workflow_names(loaded, repository):
     """The workflows of the settings and those a repository adds, in first-seen order."""
-    found = list(loaded.names("workflows"))
-    prefix = f"repositories.{repository}.workflows."
-    for path in loaded.values:
-        if path.startswith(prefix) and (name := path[len(prefix):].partition(".")[0]) not in found:
-            found.append(name)
-    return found
+    def find():
+        found = list(loaded.names("workflows"))
+        prefix = f"repositories.{repository}.workflows."
+        for path in loaded.values:
+            if path.startswith(prefix) and (name := path[len(prefix):].partition(".")[0]) not in found:
+                found.append(name)
+        return found
+    return list(loaded.derived(("workflow_names", repository), find))
 
 
 def enabled(loaded, repository):
@@ -74,6 +76,10 @@ def _check(loaded, repository, workflow):
 def prefixes(loaded, repository):
     """`{workflow: prefix}` of the repository's enabled workflows, checked: none repeats and none is a prefix of another non-empty one
     (a workflow that is not enabled may share a prefix with an enabled one: `task` and `task local`)."""
+    return dict(loaded.derived(("prefixes", repository), lambda: _prefixes(loaded, repository)))
+
+
+def _prefixes(loaded, repository):
     found = {}
     for workflow in workflow_names(loaded, repository):       # every workflow's own prefix is checked, enabled or not
         _check(loaded, repository, workflow)

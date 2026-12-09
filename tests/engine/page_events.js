@@ -23,7 +23,7 @@ function run(start, events) {
   const params = new Map(start.ref ? [["ref", start.ref]] : []);
   const SP = {
     hooks, params, ref: (ref) => "?ref=" + encodeURIComponent(ref),
-    get: async (path) => { requests.push(path.split("?")[0]); return path.startsWith("/api/task") && path !== "/api/tasks" ? { title: "t", history: [] } : path === "/api/queue" ? { order: [], tasks: [], mode: "always", parallel: 1 } : path === "/api/report" ? { merged: [], ended: [], rounds: {}, gave_up: [], owner_answers: 0 } : []; },
+    get: async (full) => { const path = full.split("?")[0]; requests.push(path); return path === "/api/task" ? { title: "t", history: [] } : path === "/api/queue" ? { order: [], tasks: [], mode: "always", parallel: 1 } : path === "/api/report" ? { merged: [], ended: [], rounds: {}, gave_up: [], owner_answers: 0 } : []; },
     post: async () => ({}), put: async () => ({}), del: async () => ({}),
     health: async () => ({ list_refresh: 10 }), offlineText: () => "", start: async () => {},
   };
