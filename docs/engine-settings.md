@@ -198,11 +198,15 @@ or `daemon.setup_timeout` seconds (shipped 600; the process group is killed) rec
 then the inbox says `setup: gave up`. A Stop during `setup` stops its process group before anything is cleaned up. The
 public listener shows `setup` and does not write it.
 
-## `qa`: what the QA roles walk
+## Result checks and `walk`: what the QA role walks
 
-`[qa]` (shipped values below; every layer may set any key, and `repositories.<r>.qa.<key>` wins for one repository):
+`roles.<r>.check` names the result check of a role: a key of the registry `CHECKS` (`singlepane/engine/checks.py`; shipped: `walk`, set on `qa`; the
+other roles have none). The check gives the `{qa}` part of the prompt, reads the report and owns the words `no scenario` (the role is not started)
+and `invalid verdict` (the report fails the check); the role's `verdicts` list them. `roles.<r>.tail_lines` (`qa`: 40) is how many last lines of a
+check command's output the prompt shows. A name that is no key of `CHECKS` is refused.
 
-- `roles` (`["qa"]`): the roles whose prompt gets the `{qa}` part. A role not listed gets nothing.
+`[walk]` is the table of the check `walk` (shipped values below; every layer may set any key, and `repositories.<r>.walk.<key>` wins for one repository):
+
 - `subject_tags.task` (`"@task-{number}"`), `subject_tags.epic` (`"@epic-{number}"`): the tag of the subject's scenarios; the
   key is the workflow's `works_on`. A workflow that works on neither reads no feature file.
 - `live_tag` (`"@live"`): a scenario of a feature file is walked when its tags hold both this and the subject's tag.
@@ -210,7 +214,7 @@ public listener shows `setup` and does not write it.
 - `preview_url` (`""`): a template with `{pr}`, `{branch}`, `{head}`. Empty, or a field with no value yet: "no preview".
 
 The `{qa}` part holds the scenarios (every one under `## QA` in the task's or epic's text, and the tagged ones of the
-feature files) as Gherkin, the last checks result of the head (for a command check also its command and the last 40 lines
+feature files) as Gherkin, the last checks result of the head (for a command check also its command and the last `tail_lines` lines
 of its output), the preview address and the shape of the verdict's `data`: the result of every `Then` step with its
 evidence, and a finding for each one that is `fail` or `not run`. When there is no scenario, or any source cannot be read or parsed, the role is not
 started and its step ends `no scenario`, with the reasons in `data.errors`.
@@ -260,7 +264,7 @@ none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epi
 `'QA' in sections`, an edge setting) to `checkout target`, then `qa`; any other epic goes straight to `epic status: done` and `close task`.
 
 - `checkout target` makes a detached worktree at the head of the target and journals it; `qa` walks that head. There is no epic branch,
-  so `{branch}` has no value here and a `qa.preview_url` naming it gives `no preview`; `{head}` is the target head. The worktree is removed at the end by `cleanup`.
+  so `{branch}` has no value here and a `walk.preview_url` naming it gives `no preview`; `{head}` is the target head. The worktree is removed at the end by `cleanup`.
 - `checks` (the repository's `check` command on that checkout) is off. Set `disabled = false` on the node `checks` and the edges
   `checkout target: checks` and `checks: not passed` to turn it on; a check that did not pass is what `qa` is told, not a stop.
 - `checkout target`, `checks`, `qa`, `qa again`, `epic status: done` and every ask count for the member set (`per = ["members"]`: each

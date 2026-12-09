@@ -1,4 +1,4 @@
-"""The check of a walk's report (C6): whether the data of a role in `qa.roles` covers the scenarios it was given.
+"""The check of a walk's report (C6): whether the data of a role in a role with `check = "walk"` covers the scenarios it was given.
 
 A step is matched by its text, whatever its whitespace, with the keyword `Then`; without it only when no step of another
 kind has the same text. Scenarios that share a name (rows of
@@ -6,9 +6,8 @@ one outline, the body and a feature file) are reported under it once, with a res
 """
 from collections import Counter
 
-from .qa_scenarios import Scenario
+from .scenarios import Scenario
 
-INVALID = "invalid verdict"
 PASS = "pass"
 UNMET = ("fail", "not run")
 _RESULTS = (PASS, *UNMET)

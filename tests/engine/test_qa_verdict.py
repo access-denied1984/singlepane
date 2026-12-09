@@ -1,9 +1,10 @@
-"""The QA verdict check (C6): what makes the data of a role in `qa.roles` an `invalid verdict`."""
+"""The QA verdict check (C6): what makes the data of a role with `check = "walk"` an `invalid verdict`."""
 import pytest
 
-from singlepane.engine import qa_verdict, run, settings
+from singlepane.engine import checks, run, settings
+from singlepane.engine.walk import verdict as qa_verdict
 from singlepane.engine.ports import Task
-from singlepane.engine.qa_scenarios import Scenario, Step
+from singlepane.engine.walk.scenarios import Scenario, Step
 from tests.engine import test_live_check as live_check
 from tests.engine import test_qa_prompt as prompt
 from tests.engine import test_run as base
@@ -108,7 +109,7 @@ def test_malformed_data_invalid(data):
 
 
 def reviewer_result(tmp_path, listed, data, body=prompt.BODY, verdict="go", change_body=None, extra=""):
-    """The journalled entry of a reviewer that answers `verdict` and `data`; `listed`: it is in `qa.roles`."""
+    """The journalled entry of a reviewer that answers `verdict` and `data`; `listed`: it has the walk check."""
     world = base.World(tmp_path)
     agent = live_check.EnvAgent(world, {"worker": [("done", {})], "reviewer": [(verdict, data)]})
     bodies = [body]
@@ -171,7 +172,7 @@ def hiding(tmp_path, value):
 
 def test_a_live_check_value_in_a_scenario_is_not_journalled(tmp_path):
     reviewer_result(tmp_path, True, WALK, extra=hiding(tmp_path, "calculator"))
-    walk = next(e["walk"] for e in base.journal(tmp_path).read() if "walk" in e)
+    walk = next(e["check"] for e in base.journal(tmp_path).read() if "check" in e)
     assert "calculator" not in str(walk) and "***" in str(walk)
 
 
@@ -180,5 +181,5 @@ def test_a_live_check_value_leaves_the_shape_of_the_walk(tmp_path, value):
     nothing = {"scenarios": [], "findings": []}
     entry = reviewer_result(tmp_path, True, nothing, extra=hiding(tmp_path, value))
     assert entry["result"] == "invalid verdict"
-    walk = next(e["walk"] for e in base.journal(tmp_path).read() if "walk" in e)
+    walk = next(e["check"] for e in base.journal(tmp_path).read() if "check" in e)
     assert [step["keyword"] for step in walk["scenarios"][0]["steps"]] == ["Given", "When", "Then"]

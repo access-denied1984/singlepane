@@ -1128,6 +1128,16 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "check": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The result check of the role: a key of the registry `CHECKS` (checks.py); unset: none."
+          },
+          "tail_lines": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "A role with a check that shows a command's output: how many of its last lines the prompt holds."
           }
         }
       }
@@ -1432,18 +1442,10 @@
         }
       }
     },
-    "qa": {
+    "walk": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "roles": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "description": "The roles whose prompt has the `{qa}` part and that do not start without a scenario."
-        },
         "subject_tags": {
           "type": "object",
           "additionalProperties": false,
@@ -1943,18 +1945,10 @@
               }
             }
           },
-          "qa": {
+          "walk": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "roles": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "description": "The roles whose prompt has the `{qa}` part and that do not start without a scenario."
-              },
               "subject_tags": {
                 "type": "object",
                 "additionalProperties": false,

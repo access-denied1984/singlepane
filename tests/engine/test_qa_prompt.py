@@ -1,4 +1,4 @@
-"""The `{qa}` part of a role's prompt, the settings `qa.*` and the result `no scenario` (run.py, C4, C5)."""
+"""The `{qa}` part of a role's prompt, the settings `walk.*` and the result `no scenario` (run.py, C4, C5)."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,34 +37,36 @@ def context(tmp_path, text="", subject=None, workflow="task", entries=(), tags=(
 
 
 def part(ctx, role="reviewer", folder=None):
-    return run.qa_text(ctx, role, run.qa_selection(ctx, role, folder or ctx.loaded.files[settings.MACHINE].parent))
+    return run.check_text(ctx, role, run.check_selection(ctx, role, folder or ctx.loaded.files[settings.MACHINE].parent))
 
 
-LISTED = '[qa]\nroles = ["reviewer"]\n'
+ROLE = '[roles.reviewer]\ncheck = "walk"\ntail_lines = 40\n'
+LISTED = ROLE + '[walk]\n'
 
 
 def test_shipped_settings(tmp_path):
     loaded = load(tmp_path)
-    assert loaded.value("qa.roles") == ["qa"]
-    assert loaded.value("qa.subject_tags.task") == "@task-{number}"
-    assert loaded.value("qa.subject_tags.epic") == "@epic-{number}"
-    assert loaded.value("qa.live_tag") == "@live"
-    assert loaded.value("qa.feature_paths") == ["product/**/*.feature"]
-    assert loaded.value("qa.preview_url") == ""
+    assert loaded.value("roles.qa.check") == "walk" and loaded.value("roles.qa.tail_lines") == 40
+    assert loaded.value("roles.reviewer.check") is None
+    assert loaded.value("walk.subject_tags.task") == "@task-{number}"
+    assert loaded.value("walk.subject_tags.epic") == "@epic-{number}"
+    assert loaded.value("walk.live_tag") == "@live"
+    assert loaded.value("walk.feature_paths") == ["product/**/*.feature"]
+    assert loaded.value("walk.preview_url") == ""
 
 
-@pytest.mark.parametrize("text", ['[qa]\npreview_url = "https://{number}.test"\n',
-                                  '[qa.subject_tags]\ntask = "@task-{id}"\n',
-                                  '[repositories.demo.qa]\npreview_url = "https://{pr"\n'])
+@pytest.mark.parametrize("text", ['[walk]\npreview_url = "https://{number}.test"\n',
+                                  '[walk.subject_tags]\ntask = "@task-{id}"\n',
+                                  '[repositories.demo.walk]\npreview_url = "https://{pr"\n'])
 def test_a_template_with_an_unknown_field_is_refused(tmp_path, text):
-    with pytest.raises(settings.SettingsError, match="qa"):
+    with pytest.raises(settings.SettingsError, match="walk"):
         load(tmp_path, text)
 
 
-def test_role_not_listed_gets_empty_qa_part(tmp_path):
+def test_role_without_a_check_gets_empty_qa_part(tmp_path):
     ctx = context(tmp_path, LISTED)
-    assert run.qa_selection(ctx, "worker", tmp_path) is None
-    assert run.qa_text(ctx, "worker", None) == ""
+    assert run.check_selection(ctx, "worker", tmp_path) is None
+    assert run.check_text(ctx, "worker", None) == ""
 
 
 def test_listed_role_gets_scenarios_checks_preview(tmp_path):
@@ -92,7 +94,7 @@ def test_listed_role_gets_the_verdict_contract(tmp_path):
                  "`pass` allows no step with `fail` or `not run`",
                  "every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`"):
         assert rule in found
-    assert run.qa_text(context(tmp_path, LISTED), "worker", None) == ""
+    assert run.check_text(context(tmp_path, LISTED), "worker", None) == ""
 
 
 def test_checks_of_another_head_are_not_shown(tmp_path):
@@ -109,7 +111,7 @@ def test_no_preview_when_a_field_of_the_template_has_no_value(tmp_path):
 
 
 def test_a_repository_overrides_the_table(tmp_path):
-    ctx = context(tmp_path, '[repositories.demo.qa]\nroles = ["reviewer"]\npreview_url = "https://own.test"\n')
+    ctx = context(tmp_path, ROLE + '[repositories.demo.walk]\npreview_url = "https://own.test"\n')
     assert "https://own.test" in part(ctx)
 
 
@@ -129,7 +131,7 @@ def test_a_feature_file_outside_the_worktree_is_not_read(tmp_path):
     work.mkdir()
     feature(tmp_path, "outside/x.feature", "task-7", "outside")
     ctx = context(tmp_path, LISTED + 'feature_paths = ["../outside/*.feature"]\n')
-    selection = run.qa_selection(ctx, "reviewer", work)
+    selection = run.check_selection(ctx, "reviewer", work)
     assert [s.name for s in selection.scenarios] == ["body walk"]
     assert any("../outside/*.feature" in error for error in selection.errors)
 
@@ -138,7 +140,7 @@ def test_a_feature_file_that_cannot_be_read_is_an_error(tmp_path):
     file = tmp_path / "work" / "product" / "bad.feature"
     file.parent.mkdir(parents=True)
     file.write_bytes(b"\xff\xfe\x00")
-    selection = run.qa_selection(context(tmp_path, LISTED), "reviewer", tmp_path / "work")
+    selection = run.check_selection(context(tmp_path, LISTED), "reviewer", tmp_path / "work")
     assert any("product/bad.feature" in error for error in selection.errors)
 
 
@@ -147,11 +149,11 @@ def test_subject_tag_uses_epic_template_for_epic(tmp_path):
     feature(work, "product/e.feature", "epic-5", "of-epic")
     feature(work, "product/t.feature", "task-5", "of-task")
     ctx = context(tmp_path, LISTED, subject=Epic("5", "e", "open", None, "u", ""), workflow="epic")
-    assert [s.name for s in run.qa_selection(ctx, "reviewer", work).scenarios] == ["of-epic"]
+    assert [s.name for s in run.check_selection(ctx, "reviewer", work).scenarios] == ["of-epic"]
 
 
 def reviewer_run(tmp_path, body):
-    """The task workflow up to the reviewer, which is listed in `qa.roles`; the task's body is `body`."""
+    """The task workflow up to the reviewer, which has `check = "walk"`; the task's body is `body`."""
     world = base.World(tmp_path)
     agent = base.Agent(world, base.SCRIPT)
 
@@ -189,6 +191,6 @@ def test_the_listed_role_is_started_with_the_part(tmp_path):
 
 def test_a_feature_path_that_glob_refuses_is_an_error(tmp_path):
     (tmp_path / "work").mkdir()
-    selection = run.qa_selection(context(tmp_path, LISTED + 'feature_paths = ["."]\n'), "reviewer", tmp_path / "work")
+    selection = run.check_selection(context(tmp_path, LISTED + 'feature_paths = ["."]\n'), "reviewer", tmp_path / "work")
     assert any(error.startswith(".: ") for error in selection.errors)
     assert [s.name for s in selection.scenarios] == ["body walk"]
