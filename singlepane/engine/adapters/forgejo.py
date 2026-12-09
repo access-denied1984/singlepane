@@ -231,12 +231,18 @@ class ForgejoTracker:
             made.append(child["number"])
         return made
 
-    def _create(self, title, body):
-        row, _ = self.http.send("POST", self._path("/issues"), {"title": title, "body": body})
+    def _create(self, title, body, labels=()):
+        ids = []
+        if labels:
+            known = {label["name"]: label["id"] for label in self._list("/labels")}
+            if missing := [name for name in labels if name not in known]:
+                raise GitHubError(f"Forgejo: the label {missing[0]!r} does not exist in {self.repo}; it is not created from here", reason="invalid")
+            ids = [known[name] for name in labels]
+        row, _ = self.http.send("POST", self._path("/issues"), {"title": title, "body": body, **({"labels": ids} if ids else {})})
         return row
 
-    def create_task(self, title, body):
-        return self._create(title, body)["number"]
+    def create_task(self, title, body, labels=()):
+        return self._create(title, body, labels)["number"]
 
     def attach(self, parent, child):
         """The parent line and the edge `split` writes, for an issue that exists; False when it has both. An issue is not

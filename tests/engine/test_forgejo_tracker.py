@@ -490,6 +490,19 @@ def test_create_task_same_title_makes_new():
     assert server.writes == [("POST", "/issues", {"title": title, "body": "again"})]
 
 
+def test_create_task_sends_the_label_ids():
+    tracker, server = served()
+    tracker.create_task("labelled", "text", ("status/done",))
+    assert server.writes == [("POST", "/issues", {"title": "labelled", "body": "text", "labels": [35]})]
+
+
+def test_create_task_with_an_unknown_label_writes_nothing():
+    tracker, server = served()
+    with pytest.raises(Exception, match="does not exist"):
+        tracker.create_task("labelled", "text", ("nope",))
+    assert server.writes == []
+
+
 def test_attach_existing():
     tracker, server = served()
     number = tracker.create_task("new part", "text")
