@@ -19,6 +19,7 @@ from dataclasses import replace
 from . import cel, journal_facts  # noqa: F401  (registers the journal facts)
 from .agent import FAILED
 from .decisions import Ask, End, Step, Wait
+from .entries import closing_token, token_of
 from .fact_registry import fact
 from .per import PER, entry_value
 from .replay import Live, replay  # noqa: F401  (Live is re-exported)
@@ -103,19 +104,14 @@ def active_tokens(scheme, facts, journal, live=None):
     return list(dict.fromkeys(getattr(d, "token", "") for d in decide(scheme, facts, journal, live)))
 
 
-def _mine(journal, token):
-    """The entries of one token; an entry without `token` is the main token's."""
-    return [x for x in journal if (x.get("token") if isinstance(x.get("token"), str) else "") == token]
-
-
 def _held(journal, token=""):
     """The question of the daemon or the guard (an `asked` entry) of `token` that no step or start has followed since, else None."""
-    for entry in reversed(_mine(journal, token)):
+    for entry in reversed(journal):
         if not isinstance(entry, dict):
             continue
-        if "step" in entry or "started" in entry:
+        if ("step" in entry or "started" in entry) and closing_token(entry) == token:
             return None
-        if "asked" in entry:
+        if "asked" in entry and token_of(entry) == token:
             return Ask(entry["asked"], dict(entry.get("options") or {}), token) if entry.get("source") in HELD else None
     return None
 

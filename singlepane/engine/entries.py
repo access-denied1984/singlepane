@@ -13,3 +13,8 @@ def role_of(entry: dict, roles: Iterable[str]) -> str | None:
 def token_of(entry: dict) -> str:
     """The token an entry belongs to: `""` is the main token."""
     return entry["token"] if isinstance(entry.get("token"), str) else ""
+
+
+def closing_token(entry: dict) -> str:
+    """The token whose question a `step` or `started` entry closes: its own, or `of`, which an owner's retry (it has no token) names."""
+    return entry["of"] if isinstance(entry.get("of"), str) else token_of(entry)

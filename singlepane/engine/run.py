@@ -1087,7 +1087,7 @@ def question(ctx, step, options, source="engine", **more):
     entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.flow, ctx.engine, ctx.facts, step), **marks_token(ctx), **more}
     if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.flow.per_facts() if fact != "head" and PER[fact].applies(ctx.facts)}:
         entry["per"] = per
-    own = [e for e in ctx.entries if entries_module.token_of(e) == getattr(ctx, "token", "")]
+    own = [e for e in ctx.entries if entries_module.closing_token(e) == getattr(ctx, "token", "")]
     asked = [i for i, e in enumerate(own) if "asked" in e]
     if asked:
         last = own[asked[-1]]
