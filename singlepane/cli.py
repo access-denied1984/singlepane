@@ -2029,7 +2029,7 @@ def run_engine_answer(args):
             return 2
         from .engine import daemon
         if daemon.running(engine.state):        # the daemon moves the task on, under its queue
-            qid = inbox.qid_of(ref.text(), inbox.journal_of(engine, ref).read())
+            qid = inbox.sole_qid(ref.text(), inbox.journal_of(engine, ref).read())
             if qid is None:
                 raise inbox.AnswerError(f"nothing is asked of the owner on {args.reference}")
             inbox.answer_qid(engine, qid, args.option, args.text)

@@ -1325,7 +1325,7 @@ class Daemon:
     def still_open(self, qid):
         reference, _, _ = qid.rpartition("@")
         repository, _, name = reference.rpartition("#")
-        return inbox.qid_of(reference, Journal(repository, name, self.state).read()) == qid
+        return qid in inbox.qids_of(reference, Journal(repository, name, self.state).read())
 
     def drop_notifier(self):
         """Forget the notifier (a new one is built on the next pass); a poll thread of the old one is told to stop."""

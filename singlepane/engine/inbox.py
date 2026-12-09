@@ -1,6 +1,7 @@
 """The owner's inbox: `engine inbox`, `engine answer <reference> <option> [text]`, `engine chat <reference>`.
 
-No second store: an entry is the last `asked` entry of a reference's journal (written by run.py) with no step or start recorded after it.
+No second store: an entry is an `asked` entry of a reference's journal (written by run.py) with no step or start of its token recorded after
+it; the branches of a fork each have their own, named by its qid.
 It shows the task, the question (`asked`: a step, or `<step>: round limit`), the options, the PR and the last output of a
 role, read from the journal and the facts.
 
@@ -13,6 +14,7 @@ import fcntl
 import json
 import re
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -90,6 +92,8 @@ class Item:
     kind: str = "question"              # "question", "merge" (a step of kind `ask` that delivers) or "notice" (a daemon's entry of journal 0)
     reason: str | None = None           # why a role's ask is no question
     custom: tuple = ()                  # the `Custom` options of such an ask
+    branch: str = ""                    # the token of the fork's branch that asks; "" for the main token
+    qid: str = ""                       # the question's id; "" for a row that asks nothing
 
 
 QUESTION_KEYS = ("question", "text", "ask", "prompt")
@@ -270,6 +274,40 @@ def open_ask(entries):
     return None
 
 
+def _open(entries):
+    """`[(index, entry)]` of the open questions, oldest first: per token the last `asked` entry that no step or start of that token has
+    followed. The owner's stop closes every one; the end of a round closes those of the branches."""
+    found = {}
+    for index, entry in enumerate(entries):
+        if entry.get("action") == STOP:
+            found.clear()
+        elif "ended" in entry:
+            found = {token: one for token, one in found.items() if not token}
+        elif "step" in entry or "started" in entry:
+            found.pop(entries_module.closing_token(entry), None)
+        elif "asked" in entry:
+            found[entries_module.token_of(entry)] = (index, entry)
+    return sorted(found.values(), key=lambda one: one[0])
+
+
+def open_asks(entries):
+    """Every open question's `asked` entry, oldest first (see `_open`)."""
+    return [entry for _, entry in _open(entries)]
+
+
+def qids_of(ref, entries):
+    """`<ref>@<k>` of every open question, `k` the absolute index of its `asked` entry among `entries`."""
+    return [f"{ref}@{index}" for index, _ in _open(entries)]
+
+
+def sole_qid(ref, entries):
+    """The qid an answer by reference means, None when nothing is asked; `AnswerError` when several questions are open."""
+    found = qids_of(ref, entries)
+    if len(found) > 1:
+        raise AnswerError(f"several questions are open: {', '.join(found)}")
+    return found[0] if found else None
+
+
 def open_notice(entries):
     """The last `notice` entry (a step waiting on a fact, e.g. a busy checkout) that no step or start has followed, else None. It asks nothing: it
     holds no step, and the next step entry hides it."""
@@ -317,13 +355,8 @@ def held(asked):
 
 
 def qid_of(ref, entries):
-    """`<ref>@<k>`, `k` the absolute index of the open question among `entries`; None when nothing is asked."""
-    for index in range(len(entries) - 1, -1, -1):
-        if "step" in entries[index] or "started" in entries[index]:
-            return None
-        if "asked" in entries[index]:
-            return f"{ref}@{index}"
-    return None
+    """The qid of the latest open question, None when nothing is asked."""
+    return next(reversed(qids_of(ref, entries)), None)
 
 
 def step_of(asked):
@@ -410,33 +443,34 @@ def kind_of(asked):
     return "merge" if spec is not None and spec.kind == "ask" and spec.auto_yes else "question"
 
 
-def item_of(engine, ref, entries, read=None):
-    """The entry of an open question; with `read` (see `facts_of`) nothing is read from the tracker or the code host."""
-    asked = open_ask(entries)
-    if asked is None:
-        return None
-    question = asked_question(engine.loaded, entries, asked)
-    reason, custom = unreadable_of(engine.loaded, entries, asked, options_of(engine, ref, asked))
-    more = {"question": question, "recommended": recommended_of(workflow_of(engine, ref), asked, question), "kind": kind_of(asked),
-            "reason": reason, "custom": custom}
-    if refs.idle(engine.loaded, engine.repository, ref, entries):       # not stepped: nothing is read from the code host for it
-        return Item(ref.text(), ref.id, ref.name(), asked["asked"], options_of(engine, ref, asked), None,
-                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref), **more)
-    facts, pr = facts_of(engine, ref, entries, read)
-    if facts is None:
-        return Item(ref.text(), ref.id, f"{ref.name()} ({NOT_READ})", asked["asked"], options_of(engine, ref, asked), None,
-                    asked.get("shows") or last_output(engine, entries), asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref), **more)
-    if facts.closed:
-        return None
-    return Item(ref.text(), ref.id, facts.title, asked["asked"],
-                options_of(engine, ref, asked), pr.url if pr else None, asked.get("shows") or last_output(engine, entries),
-                asked.get("head"), ref.workflow, api_json.number_of(engine.loaded, ref),
-                *((facts.mention.author, facts.mention.body, facts.mention.url) if facts.mention else ()), **more)
+def items_of(engine, ref, entries, read=None):
+    """The entries of the open questions of `ref`, oldest first; with `read` (see `facts_of`) nothing is read from the tracker or the code host."""
+    found = _open(entries)
+    if not found:
+        return []
+    idle = refs.idle(engine.loaded, engine.repository, ref, entries)       # not stepped: nothing is read from the code host for it
+    facts, pr = (None, None) if idle else facts_of(engine, ref, entries, read)
+    if facts is not None and facts.closed:
+        return []
+    title = ref.name() if idle else f"{ref.name()} ({NOT_READ})" if facts is None else facts.title
+    mention = (facts.mention.author, facts.mention.body, facts.mention.url) if facts is not None and facts.mention else ()
+    items = []
+    for index, asked in found:
+        token, options = entries_module.token_of(asked), options_of(engine, ref, asked)
+        own = [e for e in entries if entries_module.token_of(e) in ("", token)] if token else entries     # a branch does not show another's
+        question = asked_question(engine.loaded, entries, asked)
+        reason, custom = unreadable_of(engine.loaded, entries, asked, options)
+        items.append(Item(ref.text(), ref.id, title, asked["asked"], options, pr.url if pr else None,
+                          asked.get("shows") or last_output(engine, own), asked.get("head"), ref.workflow,
+                          api_json.number_of(engine.loaded, ref), *mention, question=question,
+                          recommended=recommended_of(workflow_of(engine, ref), asked, question), kind=kind_of(asked), reason=reason,
+                          custom=custom, branch=token, qid=f"{ref.text()}@{index}"))
+    return items
 
 
 def find(engine, ref, read=None):
-    """The inbox entry of reference `ref`, or None when nothing is asked of the owner."""
-    return item_of(engine, ref, journal_of(engine, ref).read(), read)
+    """The inbox entry of the latest question of reference `ref`, or None when nothing is asked of the owner."""
+    return next(reversed(items_of(engine, ref, journal_of(engine, ref).read(), read)), None)
 
 
 def listing(state, engine_of, read=None):
@@ -445,7 +479,7 @@ def listing(state, engine_of, read=None):
     items = []
     for repository, name in Journal.all(state, notices=True):
         entries = Journal(repository, name, state).listed()
-        asked = open_ask(entries)
+        asks = open_asks(entries)
         if name != NOTICES and (engine := engine_of(repository)) is not None:
             try:
                 idle = refs.idle(engine.loaded, repository, (found := refs.of_name(engine.loaded, repository, name)), entries)
@@ -454,7 +488,7 @@ def listing(state, engine_of, read=None):
             if idle and begun(live := entries[last_ended(entries) + 1:]) and not any(e.get("action") == STOP for e in live):
                 items.append(Item(found.text(), found.id, found.name(), idle, [], None, "", None, found.workflow,
                                   api_json.number_of(engine.loaded, found)))     # shown once; the open question below stays answerable
-        if not asked and name != NOTICES and open_notice(entries):
+        if not asks and name != NOTICES and open_notice(entries):
             if (engine := engine_of(repository)) is not None:
                 try:
                     ref = refs.of_name(engine.loaded, repository, name)
@@ -463,10 +497,12 @@ def listing(state, engine_of, read=None):
                 if item := notice_item(engine, ref, entries, read):
                     items.append(item)
             continue
-        if not asked:
+        if not asks:
             continue
         if name == NOTICES:     # the daemon's own notice (it belongs to no reference): nothing to look up, `seen` is its one answer
-            items.append(Item(f"{repository}#{NOTICES}", NOTICES, "daemon", asked["asked"], [SEEN], None, asked.get("reason", ""), None, kind="notice"))
+            asked, reference = asks[-1], f"{repository}#{NOTICES}"
+            items.append(Item(reference, NOTICES, "daemon", asked["asked"], [SEEN], None, asked.get("reason", ""), None, kind="notice",
+                              qid=qid_of(reference, entries)))
             continue
         engine = engine_of(repository)
         if engine is None:
@@ -475,19 +511,20 @@ def listing(state, engine_of, read=None):
             ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal no workflow of the settings names: nothing to ask
             continue
-        if item := item_of(engine, ref, entries, read):
-            items.append(item)
+        items += items_of(engine, ref, entries, read)
     return items
 
 
 def render(items):
     lines = []
+    asked = Counter(item.reference for item in items if item.qid)
     for item in items:
-        lines += [f"{item.reference}  {item.title}", f"  asked: {item.step}", f"  options: {', '.join(item.options) or 'none'}",
+        lines += [f"{item.reference}  {item.title}", *([f"  branch: {item.branch}"] if item.branch else []), f"  asked: {item.step}", f"  options: {', '.join(item.options) or 'none'}",
                   *([f"  not a question: {item.reason}"] if item.reason else []),
                   f"  pr: {item.pr or 'none'}", f"  last output: {item.output or 'none'}",
                   *([f"  from: {item.author}", f"  text: {item.text}", f"  url: {item.url}"] if item.text else []),
-                  f"  answer: singlepane engine answer {item.reference} <option> [text]"]
+                  f"  question: {item.qid} (several are open: answer it by this id, in the inbox page or the bot)"
+                  if item.qid and asked[item.reference] > 1 else f"  answer: singlepane engine answer {item.reference} <option> [text]"]
     return lines
 
 
@@ -523,7 +560,7 @@ def stale_fact(engine, ref, asked, entries):
 
 
 def under_question(engine, qid, write):
-    """The one path of an answer: under the task's step lock, `write(ref, entries)` runs only when `qid` is still the open question and
+    """The one path of an answer: under the task's step lock, `write(ref, entries, asked)` runs only when `qid` is still an open question and
     its facts are still the ones it recorded, then the daemon is woken. `AnswerError("already answered")` when `qid` is not open."""
     from . import daemon        # the daemon imports this module
     reference, _, _ = qid.rpartition("@")
@@ -535,12 +572,13 @@ def under_question(engine, qid, write):
         raise AnswerError(f"{qid!r} is not a question of {engine.repository}")
     journal = journal_of(engine, ref)
     with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
-        if qid_of(ref.text(), journal.read()) != qid:
-            raise AnswerError("already answered")
         entries = journal.read()
-        if (changed := stale_fact(engine, ref, open_ask(entries), entries)) is not None:
+        asked = dict(zip(qids_of(ref.text(), entries), open_asks(entries))).get(qid)
+        if asked is None:
+            raise AnswerError("already answered")
+        if (changed := stale_fact(engine, ref, asked, entries)) is not None:
             raise AnswerError(f"stale: {changed} changed")
-        write(ref, entries)
+        write(ref, entries, asked)
     daemon.wake(engine.state, ref.text())
 
 
@@ -570,20 +608,19 @@ def see_notice(engine, qid, option):
 
 
 def answer_qid(engine, qid, option, text=None):
-    """The one path of an answer (API, bot, CLI): recorded only when `qid` is still the open question (see `under_question`)."""
+    """The one path of an answer (API, bot, CLI): recorded only when `qid` is still an open question (see `under_question`)."""
     try:
         if parse_qid(qid)[1] == NOTICES:
             return see_notice(engine, qid, option)
     except ValueError:
         raise AnswerError(f"{qid!r} is not a question of {engine.repository}") from None
-    under_question(engine, qid, lambda ref, entries: record(engine, ref, option, text))
+    under_question(engine, qid, lambda ref, entries, asked: record(engine, ref, option, text, asked))
 
 
 def record_choice(engine, qid, option_id, text):
     """The answer to a role's structured question (the `answer_qid` path): the option `option_id`, or the owner's own `text`, goes to the
     role as a retry of its step with the choice as data. `BadOption` when `option_id` is none of the question's options."""
-    def write(ref, entries):
-        asked = open_ask(entries)
+    def write(ref, entries, asked):
         question = asked_question(engine.loaded, entries, asked)
         if question is None:
             raise AnswerError(f"{asked['asked']!r} holds no question with options")
@@ -595,20 +632,20 @@ def record_choice(engine, qid, option_id, text):
             raise AnswerError("an answer needs an option or a text")
         data = {**({"option": chosen.id, "label": chosen.label} if chosen else {}), **({"text": text} if text else {})}
         step = node_of(asking_flow(engine, ref, entries), asked)
-        journal_of(engine, ref).append({"step": step, "result": RETRY, "action": RETRY, "head": asked.get("head"), "source": "owner", "data": data})
+        journal_of(engine, ref).append({"step": step, "result": RETRY, "action": RETRY, "head": asked.get("head"), "source": "owner", "data": data,
+                                        **_of(asked)})
     under_question(engine, qid, write)
 
 
 def record_custom(engine, qid, key):
     """The answer by the `Custom` button `key` (the `answer_qid` path): its action with its text. `BadOption` when the ask has no such button."""
-    def write(ref, entries):
-        asked = open_ask(entries)
+    def write(ref, entries, asked):
         _, custom = unreadable_of(engine.loaded, entries, asked, options_of(engine, ref, asked))
         chosen = next((c for c in custom if c.key == key), None)
         if chosen is None:
             keys = [c.key for c in custom]
             raise BadOption(f"{key!r} is not an option of the question (options: {', '.join(keys) or 'none'})", keys)
-        record(engine, ref, chosen.action, chosen.text)
+        record(engine, ref, chosen.action, chosen.text, asked)
     under_question(engine, qid, write)
 
 
@@ -635,18 +672,25 @@ def stop_task(engine, ref):
 
 
 def answer(engine, ref, option, text=None):
-    """Answer the open question of reference `ref` (through `answer_qid`) and run one step; its `Outcome`."""
-    qid = qid_of(ref.text(), journal_of(engine, ref).read())
+    """Answer the one open question of reference `ref` (through `answer_qid`) and run one step; its `Outcome`."""
+    qid = sole_qid(ref.text(), journal_of(engine, ref).read())
     if qid is None:
         raise AnswerError(f"nothing is asked of the owner on {ref.text()}")
     answer_qid(engine, qid, option, text)
     return run.step(engine, ref)
 
 
-def record(engine, ref, option, text=None):
-    """Write the owner's answer into the journal of `ref` (the daemon, when one runs, moves the workflow on)."""
+def _of(asked):
+    """What an owner's retry of a branch's question says: whose it answers (it has no token: it acts on the task)."""
+    token = entries_module.token_of(asked)
+    return {"of": token} if token else {}
+
+
+def record(engine, ref, option, text=None, asked=None):
+    """Write the owner's answer to the question `asked` (None: the latest open one) into the journal of `ref` (the daemon, when one runs,
+    moves the workflow on)."""
     journal = journal_of(engine, ref)
-    asked = open_ask(journal.read())
+    asked = asked or next(reversed(open_asks(journal.read())), None)
     if asked is None:
         raise AnswerError(f"nothing is asked of the owner on {ref.text()}")
     options = options_of(engine, ref, asked)
@@ -655,7 +699,8 @@ def record(engine, ref, option, text=None):
     data = {"text": text} if text else None
     if option not in own_options(workflow_of(engine, ref), asked):       # an action of the settings
         step = node_of(asking_flow(engine, ref, journal.read()), asked)
-        entry = {"step": step, "result": option, "action": option, "head": asked.get("head"), "source": "owner"}
+        entry = {"step": step, "result": option, "action": option, "head": asked.get("head"), "source": "owner",
+                 **(_of(asked) if option == RETRY else {})}
     elif isinstance(asked["options"], dict) and asked["options"]:      # an ask of the settings: `<step>: <result>`, or a bare event
         step, _, result = asked["asked"].partition(": ")
         entry = {"step": step, "answer": option, "head": asked.get("head"), "source": "owner"}
@@ -663,6 +708,8 @@ def record(engine, ref, option, text=None):
             entry["result"] = result
     else:                                                   # the step's (or the ask node's) own result is the answer
         entry = {"step": asked["asked"], "result": option, "head": asked.get("head"), "source": "owner"}
+    if "action" not in entry and (token := entries_module.token_of(asked)):      # the answer is the branch's own result
+        entry["token"] = token
     if asked.get("commit") is not None:                      # the answer counts for that local commit only
         entry["commit"] = asked["commit"]
     if asked.get("per"):                                     # and for the values of the workflow's `per` facts it was asked at

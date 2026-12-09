@@ -49,7 +49,7 @@ def choices(found):
 
 
 def item(found, qid):
-    return {"qid": qid, "kind": found.kind, "choices": choices(found), "ref": found.reference, "title": found.title, "step": found.step, "options": list(found.options),
+    return {"qid": qid, "kind": found.kind, "choices": choices(found), "ref": found.reference, "branch": null(found.branch), "title": found.title, "step": found.step, "options": list(found.options),
             "pr": null(found.pr), "output": null(found.output), "head": null(found.head),
             "workflow": found.workflow, "id": found.id, "number": found.number,
             "question": question(found.question), "recommended": found.recommended,
@@ -75,11 +75,4 @@ def items(state, engine_of, read=None):
     """The `ItemJson`s of every open question of a task under `state` (`engine_of(repository)`: its engine, None to skip;
     `read(reference)`: its stored `Entry`, so that nothing is read from the host)."""
     from . import inbox         # the inbox imports run, which is no business of the shapes above
-    from .journal import Journal
-    out = []
-    for found in inbox.listing(state, engine_of, read):
-        repository = found.reference.rpartition("#")[0]
-        qid = inbox.qid_of(found.reference, Journal(repository, found.reference.rpartition("#")[2], state).listed())
-        if qid:
-            out.append(item(found, qid))
-    return out
+    return [item(found, found.qid) for found in inbox.listing(state, engine_of, read) if found.qid]
