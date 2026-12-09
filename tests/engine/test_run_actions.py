@@ -202,13 +202,13 @@ def test_checkout_head_is_run_head(tmp_path, monkeypatch, world):   # noqa: F811
 
 
 def test_qa_part_shows_the_check_of_the_checkout_head(tmp_path, monkeypatch, world):   # noqa: F811
-    from singlepane.engine.qa_scenarios import Selection
+    from singlepane.engine.walk.scenarios import Selection
     h = remote_epic(tmp_path, monkeypatch, world, CHECK + (COMMAND_EPIC,))
     done, ctx = checkout(h)
     ctx.do = "checks"
     run.ACTIONS["checks"].run(ctx, "checks")
     run.record(ctx, "checks", run.Done("passed", {"command": "true", "tail": "all fine"}, head=done.data["head"]))
-    text = run.qa_text(epic_ctx(h), "qa", Selection())
+    text = run.check_text(epic_ctx(h), "qa", Selection())
     assert "Checks of this head: passed" in text and "Command: true" in text and "all fine" in text
 
 

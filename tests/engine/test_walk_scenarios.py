@@ -1,7 +1,7 @@
-"""The scenario reader (singlepane/engine/qa_scenarios.py): which Gherkin scenarios a task's QA walks."""
+"""The scenario reader (singlepane/engine/walk/scenarios.py): which Gherkin scenarios a task's QA walks."""
 import pytest
 
-from singlepane.engine.qa_scenarios import Scenario, Selection, Step, select
+from singlepane.engine.walk.scenarios import Scenario, Selection, Step, select
 
 SUBJECT = "@subj"
 LIVE = "@live"

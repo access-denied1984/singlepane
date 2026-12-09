@@ -18,6 +18,7 @@ from ..accounts.governor import CREDITS
 from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS
+from .checks import CHECKS
 from .skills import SKILL_SETS
 from .vocabulary import MERGE_METHODS, MERGE_VIA
 
@@ -102,6 +103,14 @@ QUESTIONS = Table({
     "always_owner": Leaf("list", empty=True, description="The kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says."),
 })
 
+def _declared(spec):
+    """The settings table a registry entry of `checks.CHECKS` declares: a dict of `name: (kind, empty, description)` or of a sub-table."""
+    return Table({name: _declared(item) if isinstance(item, dict) else Leaf(item[0], empty=item[1], description=item[2]) for name, item in spec.items()})
+
+
+# One table per result check, named as the check (`[walk]`, `repositories.<r>.walk`): what its registry entry declares (docs/engine-settings.md, "walk").
+CHECK_TABLES = {name: _declared(entry.SETTINGS) for name, entry in CHECKS.items()}
+
 # `repository_defaults.findings` and `repositories.<r>.findings`: how the findings of a repository are found and decided (docs/engine-settings.md, "findings").
 FINDINGS = Table({
     "sources": Leaf("list", description="The sources the findings are found in: keys of the registry `SOURCES` that yield `finding` (shipped `command`)."),
@@ -115,17 +124,6 @@ FINDINGS = Table({
     "queue_at_once": Leaf("bool", description="true: a finding that is entered is queued at once; false: it waits for the owner."),
 })
 
-# `[qa]` and `repositories.<r>.qa`: what the roles in `roles` are told to walk (docs/engine-settings.md, "qa").
-QA = Table({
-    "roles": Leaf("list", empty=True, description="The roles whose prompt has the `{qa}` part and that do not start without a scenario."),
-    "subject_tags": Table({
-        "task": Leaf("str", description="The tag of a task's scenarios in the feature files: {number} is the task's."),
-        "epic": Leaf("str", description="The tag of an epic's scenarios in the feature files: {number} is the epic's."),
-    }),
-    "live_tag": Leaf("str", description="The tag a scenario of a feature file has besides the subject's to be walked."),
-    "feature_paths": Leaf("list", empty=True, description="Globs of the feature files, relative to the worktree."),
-    "preview_url": Leaf("str", empty=True, description="The address of the preview: {pr}, {branch} and {head}; empty: no preview."),
-})
 
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
@@ -308,6 +306,8 @@ SPEC = Table({
         "passes": Leaf("list"),
         "rounds": Leaf("int", minimum=1),
         "skills": Leaf("list", empty=True),             # the practices the role is told to load (names in the skill set)
+        "check": Leaf("str", description="The result check of the role: a key of the registry `CHECKS` (checks.py); unset: none."),
+        "tail_lines": Leaf("int", minimum=1, description="A role with a check that shows a command's output: how many of its last lines the prompt holds."),
     })),
     "providers": Each(Table({
         "kind": _text(enum=("subscription", "api_key", "local")),
@@ -365,7 +365,7 @@ SPEC = Table({
         "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
-    "qa": QA,
+    **CHECK_TABLES,
     "repository_defaults": Table({      # the shipped value of each key a repository may set; `repositories.<name>.<key>` wins
         "forgejo": Table({"parent_line": Leaf("str", description="The body line that names a task's epic on Forgejo, whole: {number} is the epic's number (shipped `Part of #{number}`).")}),
         "webhooks": Table({name: Leaf("bool", description=f"true: the repository's {label} webhook is on (`engine webhook on`); the daemon then polls it only every `daemon.webhook_poll_interval`.")
@@ -436,8 +436,8 @@ SPEC = Table({
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
         "questions": QUESTIONS,
+        **CHECK_TABLES,
         "findings": FINDINGS,
-        "qa": QA,
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
@@ -800,18 +800,18 @@ class Settings:
     def fail(self, path, message, repository=None):
         raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
 
-    def check_qa_templates(self):
-        """The templates of a `qa` table hold only the fields the engine fills."""
+    def check_check_templates(self):
+        """The templates of a check's table hold only the fields its registry entry fills; a role names a check that exists."""
         for path in self.values:
             parts = self.segments[path]
             table = parts[2:] if parts[0] == "repositories" else parts
-            if table[:2] == ("qa", "subject_tags"):
-                allowed = {"number"}
-            elif table == ("qa", "preview_url"):
-                allowed = {"pr", "branch", "head"}
-            else:
-                continue
-            self.check_fields(path, allowed)
+            entry = CHECKS.get(table[0]) if table else None
+            if entry is not None and ".".join(table[1:]) in entry.TEMPLATES:
+                self.check_fields(path, entry.TEMPLATES[".".join(table[1:])])
+        for role in self.names("roles"):
+            name = self.value(f"roles.{role}.check")
+            if name and name not in CHECKS:
+                self.fail(f"roles.{role}.check", f"names {name!r}, which is no result check (known: {', '.join(CHECKS)})")
 
     def check_fields(self, path, allowed):
         """The names of the placeholders of the template at `path`, all of them in `allowed`."""
@@ -979,7 +979,7 @@ class Settings:
     def check(self):
         """What refers to something else: a workflow's steps and `on`, a role's models; the templates, the schedule."""
         self.check_templates()
-        self.check_qa_templates()
+        self.check_check_templates()
         self.check_base_order()
         self.check_works_on()
         self.check_findings()

@@ -39,7 +39,6 @@ When the task ends (any `End`), the engine's own work on it is cleaned up once (
 import fcntl
 import hashlib
 import json
-import string
 import types
 import uuid
 from contextlib import contextmanager
@@ -48,7 +47,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, epics, guard, probe, processes, providers, qa_scenarios, qa_verdict, refs, settings, settings_view, skills, targets
+from . import agents, checks, epics, guard, probe, processes, providers, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
@@ -1220,99 +1219,24 @@ def live_check_env(ctx, role):
     return found
 
 
-NO_SCENARIO = "no scenario"       # a role of `qa.roles` was not started: there is nothing to walk, or the scenarios cannot be read
-QA_TAIL_LINES = 40
+def role_check(ctx, role):
+    """The registry entry of the result check `roles.<role>.check` names, or None."""
+    name = ctx.loaded.value(f"roles.{role}.check")
+    return checks.CHECKS[name] if name else None
 
 
-def qa_value(ctx, key):
-    """`repositories.<r>.qa.<key>`, else `qa.<key>`."""
-    return ctx.loaded.value(f"repositories.{ctx.engine.repository}.qa.{key}", ctx.loaded.value(f"qa.{key}"))
+def check_selection(ctx, role, folder):
+    """What the check of `role` reads to start it (the items it checks); None for a role with no check."""
+    check = role_check(ctx, role)
+    return check.select(ctx, role, folder) if check else None
 
 
-def feature_files(folder, patterns):
-    """`({path: text}, errors)` of the files in `folder` that match `patterns`; nothing outside the folder is read."""
-    root, found, errors = Path(folder).resolve(), {}, []
-    for pattern in patterns:
-        if Path(pattern).is_absolute() or ".." in Path(pattern).parts:
-            errors.append(f"{pattern}: a feature path stays inside the worktree")
-            continue
-        try:
-            matches = sorted(Path(folder).glob(pattern))
-        except ValueError as error:
-            errors.append(f"{pattern}: not a usable pattern: {error}")
-            continue
-        for file in matches:
-            name = file.relative_to(folder).as_posix()
-            if not file.is_file():
-                continue
-            if not file.resolve().is_relative_to(root):
-                errors.append(f"{name}: links outside the worktree")
-                continue
-            try:
-                found[name] = file.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeDecodeError) as error:
-                errors.append(f"{name}: cannot be read: {error.__class__.__name__}")
-    return found, errors
-
-
-def qa_selection(ctx, role, folder):
-    """The scenarios `role` walks, read from the subject's body and the worktree `folder`; None for a role not in `qa.roles`."""
-    if role not in qa_value(ctx, "roles"):
-        return None
-    works_on = ctx.loaded.workflow_value(ctx.engine.repository, ctx.flow.name, "works_on")
-    template = qa_value(ctx, f"subject_tags.{works_on}")       # none for what has no scenarios of its own in the feature files
-    features, errors = feature_files(folder, qa_value(ctx, "feature_paths")) if template else ({}, [])
-    tag = template.format(number=subject_id(ctx.subject)) if template else ""
-    found = qa_scenarios.select(ctx.subject.body if ctx.subject else "", features, tag, qa_value(ctx, "live_tag"))
-    found.errors[:0] = errors
-    return found
-
-
-def gherkin_text(scenario):
-    steps = ("\n".join(f"{'  ' if i == 0 else '    '}{line}" for i, line in enumerate(f"{step.keyword} {step.text}".split("\n")))
-             for step in scenario.steps)
-    return "\n".join([f"# from {scenario.source}", f"Scenario: {scenario.name}", *steps])
-
-
-def walk_of(selection, hidden):
-    """The scenarios a role is started with, as its start journals them: its report is checked against these. The `hidden` values are
-    masked in the names, sources and step texts only: the keys and keywords are what `walked` and the check read."""
-    def masked(text):
-        return settings_view.redact_all(text, hidden)
-
-    return {"scenarios": [{"name": masked(s.name), "source": masked(s.source),
-                           "steps": [{"keyword": step.keyword, "text": masked(step.text)} for step in s.steps]}
-                          for s in selection.scenarios]}
-
-
-def walked(walk):
-    """The scenarios of a journalled `walk_of`."""
-    return [qa_scenarios.Scenario(s["name"], s["source"], [qa_scenarios.Step(**step) for step in s["steps"]])
-            for s in walk["scenarios"]]
-
-
-def preview_address(ctx):
-    """`qa.preview_url` filled in, or "no preview": it is empty, or a field it names has no value yet."""
-    template = qa_value(ctx, "preview_url")
-    values = {"pr": ctx.facts.pr, "branch": ctx.branch, "head": ctx.facts.head}
-    named = {name for _, name, _, _ in string.Formatter().parse(template) if name is not None}
-    if not template or any(values[name] is None for name in named):
-        return "no preview"
-    return template.format(**values)
-
-
-def qa_text(ctx, role, selection):
+def check_text(ctx, role, selection):
     """The `{qa}` part of the prompt of `role` (empty without a `selection`)."""
     if selection is None:
         return ""
     entry = pr_body_text.last(ctx.flow, ctx.entries, "pr_checks", ctx.facts.head) if ctx.facts.head else {}
-    data = entry.get("data") or {}
-    checks = f"Checks of this head: {entry.get('result') or 'none recorded'}\n"
-    if data.get("command"):
-        tail = "\n".join(str(data.get("tail") or "").splitlines()[-QA_TAIL_LINES:])
-        checks += f"Command: {data['command']}\nLast lines of its output:\n{tail}\n"
-    scenarios = "\n\n".join(map(gherkin_text, selection.scenarios))
-    return f"\nScenarios to walk:\n\n{scenarios}\n\n{checks}Preview: {preview_address(ctx)}\n"
+    return role_check(ctx, role).prompt(ctx, selection, entry, ctx.loaded.value(f"roles.{role}.tail_lines"))
 
 
 def role_prompt(ctx, role, folder, selection=None):
@@ -1325,7 +1249,7 @@ def role_prompt(ctx, role, folder, selection=None):
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
-                         qa=qa_text(ctx, role, selection),
+                         qa=check_text(ctx, role, selection),
                          **words)
 
 
@@ -1385,10 +1309,9 @@ def role_run(ctx, step):
     snapshot = snapshot_of(ctx, role)
     try:
         env = live_check_env(ctx, role)
-        selection = qa_selection(ctx, role, folder)
-        if selection is not None and (selection.errors or not selection.scenarios):       # nothing is started
-            errors = selection.errors or [f"no scenario found: none under `## QA` and none in the feature files for {ctx.ref.text()}"]
-            return Done(NO_SCENARIO, {"errors": errors}, ctx.facts.head)
+        selection = check_selection(ctx, role, folder)
+        if selection is not None and (errors := role_check(ctx, role).refusal(ctx, selection)):       # nothing is started
+            return Done(role_check(ctx, role).NONE, {"errors": errors}, ctx.facts.head)
         prompt = role_prompt(ctx, role, folder, selection)
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
@@ -1399,7 +1322,7 @@ def role_run(ctx, step):
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
-                        **({"walk": walk_of(selection, list(env.values()))} if selection else {}),
+                        **({"check": role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
                         **({"per": bound} if bound else {})})        # known before the agent exists
     try:
         ctx.agent.start(role, ctx.model, folder, prompt,
@@ -1483,8 +1406,9 @@ def role_recover(ctx, step, started):
             verdict, data = "changed", moved
     if isinstance(info.get("snapshot"), dict) and isinstance(data, dict) and isinstance(data.get("replies"), dict):
         data = answered(data, info["snapshot"])
-    if "walk" in info and not moved and verdict != processes.FAILED and (wrong := qa_verdict.problems(verdict, data, walked(info["walk"]))):
-        verdict, data = qa_verdict.INVALID, {"problems": wrong}
+    check = role_check(ctx, role) if "check" in info else None      # a role whose check setting was removed since the start is unchecked
+    if check and not moved and verdict != processes.FAILED and (wrong := check.problems(verdict, data, info["check"])):
+        verdict, data = check.INVALID, {"problems": wrong}
     if verdict != processes.FAILED and isinstance(data, dict) and data.get("findings"):
         _, problems = findings_module.enter_all(ctx.engine, data["findings"])      # once: a finding already entered is not entered again
         for problem in problems:
