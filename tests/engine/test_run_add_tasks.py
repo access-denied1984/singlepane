@@ -1,0 +1,237 @@
+"""`add tasks` (singlepane/engine/run.py): each finding of a role's last verdict becomes one queued sub-task of the subject."""
+from types import SimpleNamespace
+
+import pytest
+
+from singlepane.engine import guard, run, scheme
+from singlepane.engine.ports import Epic
+from singlepane.engine.scheme_flow import SchemeFlow
+
+FLOW = SchemeFlow(scheme.parse("w", {"start": "walk", "nodes": {
+    "walk": {"kind": "role", "role": "walker"}, "file": {"kind": "action", "do": "add tasks", "args": {"from": "walker"}}}}), None, False)
+
+
+class Tracker:
+    """The `ports.Tracker` methods the action uses. `fail`: `(method, nth call of it)` that raise, writing nothing; `lose`: the first create writes, then raises."""
+
+    def __init__(self, fail=(), lose=False):
+        self.statuses = {"queue": "Queue", "taken": "In progress", "done": "Done"}      # event -> the tracker's status name
+        self.issues, self.parents, self.fail, self.lose, self.calls, self.closed = {}, {}, set(fail), lose, {}, []
+
+    def _call(self, method):
+        nth = self.calls.get(method, 0)
+        self.calls[method] = nth + 1
+        if (method, nth) in self.fail:
+            raise RuntimeError("HTTP 500")
+
+    def find_marked(self, marker):
+        self._call("find_marked")
+        return [n for n, issue in self.issues.items() if marker in issue["body"]]
+
+    def create_task(self, title, body):
+        self._call("create_task")
+        number = 100 + len(self.issues)
+        self.issues[number] = {"title": title, "body": body, "status": None, "state": "open"}
+        if self.lose:
+            self.lose = False
+            raise RuntimeError("the answer was lost")
+        return number
+
+    def attach(self, parent, child):
+        self._call("attach")
+        new = self.parents.get(child) != parent
+        self.parents[child] = parent
+        return new
+
+    def epic_of(self, number):
+        return str(self.parents[number]) if number in self.parents else None
+
+    def set_status(self, number, event):
+        self._call("set_status")
+        self.issues[number]["status"] = self.statuses[event]
+        return True
+
+    def task(self, number):
+        issue = self.issues[number]
+        return SimpleNamespace(number=number, status=issue["status"], state=issue["state"])
+
+    def close(self, number, reason):
+        self.closed.append(number)
+
+    close_epic = close
+
+
+def verdict(*findings, step="walk"):
+    return {"step": step, "result": "fail", "source": "role", "data": {"findings": list(findings)}}
+
+
+def finding(title="the button does nothing", body="press it"):
+    return {"title": title, "body": body, "scenario": "S", "step": "Then it opens"}
+
+
+def ctx_for(tracker, *entries, subject=None):
+    return SimpleNamespace(tracker=tracker, entries=list(entries), flow=FLOW, args={"from": "walker"},
+                           subject=subject or SimpleNamespace(number=9))
+
+
+def add(ctx):
+    done = run.run_add_tasks(ctx, "file")
+    ctx.entries.append({"step": "file", "result": done.result, "data": done.data, "source": "engine"})      # as `record` journals it
+    return done
+
+
+def test_findings_become_subtasks_queued():
+    tracker = Tracker()
+    done = add(ctx_for(tracker, verdict(finding("a"), finding("b", "second"))))
+    assert (done.result, done.data) == ("ok", {"tasks": [100, 101]})
+    assert tracker.parents == {100: 9, 101: 9}
+    assert [(i["title"], i["status"]) for i in tracker.issues.values()] == [("a", "Queue"), ("b", "Queue")]
+    body = tracker.issues[101]["body"]
+    assert body.startswith("<!-- singlepane add-tasks 9 0 1 -->") and "second" in body and "Then it opens" in body
+
+
+def test_the_registry_runs_it_with_the_args_of_the_node():
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    ctx.args = {}
+    assert run.executor(ctx, "file").run(ctx, "file").result == "ok"
+    assert run.ACTIONS["add tasks"].kind == "tracker" and run.ACTIONS["add tasks"].results == {"ok", "partial", "none"}
+
+
+def test_the_status_event_is_an_argument():
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    ctx.args["status"] = "taken"
+    assert add(ctx).result == "ok" and tracker.issues[100]["status"] == "In progress"
+
+
+def test_only_the_last_verdict_of_the_role_is_read():
+    tracker = Tracker()
+    other = {"step": "review", "result": "no", "source": "role", "data": {"findings": [finding("not mine")]}}
+    add(ctx_for(tracker, verdict(finding("old")), verdict(finding("new")), other))
+    assert [i["title"] for i in tracker.issues.values()] == ["new"]
+
+
+def test_marker_generation_same_across_partial_retries():
+    tracker = Tracker(fail=[("attach", 0)])
+    ctx = ctx_for(tracker, {"started": "walk"}, verdict(finding()))
+    first = add(ctx)
+    assert first.result == "partial" and first.data["tasks"] == [100] and first.data["failed"][0]["reason"] == "HTTP 500"
+    assert add(ctx).result == "ok"
+    assert list(tracker.issues) == [100] and "add-tasks 9 1 0 " in tracker.issues[100]["body"] and tracker.parents == {100: 9}
+
+
+def test_lost_create_answer_finds_marked():
+    tracker = Tracker(lose=True)
+    ctx = ctx_for(tracker, verdict(finding()))
+    assert add(ctx).result == "partial"
+    done = add(ctx)
+    assert (done.result, done.data) == ("ok", {"tasks": [100]}) and list(tracker.issues) == [100]
+    assert tracker.parents == {100: 9} and tracker.issues[100]["status"] == "Queue"
+
+
+def test_found_unattached_is_attached():
+    tracker = Tracker()
+    tracker.issues[55] = {"title": "t", "body": "<!-- singlepane add-tasks 9 0 0 -->", "status": None, "state": "open"}
+    assert add(ctx_for(tracker, verdict(finding()))).data == {"tasks": [55]}
+    assert tracker.parents == {55: 9} and list(tracker.issues) == [55]
+
+
+@pytest.mark.parametrize("round_between", [False, True])
+def test_same_title_previous_round_closed_not_reused(round_between):
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    add(ctx)
+    tracker.issues[100]["state"] = "closed"
+    ctx.entries = ctx.entries + [verdict(finding())] if round_between else [{"started": "walk"}, verdict(finding())]
+    assert add(ctx).data == {"tasks": [101]} and tracker.issues[101]["status"] == "Queue"
+
+
+def test_new_round_new_marker_no_reuse_of_closed():
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    add(ctx)
+    tracker.issues[100]["state"] = "closed"
+    ctx.entries.append(verdict(finding()))
+    add(ctx)
+    assert "add-tasks 9 0 0 " in tracker.issues[100]["body"] and "add-tasks 9 2 0 " in tracker.issues[101]["body"]
+
+
+def test_subject_not_closed():
+    tracker = Tracker()
+    add(ctx_for(tracker, verdict(finding())))
+    assert tracker.closed == []
+
+
+def test_an_epic_gets_the_subtasks():
+    tracker = Tracker()
+    assert add(ctx_for(tracker, verdict(finding()), subject=Epic("20", "e", "open", "queue"))).result == "ok"
+    assert tracker.parents == {100: 20} and tracker.closed == []
+
+
+@pytest.mark.parametrize("entries", [[], [verdict()], [{"step": "walk", "result": "pass", "source": "role"}],
+                                     [verdict(finding()), {"step": "walk", "result": "pass", "source": "role", "data": {}}]])
+def test_no_findings_none(entries):
+    tracker = Tracker()
+    assert add(ctx_for(tracker, *entries)).result == "none" and tracker.issues == {} and tracker.calls == {}
+
+
+def test_no_role_named_is_aborted():
+    ctx = ctx_for(Tracker(), verdict(finding()))
+    ctx.args = {}
+    assert isinstance(run.run_add_tasks(ctx, "file"), run.Aborted)
+
+
+def test_a_finding_without_a_title_is_not_dropped():
+    tracker = Tracker()
+    add(ctx_for(tracker, verdict({"body": "it crashes\nalways"}, "a plain line")))
+    assert [i["title"] for i in tracker.issues.values()] == ["it crashes", "a plain line"]
+
+
+def test_failed_status_partial_then_completed():
+    tracker = Tracker(fail=[("set_status", 0)])
+    ctx = ctx_for(tracker, verdict(finding("a"), finding("b")))
+    first = add(ctx)
+    assert first.result == "partial" and first.data["tasks"] == [100, 101] and len(first.data["failed"]) == 1
+    assert tracker.issues[101]["status"] == "Queue"      # the others still go
+    assert add(ctx).result == "ok" and list(tracker.issues) == [100, 101] and tracker.issues[100]["status"] == "Queue"
+
+
+@pytest.mark.parametrize("method", ["find_marked", "create_task"])
+def test_a_failed_read_or_create_leaves_the_others(method):
+    tracker = Tracker(fail=[(method, 0)])
+    ctx = ctx_for(tracker, verdict(finding("a"), finding("b")))
+    first = add(ctx)
+    assert first.result == "partial" and [i["title"] for i in tracker.issues.values()] == ["b"]
+    assert add(ctx).result == "ok" and sorted(i["title"] for i in tracker.issues.values()) == ["a", "b"]
+
+
+@pytest.mark.parametrize("method, answer", [("epic_of", None), ("task", SimpleNamespace(status=None, state="open"))])
+def test_a_write_not_read_back_is_partial(monkeypatch, method, answer):
+    tracker = Tracker()
+    monkeypatch.setattr(tracker, method, lambda number: answer)
+    done = add(ctx_for(tracker, verdict(finding())))
+    assert done.result == "partial" and "read back" in done.data["failed"][0]["reason"]
+
+
+@pytest.mark.parametrize("state, status", [("closed", None), ("open", "In progress"), ("open", "Done")])
+def test_a_retry_leaves_a_task_that_has_moved_on(state, status):
+    tracker = Tracker(fail=[("set_status", 1)])
+    ctx = ctx_for(tracker, verdict(finding("a"), finding("b")))
+    assert add(ctx).result == "partial"
+    tracker.issues[100].update(state=state, status=status)
+    assert add(ctx).result == "ok" and tracker.issues[100]["status"] == status
+
+
+def test_guard_refuses_forbidden_word_in_finding():
+    tracker = Tracker()
+    guarded = guard.Tracker(tracker, guard.Guard(lambda: ["zebra"]))
+    with pytest.raises(guard.Forbidden):
+        run.run_add_tasks(ctx_for(guarded, verdict(finding(body="a Zebra here"))), "file")
+    assert tracker.issues == {}
+
+
+def test_a_subject_whose_id_is_no_number_is_aborted():
+    tracker = Tracker()
+    done = run.run_add_tasks(ctx_for(tracker, verdict(finding()), subject=Epic("E-7", "e", "open", "queue")), "file")
+    assert isinstance(done, run.Aborted) and tracker.issues == {}
