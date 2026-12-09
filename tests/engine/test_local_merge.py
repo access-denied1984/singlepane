@@ -711,6 +711,107 @@ def test_a_busy_main_checkout_holds_the_scheme_with_one_notice_which_clears_itse
     assert inbox.listing(tmp_path / "state", lambda repository: engine) == []
 
 
+# ---- the shipped scheme of `task local`: the repository's `setup` command runs in the worktree before any role
+
+def prepared(tmp_path, monkeypatch, world, command=None, script=None):
+    """The engine of a repository whose `setup` appends a line to `runs.txt` (one per run), unless `command` says else."""
+    command = command or f"echo x >> {tmp_path}/runs.txt"
+    return local(tmp_path, monkeypatch, world, repository=f'check = "true"\nsetup = "{command}"', script=script)
+
+
+def runs(tmp_path):
+    return (tmp_path / "runs.txt").read_text().count("x")
+
+
+def marker(engine):
+    return Path(engine.git.folder(run.read(engine, refs_of(engine, "7")).task)) / ".singlepane" / "setup"
+
+
+def named(seen):
+    return [s for s in seen if isinstance(s[0], str)]
+
+
+def test_the_scheme_runs_setup_once_after_the_branch_and_before_any_role(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world)
+    seen = named(to_the_yes(tmp_path, engine))
+    assert seen[:3] == [("take task", "ok"), ("branch", "ok"), ("setup", "started")]
+    after = seen[seen.index(("setup", "ok")) + 1:]
+    assert after[:2] == [("merge base", "ok"), ("worker", "started")] and ("setup", "started") not in after
+    assert runs(tmp_path) == 1
+    assert [e["via"] for e in entries(tmp_path) if e.get("step") == "setup"] == ["setup"]      # an excursion, no visit of the path
+    yes(tmp_path, engine)
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+
+
+def test_the_scheme_has_no_setup_entry_without_a_command(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    to_the_yes(tmp_path, engine)
+    assert not [e for e in entries(tmp_path) if "setup" in (e.get("step"), e.get("started"))]
+
+
+@pytest.mark.parametrize("stale", ["marker", "command"])
+def test_the_scheme_runs_a_stale_setup_again_and_nothing_else(tmp_path, monkeypatch, world, stale):
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world)
+    to_the_yes(tmp_path, engine)
+    if stale == "marker":
+        marker(engine).unlink()                                    # the worktree was recreated
+    else:
+        (tmp_path / "engine.toml").write_text(LOCAL.format(repository=f'check = "true"\nsetup = "echo x >> {tmp_path}/runs.txt; true"'))
+        engine.loaded = settings.load("demo", tmp_path / "machine.toml")
+    again = named(drive_until(engine, ("setup", "ok")))
+    assert again == [("setup", "started"), ("setup", "ok")] and runs(tmp_path) == 2
+    assert lstep(engine).decision == Wait("owner yes on merge")
+    yes(tmp_path, engine)                                          # the question is not taken back and its answer holds
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+
+
+def test_the_scheme_tries_a_failed_setup_again_and_starts_no_role(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world, command="exit 3")
+    drive_until(engine, ("setup", "failed"))
+    assert named(drive_until(engine, ("setup", "failed"))) == [("setup", "started"), ("setup", "failed")]
+    assert engine.agent.started == []
+    assert run.STEPS["setup"].retries_failed                       # the daemon counts it and gives up (`daemon.failures`)
+
+
+def test_the_scheme_settles_a_setup_found_running_without_a_second_run(tmp_path, monkeypatch, world):
+    from singlepane.engine.adapters.command_check import CommandCheck
+    repo, git, outside, engine = prepared(tmp_path, monkeypatch, world, command=f"sleep 1; echo x >> {tmp_path}/runs.txt")
+    drive_until(engine, ("setup", "started"))
+    engine.command = CommandCheck(state=tmp_path / "commands")     # a new daemon: nothing in memory
+    drive_until(engine, ("setup", "ok"))
+    assert runs(tmp_path) == 1 and base.label(lstep(engine)) == ("merge base", "ok")
+
+
+def decided(tmp_path, journal, **facts):
+    """What the shipped scheme decides for a repository whose `setup` has not run in the worktree."""
+    (tmp_path / "machine.toml").write_text("")
+    loaded = settings.load("demo", tmp_path / "machine.toml")
+    scheme = loaded.scheme("demo", "task local")
+    found = Facts(**{"task": None, "head": "h", "base": "master", "pr": None, "checks": "none", "closed": False, "no_setup": False, "setup_mark": "", **facts})
+    return run.SchemeFlow(scheme, settings.SettingsLive(loaded, "demo"), False).decisions(found, journal)
+
+
+def done(step, result="ok", **extra):
+    return {"step": step, "result": result, "head": "h", "source": "engine", **extra}
+
+
+BEGUN = [done("take task"), done("branch"), done("merge base")]
+
+
+def test_the_scheme_runs_setup_before_the_worker_of_a_conflict(tmp_path):
+    assert decided(tmp_path, BEGUN, conflict=True) == [Step("setup", via="setup")]
+
+
+@pytest.mark.parametrize("journal", [
+    [done("take task")],                                                                   # no worktree yet
+    BEGUN + [done("merge locally")],                                                       # delivered
+    BEGUN + [done("worker", "split"), done("worker: split", "yes"), done("split task")],  # split into sub-tasks
+    BEGUN + [done("owner yes on merge", "stop")],
+])
+def test_the_scheme_runs_no_setup_where_no_role_can_follow(tmp_path, journal):
+    assert Step("setup", via="setup") not in decided(tmp_path, journal)
+
+
 # ---- `push target`: the target is published only after its own yes
 
 TASK_LOCAL = 'repositories.demo.workflows."task local"'

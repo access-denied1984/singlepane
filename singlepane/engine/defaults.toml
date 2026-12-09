@@ -265,7 +265,8 @@ merge = ["needs_work", "earlier_members_pending"]
 # The checks are the repository's `check` command run on the committed work; the owner's yes approves the local head `merge locally` merges.
 # A scheme (see `pr review`). To publish the target afterwards, add the nodes `owner yes on push target` (an ask, `passes = ["yes"]`) and `push target`
 # (an action, `passes = ["ok"]`) after `merge locally` (its `next`), and the edges `push target: moved` (back to `push target`) and
-# `push target: changed` (back to `owner yes on push target`), with `max_visits = 3` on `push target`.
+# `push target: changed` (back to `owner yes on push target`), with `max_visits = 3` on `push target`, its `on_limit` an ask of your own
+# (`push target: round limit`) with its edges. The whole example is in docs/engine-trackers.md.
 [workflows."task local"]
 prefix = ""
 id_pattern = "[1-9][0-9]*"
@@ -289,6 +290,13 @@ kind = "action"
 do = "branch"
 passes = ["ok"]
 tags = ["target_journal"]
+next = "merge base"
+
+# Entered by the interrupt `setup` alone, as an excursion: the run goes on from where it was.
+[workflows."task local".nodes.setup]
+kind = "action"
+do = "setup"
+passes = ["ok"]
 next = "merge base"
 
 [workflows."task local".nodes."merge base"]
@@ -557,6 +565,15 @@ phase = "before"
 when = "blocked_reason != '' && !begun"
 to = "blocked"
 order = 0
+
+# The repository's `setup` command, once there is a worktree and while its marker is not that of the command: before any role (also the
+# worker of a conflict), and again after a failure, until the daemon gives up.
+[workflows."task local".interrupts.setup]
+phase = "before"
+when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+to = "setup"
+order = 0
+return = true
 
 [workflows."task local".interrupts.redo]
 phase = "before"

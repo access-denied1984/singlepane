@@ -1251,7 +1251,8 @@ def test_setup_survives_daemon_restart(tmp_path):
 
 def test_setup_in_epic_workflows():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
-    assert not loaded.is_scheme(None, "task") and loaded.is_scheme(None, "task local") and "setup" not in loaded.scheme(None, "task local").nodes      # no action runs `setup` in a scheme yet
+    assert not loaded.is_scheme(None, "task") and loaded.is_scheme(None, "task local")
+    assert loaded.scheme(None, "task local").nodes["setup"].do == "setup"
     for name, before in (("task", "branch"), ("epic", "epic branch"), ("epic local", "epic branch")):
         steps = loaded.workflow_value(None, name, "steps")
         assert steps[steps.index(before) + 1] == "setup", name

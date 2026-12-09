@@ -164,7 +164,7 @@ kind = "action"
 do = "push target"
 passes = ["ok"]
 max_visits = 3
-on_limit = "push target: round limit"      # an ask node of your own, with its edges, that the third visit goes to
+on_limit = "push target: round limit"      # the ask below, that the third visit goes to
 next = "task status: done"
 
 [repositories."owner/name".workflows."task local".edges."push target: moved"]
@@ -178,12 +178,38 @@ from = "push target"
 to = "owner yes on push target"
 when = "result == 'changed'"
 order = 2
+
+[repositories."owner/name".workflows."task local".nodes."push target: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[repositories."owner/name".workflows."task local".edges."push target: round limit: one more round"]
+from = "push target: round limit"
+to = "push target"
+when = "result == 'one more round'"
+order = 1
+
+[repositories."owner/name".workflows."task local".edges."push target: round limit: stop"]
+from = "push target: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[repositories."owner/name".workflows."task local".edges."push target: round limit: owner"]
+from = "push target: round limit"
+to = "@owner"
+
+[repositories."owner/name".workflows."task local".edges."owner yes on push target: no"]
+from = "owner yes on push target"
+to = "stop"
+when = "result == 'no'"
+order = 1
 ```
 
-(Add the node `push target: round limit` with its edges, as the shipped `worker: round limit` has, and an edge `owner yes on push
-target: no` to `stop`.) The push sends the exact commit the yes was for, with a lease on the remote head it read; a remote that is not an
-ancestor of it is `diverged`, a question. A `merge locally` that is `behind` or `changed` merges the base again (the shipped interrupt
-`redo` does it when the base is ahead, the edges `merge locally: behind` and `merge locally: changed` when the facts did not show it yet);
+The push sends the exact commit the yes was for, with a lease on the remote head it read; a remote that is not an
+ancestor of it is `diverged`, a question. A `merge locally` that is `behind` or `changed` merges the base again (by the edges
+`merge locally: behind` and `merge locally: changed`; when the base is seen ahead, the shipped interrupt `redo` merges it first, so a
+moved target is merged twice, the second time with nothing to add);
 a crash inside `merge locally` is settled from the `{old, new}` pair its `started` entry recorded, under the integration lock.
 
 **Epic branches.** With `epic_branch = true` (shipped `false`), a task whose epic is in the queue is started from and delivered
