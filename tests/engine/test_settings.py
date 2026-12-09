@@ -341,7 +341,7 @@ def test_again_when_starts_when_and_waits_name_what_exists(home):
 
 def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_node(home):
     scheme = home.load().scheme(None, "task")
-    assert {n for n, node in scheme.nodes.items() if "head" in getattr(node, "per")} == {"reviewer", "checks", "owner yes on merge"}
+    assert {n for n, node in scheme.nodes.items() if "head" in getattr(node, "per")} == {"reviewer", "checks", "qa", "qa again", "owner yes on merge"}
     assert {n for n, node in scheme.nodes.items() if "commit" in getattr(node, "per")} == {"push"}
     assert [e.to for e in scheme.edges_from("push") if e.when == "result == 'moved'"] == ["worker"]
 
@@ -383,7 +383,7 @@ def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_
     while scheme.nodes[node].kind != "end":      # the road of the usual run, node by node
         walked.append(node)
         node = next(e.to for e in scheme.edges_from(node) if e.id == f"{node}: next")
-    assert walked == ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge gate", "checkout gate",
+    assert walked == ["take task", "branch", "merge base", "worker", "reviewer", "checks", "qa gate", "owner yes on merge", "merge gate", "checkout gate",
                       "merge locally", "task status: done", "close task"] and node == "done"
 
 
