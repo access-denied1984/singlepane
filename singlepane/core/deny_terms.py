@@ -4,12 +4,14 @@ One term per line, blank lines ignored, compared case-insensitively as substring
 `SINGLEPANE_DENY_TERMS` (an empty value counts as unset), else it is `deny_terms.txt` in the machine folder.
 `extras/` is the private package and is never published, so it is not checked."""
 import os
+import re
 import subprocess
 from pathlib import Path
 
 ENV = "SINGLEPANE_DENY_TERMS"
 FILE = "deny_terms.txt"
 PRIVATE = "extras/"
+INTEGRITY = re.compile(r'^\s*"integrity": "sha\d+-[A-Za-z0-9+/=]+",?$')   # a lockfile's checksum is random text, not a name
 
 
 def path(env=os.environ, home=None) -> Path:
@@ -45,7 +47,7 @@ def find_lines(root, terms: list[str]) -> list[str]:
     for p in tracked(root):
         text = (Path(root) / p).read_bytes().decode("utf-8", "replace").lower()
         for n, line in enumerate(text.splitlines(), 1):
-            if any(t in line for t in wanted):
+            if any(t in line for t in wanted) and not (p.endswith("package-lock.json") and INTEGRITY.match(line)):
                 found.append(f"{p}:{n}")
     return found
 

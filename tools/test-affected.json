@@ -244,6 +244,15 @@
       "comment_only": {"readers": {}},
       "coverage": {"collector": "python", "whole": ["tools/coverage/*", "tools/unittest-files"]}
     },
+    "stories": {
+      "concurrency": "independent: static build served on a free port, no daemon",
+      "cmd": ["sh", "-c", "npm --prefix stories ci && npm --prefix stories run test-storybook"],
+      "partial": {
+        "files": ["stories/*.stories.js"],
+        "cmd": ["sh", "-c", "npm --prefix stories ci && npm --prefix stories run test-storybook -- \"$@\"", "sh", "{files}"],
+        "relative_to": "stories"
+      }
+    },
     "test-affected": {
       "concurrency": "independent: temporary folders and repositories, fake commands, HTTP on port 0; no map: its tests run the collector themselves",
       "cmd": ["python3", "tools/unittest-files", "tools/test-affected-tests"],
@@ -293,6 +302,9 @@
     {"glob": "tests/live/*", "suites": ["core"]},
     {"glob": "tests/product/*", "suites": ["product"]},
     {"glob": "tests/product/world.py", "suites": ["engine"]},
+    {"glob": "stories/*", "suites": ["stories"]},
+    {"glob": "stories/fixtures/*", "suites": ["engine"], "files": ["tests/engine/test_story_fixtures.py"]},
+    {"glob": "stories/states.json", "suites": ["engine"], "files": ["tests/engine/test_story_fixtures.py"]},
     {"glob": "product/*", "suites": ["product"]},
     {"glob": "plugins/*", "suites": ["plugins"]},
     {
@@ -329,5 +341,5 @@
     {"glob": "tools/test-affected-tests/*", "suites": ["test-affected"]}
   ],
   "ignore": ["docs/*", "*.md", "LICENSE", ".gitignore", ".forgejo/*", ".github/*"],
-  "order": ["deny-terms", "githooks", "client", "product", "plugins", "test-affected", "engine", "core"]
+  "order": ["deny-terms", "githooks", "client", "product", "plugins", "test-affected", "stories", "engine", "core"]
 }
