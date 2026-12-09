@@ -1710,6 +1710,12 @@ STOPPERS = {"agent": lambda engine, handle, force: engine.agent.stop(handle, for
             "command": lambda engine, handle, force: command_runner(engine).stop(handle, force)}
 
 
+def running_handles(entries):
+    """`[{step, handle}]` of every process started and not finished in `entries`: what a `stopping` entry lists."""
+    return [{"step": step, "handle": handles[-1]} for (step, _token), started in unfinished(entries).items()
+            if (handles := [e["handle"] for e in started if e.get("handle")])]
+
+
 def stop_handles(engine, entries, stopping, force):
     """`Stopped` of each handle the `stopping` entry lists, by the stopper its `started` entry names."""
     return [STOPPERS[runs_of(entries, item["step"], item["handle"])](engine, item["handle"], force) for item in stopping["stopping"]]
@@ -2009,7 +2015,10 @@ def step(engine, ref):
         ctx = Ctx(engine, ref, journal, entries, facts, workflow)
         found = recover(ctx)
         if found.settled is not None:       # counted after the record: the caller goes on with the other branches
-            return replace(found.settled, tokens=len(workflow.active_tokens(facts, journal.read())))
+            after = journal.read()
+            if (stopped := stop_at_end(ctx, after, workflow.decisions(read(engine, ref, after), after))) is not None:
+                return stopped      # the recorded result led a branch to an end while another branch's agent runs
+            return replace(found.settled, tokens=len(workflow.active_tokens(facts, after)))
         busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
         if "" in busy_tokens:       # no fork: nothing is decided, written or ended under the live agent
             return Outcome(Wait(found.running[0][0]), None, found.pending.note)
@@ -2036,7 +2045,7 @@ def step(engine, ref):
             return replace(run_step(ctx, decision.name), more=len(launchable) > 1, tokens=tokens)
         for decision in decisions:
             if isinstance(decision, End):
-                return ended(ctx, decision)
+                return stop_at_end(ctx, entries, decisions) or ended(ctx, decision)
         outcomes = []
         for decision in decisions:
             if isinstance(decision, (Ask, Wait)):
@@ -2050,6 +2059,16 @@ def step(engine, ref):
         if engine.hold and isinstance(decisions[0], Step):      # a wait with a note: tried again at a later poll
             return Outcome(Wait(decisions[0].name), None, "nothing new starts now", tokens=tokens)
         return Outcome(decisions[0], tokens=tokens)
+
+
+def stop_at_end(ctx, entries, decisions):
+    """An `end` reached in a branch while another branch's agent runs: the same `stopping` entry as the owner's Stop writes (the daemon then
+    signals the processes and writes the stop); the `Outcome` of the wait for it, else None."""
+    end = next((d for d in decisions if isinstance(d, End)), None)
+    if end is None or not (handles := running_handles(entries[last_ended(entries) + 1:])):
+        return None
+    ctx.journal.append({"stopping": handles, "source": "engine", "reason": end.reason})
+    return Outcome(Wait("stopping"), None, f"{end.reason}: the processes of the other branches are being stopped", tokens=1)
 
 
 def idle(ctx, decision, record_only=False):
