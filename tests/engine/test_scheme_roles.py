@@ -174,6 +174,14 @@ def test_the_owner_answer_for_another_head_is_refused_as_stale(tmp_path):
     assert not [e for e in journal(engine) if e.get("step") == MERGE_ASK]
 
 
+def test_the_last_output_while_a_role_runs_is_the_last_result_not_its_start(tmp_path):
+    world, agent, engine = probe(tmp_path, renamed("worker", "build"))
+    until(engine, lambda e: e.get("started") == "build" and "handle" in e)
+    assert inbox.last_output(engine, journal(engine)) == ""
+    until(engine, lambda e: e.get("started") == "reviewer" and "handle" in e)
+    assert inbox.last_output(engine, journal(engine)).startswith("build: done ")
+
+
 def test_the_live_check_values_of_a_role_are_hidden_for_a_node_named_other_than_it(tmp_path):
     value = "not-a-real-value-42"
     (tmp_path / "value").write_text(value + "\n")
