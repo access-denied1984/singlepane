@@ -171,8 +171,22 @@ class ForgejoTracker:
         close_reason(reason)
         if self._issue(number)["state"] == "closed":
             return False
-        self.http.send("PATCH", self._path(f"/issues/{number}"), {"state": "closed"})
+        row, _ = self.http.send("PATCH", self._path(f"/issues/{number}"), {"state": "closed"})
+        if (row or {}).get("state") != "closed":
+            raise TrackerError(f"Forgejo: #{number} was asked to close but is not closed")
         return True
+
+    def open_labelled(self, label):
+        """The open issues (no PRs) that carry `label`, all pages."""
+        return [task_of(row, self.prefix) for row in self._list("/issues", {"state": "open", "labels": label, "type": "issues"})
+                if not row.get("pull_request")]
+
+    def comment(self, number, text):
+        """`text` as a comment of the issue; the id of the comment the answer holds (it must hold the text)."""
+        row, _ = self.http.send("POST", self._path(f"/issues/{number}/comments"), {"body": text})
+        if not isinstance(row, dict) or row.get("body") != text or not isinstance(row.get("id"), int):
+            raise TrackerError(f"Forgejo: the comment on #{number} was accepted but is not there")
+        return row["id"]
 
     def closing_reference(self, number):
         return f"Closes #{number}"

@@ -490,4 +490,5 @@ WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: eng
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint),
             "finding": WorksOn(finding_facts, finding_describe, lambda engine, facts: None, finding_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue, True), "epics": Source("epic", epics_in_queue, True), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
-           "mentions": Source("mention", mentions_of_me), "command": Source("finding", findings.of_command), "file": Source("finding", findings.of_file)}
+           "mentions": Source("mention", mentions_of_me), "command": Source("finding", findings.of_command), "file": Source("finding", findings.of_file),
+           "tracker label": Source("finding", findings.of_label)}

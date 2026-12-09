@@ -262,6 +262,32 @@
     "$ref": "values.json#/Mention",
     "nullable": true
    }
+  },
+  "open_labelled": {
+   "params": {
+    "label": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "array",
+    "items": {
+     "$ref": "values.json#/Task"
+    }
+   }
+  },
+  "comment": {
+   "params": {
+    "number": {
+     "type": "integer"
+    },
+    "text": {
+     "type": "string"
+    }
+   },
+   "result": {
+    "type": "integer"
+   }
   }
  },
  "host": {

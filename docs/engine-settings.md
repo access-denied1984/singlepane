@@ -227,6 +227,11 @@ result and non-empty evidence, each `fail` or `not run` one has a finding, and a
 - `sources` (shipped `["command"]`): where findings come from, keys of the registry `SOURCES` that yield `finding`. An unknown
   source, or one that yields something else (`mentions` yields `mention`), stops the load; the error names the path, the key and
   the repository.
+- `label` (shipped `finding`): the source `tracker label` takes every open issue of the repository's tracker that carries this label and holds a
+  finding: body lines `Location: file:line`, `Seen: ...`, `Why it looks wrong: ...` (the title stands for a missing `Location`). It is entered once, by the
+  marker of its record, with the issue's number in its journal entry; an issue that holds no finding is passed over, a closed one is never listed. The workflow
+  that takes them has `starts_from = "tracker label"`. The tracker needs `open_labelled(label)`, `comment(number, text)` and `close(number, reason)`
+  (GitHub and Forgejo have them; a `process:<name>` adapter lists them in its `hello`, and a tracker plugin without `open_labelled` makes the source an error).
 - `file` (shipped empty): the Markdown list the source `file` reads, relative to the repository's `path` when not absolute. Each
   item (`- file:line | what was seen | why it looks wrong`) is entered once, by the marker of its record; a re-read enters nothing
   again. Text that is no item, and items that are no finding, are passed over. The workflow that takes them has `starts_from = "file"`.

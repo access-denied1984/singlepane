@@ -564,6 +564,12 @@ class TrackerProxy:
     def find_marked(self, marker):
         return self._call("find_marked", marker=marker)
 
+    def open_labelled(self, label):
+        return self._call("open_labelled", lambda found: [_task(one) for one in found], label=label)
+
+    def comment(self, number, text):
+        return self._call("comment", number=number, text=text)
+
 
 def statuses_of(loaded, repository):
     """`{event: status}` of `[repositories.<name>.statuses]`."""

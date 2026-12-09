@@ -55,6 +55,10 @@ class Tracker(Wrapped):
         self.guard.check("the closing reason", reason)
         return self.inner.close_epic(id, reason)
 
+    def comment(self, number, text):
+        self.guard.check("a comment on a task", text)
+        return self.inner.comment(number, text)
+
     def split(self, number, tasks):
         self.guard.check("a sub-task", *(text for task in tasks for text in (task["title"], task.get("body", ""))))
         return self.inner.split(number, tasks)

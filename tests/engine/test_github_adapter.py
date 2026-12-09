@@ -1180,3 +1180,67 @@ def test_attach_failure_raises():
     tracker, _ = attaching(post=(TWIN, 0))
     with pytest.raises(TrackerError, match="only have one parent"):
         tracker.attach(TWIN, CHILD)
+
+
+# ---- the calls of the source `tracker label`: recorded in access-denied1984/harness-sandbox (fixtures/github/labelled.json)
+
+LABELLED = json.loads((FIXTURES / "labelled.json").read_text())
+FOUND = LABELLED["issues"]["labelled"]
+
+
+def labelled_call(name):
+    """The answer the real GitHub gave to the call `name` of the recording."""
+    return next(call for call in LABELLED["calls"] if call["name"] == name)
+
+
+def labelled_tracker(*names, extra=None):
+    routes = {(call["method"], call["url"]): (call["status"], call["body"]) for call in map(labelled_call, names)}
+    replay = Replay({**routes, **(extra or {})})
+    return github.GitHubTracker(SANDBOX, Transport(lambda: "t0ken", replay), {}, "status/"), replay
+
+
+def test_open_labelled_lists_the_open_issues_with_the_label():
+    tracker, replay = labelled_tracker("open_labelled")
+    found = tracker.open_labelled(LABELLED["label"])
+    assert [(task.number, task.state) for task in found] == [(FOUND, "open")] and LABELLED["label"] in found[0].labels
+    assert replay.seen == [("GET", labelled_call("open_labelled")["url"])] and "state=open" in replay.seen[0][1] and f"labels={LABELLED['label']}" in replay.seen[0][1]
+
+
+def test_open_labelled_leaves_out_a_pull_request():
+    call = labelled_call("open_labelled")
+    pull = {**call["body"][0], "number": 999, "pull_request": {"url": "x"}}
+    tracker, _ = labelled_tracker(extra={("GET", call["url"]): (200, [pull, *call["body"]])})
+    assert [task.number for task in tracker.open_labelled(LABELLED["label"])] == [FOUND]
+
+
+def test_comment_posts_the_text_and_returns_the_id_it_reads_back():
+    tracker, replay = labelled_tracker("comment")
+    call = labelled_call("comment")
+    assert tracker.comment(FOUND, call["text"]) == call["body"]["id"]
+    assert replay.writes == [("POST", call["url"], {"body": call["text"]})]
+
+
+def test_a_comment_the_answer_does_not_hold_is_an_error():
+    call = labelled_call("comment")
+    tracker, _ = labelled_tracker(extra={("POST", call["url"]): (201, {**call["body"], "body": "other"})})
+    with pytest.raises(TrackerError, match="not there"):
+        tracker.comment(FOUND, call["text"])
+
+
+def test_close_with_a_reason_is_read_back():
+    tracker, replay = labelled_tracker("read", "close")
+    assert tracker.close(FOUND, labelled_call("close")["reason"]) is True
+    assert replay.writes == [("PATCH", labelled_call("close")["url"], {"state": "closed", "state_reason": labelled_call("close")["reason"]})]
+
+
+def test_a_close_the_answer_does_not_show_is_an_error():
+    call = labelled_call("close")
+    tracker, _ = labelled_tracker("read", extra={("PATCH", call["url"]): (200, {**call["body"], "state": "open"})})
+    with pytest.raises(TrackerError, match="not closed"):
+        tracker.close(FOUND, call["reason"])
+
+
+def test_the_closed_issue_is_read_back_as_closed_and_no_longer_listed():
+    tracker, replay = labelled_tracker("read after close")
+    assert tracker.task(FOUND).state == "closed"
+    assert tracker.close(FOUND, "completed") is False and replay.writes == []
