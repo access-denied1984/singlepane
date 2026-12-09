@@ -114,6 +114,7 @@ CHECK_TABLES = {name: _declared(entry.SETTINGS) for name, entry in CHECKS.items(
 # `repository_defaults.findings` and `repositories.<r>.findings`: how the findings of a repository are found and decided (docs/engine-settings.md, "findings").
 FINDINGS = Table({
     "sources": Leaf("list", description="The sources the findings are found in: keys of the registry `SOURCES` that yield `finding` (shipped `command`)."),
+    "label": Leaf("str", description="The label of the source `tracker label`: an open issue that carries it and holds a finding is a finding."),
     "file": Leaf("str", empty=True, description="The Markdown list the source `file` reads, one finding per item `file:line | what was seen | why it looks wrong` (relative to the repository's `path`); empty: none."),
     "role": Leaf("str", description="The role that checks a finding and proposes its outcome."),
     "outcomes": Table({

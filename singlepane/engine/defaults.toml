@@ -3391,7 +3391,8 @@ answered_by = "owner"              # owner: every question of a task is the owne
 always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
 [repository_defaults.findings]
-sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`, `file` = the list of `file`)
+sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`, `file` = the list of `file`, `tracker label` = the issues with `label`)
+label = "finding"                  # the label of the source `tracker label`: an open issue that carries it and holds a finding is entered
 file = ""                          # the Markdown list the source `file` reads: one finding per item, `file:line | what was seen | why it looks wrong`; "" = none
 role = "reviewer"                  # the role that checks a finding and proposes its outcome
 queue_at_once = false              # true: an entered finding is queued at once | false: it waits for the owner

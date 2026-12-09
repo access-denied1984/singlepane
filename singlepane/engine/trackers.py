@@ -125,6 +125,9 @@ class ReadOnly:
     def epic_of(self, number):
         return self.tracker.epic_of(number)
 
+    def open_labelled(self, label):
+        return self.tracker.open_labelled(label)
+
     def mentions(self, me, since):
         return self.tracker.mentions(me, since)
 
@@ -136,6 +139,9 @@ class ReadOnly:
 
     def create_task(self, title, body, labels=()):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not created")
+
+    def comment(self, number, text):
+        raise TrackerPluginError("engine: the tracker probe is read-only; a task is not commented")
 
     def attach(self, parent, child):
         raise TrackerPluginError("engine: the tracker probe is read-only; a task is not attached")
