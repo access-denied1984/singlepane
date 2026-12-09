@@ -42,7 +42,6 @@ def test_a_pass_goes_on_to_the_owner():
 def test_qa_fail_returns_to_worker_with_findings_in_history():
     journal = CHECKED + [e("qa", "fail", "h1", data=FINDINGS)]
     assert decide(qa_facts(**PR), journal) == ("Step", "worker")
-    assert [x["data"]["findings"] for x in journal if x["step"] == "qa"] == [FINDINGS["findings"]]
 
 
 def test_new_head_reruns_qa():
@@ -59,7 +58,6 @@ def test_qa_round_limit_asks():
 def test_accept_goes_to_owner_yes_recording_failure():
     journal = CHECKED + [e("qa", "fail", "h1")] * 3 + [e("qa", "round limit", "h1", "owner", answer="accept")]
     assert decide(qa_facts(**PR), journal) == ("Wait", "owner yes on merge")
-    assert [x["result"] for x in journal if x["step"] == "qa" and x["source"] == "role"] == ["fail"] * 3
     more = CHECKED + [e("qa", "fail", "h1")] * 3 + [e("qa", "round limit", "h1", "owner", answer="one more round")]
     assert decide(qa_facts(**PR), more) == ("Step", "qa")
     stopped = CHECKED + [e("qa", "fail", "h1")] * 3 + [e("qa", "round limit", "h1", "owner", answer="stop")]
@@ -103,4 +101,4 @@ def test_names_test_still_passes():
     for path in sorted(engine.glob("*.py")):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if '"qa"' in line and not line.lstrip().startswith("#"):
-                assert path.name == "settings.py" and ("QA" in line or "qa" in line), f"{path.name}:{number}"
+                assert path.name == "settings.py", f"{path.name}:{number}"
