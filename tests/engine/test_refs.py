@@ -12,7 +12,7 @@ from singlepane.engine.settings import Settings, SettingsError
 def loaded_with(*extra):
     values = {"workflows.task.prefix": ("", "shipped"), "workflows.task.id_pattern": ("[1-9][0-9]*", "shipped"),
               "workflows.x.prefix": ("x-", "shipped"), "workflows.x.id_pattern": ("[0-9]+", "shipped"),
-              "workflows.x.steps": (["a"], "shipped"), "workflows.task.steps": (["b"], "shipped")}
+              "workflows.x.works_on": ("pr", "shipped")}
     for path, value in extra:
         values[path] = (value, "machine")
     return Settings(values, {"shipped": Path("defaults.toml"), "machine": Path("engine.toml")}, None)
@@ -91,9 +91,9 @@ def test_journal_all_lists_references_and_the_notices_apart(tmp_path):
 
 
 def test_workflow_value_reads_the_repositorys_override_and_falls_back():
-    loaded = loaded_with(("repositories.o/r.workflows.x.steps", ["c", "d"]))
-    assert loaded.workflow_value("o/r", "x", "steps") == ["c", "d"]
-    assert loaded.workflow_value("other", "x", "steps") == ["a"]
+    loaded = loaded_with(("repositories.o/r.workflows.x.works_on", "epic"))
+    assert loaded.workflow_value("o/r", "x", "works_on") == "epic"
+    assert loaded.workflow_value("other", "x", "works_on") == "pr"
     assert loaded.workflow_value("o/r", "x", "missing") is None
 
 
@@ -102,7 +102,7 @@ def enabled(*names):
 
 
 def local_pair(*extra):
-    return loaded_with(("workflows.local.prefix", ""), ("workflows.local.id_pattern", "[1-9][0-9]*"), ("workflows.local.steps", ["b"]), *extra)
+    return loaded_with(("workflows.local.prefix", ""), ("workflows.local.id_pattern", "[1-9][0-9]*"), *extra)
 
 
 def test_prefixes_clash_only_among_the_enabled_workflows():
