@@ -233,6 +233,30 @@ when the pull request exists already), in `task local` after `checks`; the node 
 - The third visit of `qa` asks (`qa: round limit`): one more round, accept or stop. Accepting goes to `owner yes on merge` with the
   failures kept in the journal.
 
+### The workflow `epic close`
+
+For an epic whose tasks merge one by one into the target (no epic branch). It is not enabled: list `epic close` in the repository's
+`workflows` (instead of `epic` / `epic local`; one epic workflow per repository). It waits at `members gate` until the epic has a task and
+none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epic whose text has a `## QA` section (condition
+`'QA' in sections`, an edge setting) to `checkout target`, then `qa`; any other epic goes straight to `epic status: done` and `close task`.
+
+- `checkout target` makes a detached worktree at the head of the target and journals it; `qa` walks that head. There is no epic branch,
+  so `{branch}` has no value here and a `qa.preview_url` naming it gives `no preview`; `{head}` is the target head. The worktree is removed at the end by `cleanup`.
+- `checks` (the repository's `check` command on that checkout) is off. Set `disabled = false` on the node `checks` and the edges
+  `checkout target: checks` and `checks: not passed` to turn it on; a check that did not pass is what `qa` is told, not a stop.
+- `checkout target`, `checks`, `qa`, `qa again`, `epic status: done` and every ask count for the member set (`per = ["members"]`: each
+  member's number and state, read when the node starts). A task added, removed or reopened since sends the run back to `members gate`
+  while a task is open, then to `checkout target`, so `qa` walks the new head. A target that moved by other work alone does not.
+  An answer is refused when the set changed since the question.
+- `fail` asks (`qa: fail`): `create tasks` (node `add tasks`: one queued sub-task per finding; the epic stays open, waits until they are
+  closed and is walked again), `close anyway` (closes the epic; the failure stays in the journal for that member set) or `stop` (the
+  epic stays open). To skip the question set the edge: `[workflows."epic close".edges."qa: fail"]` `to = "add tasks"`.
+- `add tasks` with no finding asks (`add tasks: none`: `retry qa`, `close anyway`, `stop`); a write that failed for some findings
+  (`partial`) is a question for the owner, whose retry writes the rest.
+- The third failed visit of `qa` asks (`qa: round limit`: one more round, close anyway, stop), as do `no scenario` (`qa: no scenario`)
+  and a second `invalid verdict` (`qa: invalid verdict`, after `qa again` ran once).
+- Known limit: the tracker has no conditional write, so a task added between the last read and the close is not covered by the walk.
+
 ## `live_check`: instructions and environment for the roles that make the live check
 
 `repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's
