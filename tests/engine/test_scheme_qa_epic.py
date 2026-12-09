@@ -97,4 +97,4 @@ def test_scheme_check_passes(workflow):
     scheme = got.scheme(None, workflow)
     assert [p for p in scheme_check.check(scheme, live) if p.level == "error"] == []
     assert {"qa", "qa again", "qa gate", "add tasks", "qa: tasks gate"} <= set(scheme.nodes) and scheme.nodes["qa"].per == ("head",)
-    assert scheme.nodes["add tasks"].args == {"from": "qa"}
+    assert scheme.nodes["add tasks"].args == {"from": "qa", "body_fields": ["body", "scenario", "step"]}

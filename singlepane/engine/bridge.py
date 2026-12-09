@@ -549,8 +549,8 @@ class TrackerProxy:
     def split(self, number, tasks):
         return self._call("split", number=number, tasks=[{"title": one["title"], "body": one.get("body", "")} for one in tasks])
 
-    def create_task(self, title, body):
-        return self._call("create_task", title=title, body=body)
+    def create_task(self, title, body, labels=()):
+        return self._call("create_task", title=title, body=body, **({"labels": list(labels)} if labels else {}))
 
     def attach(self, parent, child):
         return self._call("attach", parent=parent, child=child)

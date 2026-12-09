@@ -327,42 +327,53 @@ def role_findings(ctx, role):
     return None, []
 
 
-def finding_task(finding, number):
-    """`(title, body)` of the task of one finding. One without a title is not dropped: its first line of text names it."""
+def finding_task(finding, number, body_fields=("body",)):
+    """`(title, body)` of the task of one finding. One without a title is not dropped: its first line of text names it. The body is the field `body`
+    as it is and each other field of `body_fields` as a line `Name: value`, in the order of the list."""
     finding = finding if isinstance(finding, dict) else {"title": str(finding)}
     text = str(finding.get("body") or "")
     title = str(finding.get("title") or "").strip() or next((line.strip() for line in text.splitlines() if line.strip()), f"Finding {number}")
-    where = "\n".join(f"{name.title()}: {finding[name]}" for name in ("scenario", "step") if finding.get(name))
-    return title, "\n\n".join(part for part in (text, where) if part)
+    lines = "\n".join(f"{name.title()}: {finding[name]}" for name in body_fields if name != "body" and finding.get(name))
+    parts = [text if "body" in body_fields else "", lines]
+    return title, "\n\n".join(part for part in parts if part)
 
 
 def run_add_tasks(ctx, node):
-    """Each finding of the last verdict of the role `args.from` becomes a sub-task of the subject, with the status of the event `args.status`; the subject
-    stays open. The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one; a new verdict has new
-    markers. Attachment and status are read back; what failed makes the result `partial`. A retry sets no status on a task that is closed, taken or done."""
+    """Each finding of the last verdict of the role `args.from` becomes a task, with the status of the event `args.status`; the subject stays open.
+    By default the task is a sub-task of the subject; `args.parent = "none"` leaves it standing alone.
+    `args.body_fields` (default `["body"]`) names the fields of a finding that make the body; `args.labels` (default none) go on the new task.
+    The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one;
+    a new verdict has new markers. Attachment and status are read back; what failed makes the result `partial`.
+    A retry sets no status on a task that is closed, taken or done."""
     role, event = ctx.args.get("from"), ctx.args.get("status", PART_QUEUED)
     if not role:
         return Aborted("add tasks: the node's args name no role in `from`")
     generation, findings = role_findings(ctx, role)
     if not findings:
         return Done("none")
+    parent_of, labels, body_fields = ctx.args.get("parent", "subject"), ctx.args.get("labels") or [], ctx.args.get("body_fields") or ["body"]
+    for name, value in (("labels", labels), ("body_fields", body_fields)):
+        if not isinstance(value, list) or not all(isinstance(one, str) for one in value):
+            return Aborted(f"add tasks: `{name}` must be a list of strings")
+    labels, body_fields = tuple(labels), tuple(body_fields)
+    if parent_of not in ("subject", "none"):
+        return Aborted(f"add tasks: `parent` is {parent_of!r}, not subject or none")
     subject = subject_id(ctx.subject)
-    if not subject.isdigit():
-        return Aborted(f"add tasks: {subject!r} is no task number, so nothing can be made its sub-task")
-    parent = int(subject)
+    parent = int(subject) if subject.isdigit() else subject      # an adapter takes the epic's id as the tracker names it
     tasks, failed = [], []
     for index, finding in enumerate(findings):
         marker = ADD_MARKER.format(subject=subject, generation=generation, index=index)
-        title, body = finding_task(finding, index + 1)
+        title, body = finding_task(finding, index + 1, body_fields)
         what = f"finding {index + 1}"
         try:
             found = ctx.tracker.find_marked(marker)
-            number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}")
+            number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}", labels)
             tasks.append(number)
             what = f"#{number}"
-            ctx.tracker.attach(parent, number)
-            if ctx.tracker.epic_of(number) != subject:
-                raise RuntimeError(f"the attachment to #{parent} was not read back")
+            if parent_of == "subject":
+                ctx.tracker.attach(parent, number)
+                if ctx.tracker.epic_of(number) != subject:
+                    raise RuntimeError(f"the attachment to #{parent} was not read back")
             current = ctx.tracker.task(number)
             moved_on = current.state == "closed" or current.status in {ctx.tracker.statuses.get(e) for e in ("taken", "done")} - {None}
             if not (found and moved_on):
