@@ -168,7 +168,7 @@ def test_env_entries_are_only_references(server, folder):
 def test_public_refuses_read_only_keys_and_allows_the_rest(server, folder):
     assert put(server, folder, {"api.port": 9000}, listener="public")[0] == 403
     assert put(server, folder, {"roles.worker.models": ["claude:sonnet"]}, listener="public")[0] == 200
-    put(server, folder, {"workflows.task.on.merge": "x"}) if False else None
+    assert put(server, folder, {'workflows.task.edges."reviewer: no_go".to': "merge"}, listener="public")[0] == 200
     (folder / "engine.toml").write_text(engine_text(folder) + '\n[providers.p]\nkind = "local"\nurl = "http://x"\nmodels = []\n')
     status, answer = put(server, folder, reset=["providers.p"], listener="public")
     assert status == 403 and answer["path"].startswith("providers.p")
