@@ -61,7 +61,7 @@ def test_an_epic_member_already_placed_is_not_repeated():
 
 # ---- ids in references
 
-EPIC_IDS = ("workflows.epic.prefix", "epic-"), ("workflows.epic.id_pattern", "[A-Za-z0-9][A-Za-z0-9_-]*"), ("workflows.epic.steps", ["epic branch"])
+EPIC_IDS = ("workflows.epic.prefix", "epic-"), ("workflows.epic.id_pattern", "[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 def test_a_reference_with_a_wider_id_round_trips_through_its_text_and_journal_name():
@@ -75,7 +75,7 @@ def test_a_reference_with_a_wider_id_round_trips_through_its_text_and_journal_na
 @pytest.mark.parametrize("pattern", ["[A-Za-z0-9/]+", ".+", "[a-z]+/[a-z]+", "[.a-z]+", r"\.\.[a-z]*", "[a-z0-9./-]+"])
 def test_an_id_pattern_that_can_match_a_slash_or_start_with_a_dot_is_refused(pattern):
     with pytest.raises(SettingsError):
-        refs.prefixes(loaded_with(("workflows.epic.prefix", "epic-"), ("workflows.epic.id_pattern", pattern), ("workflows.epic.steps", ["a"])), "o/r")
+        refs.prefixes(loaded_with(("workflows.epic.prefix", "epic-"), ("workflows.epic.id_pattern", pattern)), "o/r")
 
 
 def test_the_shipped_patterns_are_accepted():
