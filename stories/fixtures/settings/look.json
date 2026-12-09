@@ -1,0 +1,26 @@
+{
+  "route": "GET /api/look",
+  "status": 200,
+  "schema": "1e4954a9f217b05fa25436b79a0496d0a8abcc9169de86346de2de4a29b7f3df",
+  "body": {
+    "theme": {
+      "name": "telegram",
+      "light": {},
+      "dark": {}
+    },
+    "appearance": "system",
+    "font": "",
+    "language": "en",
+    "language_setting": "",
+    "mode": "auto",
+    "languages": [
+      "en",
+      "ru"
+    ],
+    "fonts": [
+      "Inter",
+      "Roboto"
+    ],
+    "strings": {}
+  }
+}

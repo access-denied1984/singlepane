@@ -1,0 +1,17 @@
+{
+  "route": "GET /health",
+  "status": 200,
+  "schema": "82caac67e0e8bc5667adc2fbeaecb89fd445a1ebd84171947bc9c7d313f094eb",
+  "body": {
+    "ok": true,
+    "version": "0.0.0",
+    "at": "2026-01-05T10:00:00+00:00",
+    "telegram": "off",
+    "github": {
+      "requests_last_hour": 0,
+      "not_modified_last_hour": 0,
+      "remaining": null
+    },
+    "list_refresh": 10
+  }
+}
