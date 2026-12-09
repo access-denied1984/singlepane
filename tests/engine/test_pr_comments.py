@@ -802,9 +802,11 @@ def test_the_flow_replies_so_the_fixer_takes_the_snapshot_and_the_reviewer_takes
 
 def test_an_unchanged_world_takes_every_step_exactly_once(flow):
     flow.say("t1")
-    flow.say_yes_until_settled()
+    asked, outcome = flow.say_yes_until_settled()
     taken = [e["step"] for e in flow.entries() if "step" in e]
-    assert len(taken) == len(set(taken))
+    assert taken == ["pr branch", "merge base", "fixer", "reviewer", "checks", "owner yes on push", "push",
+                     "owner yes on reply", "reply in threads", "cleanup"]
+    assert isinstance(outcome.decision, End) and asked == ["owner yes on push", "owner yes on reply"]
 
 
 def test_unseen_is_true_for_a_comment_no_run_of_a_role_in_the_round_was_shown():

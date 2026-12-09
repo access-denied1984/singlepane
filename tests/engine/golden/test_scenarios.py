@@ -200,6 +200,75 @@ DIVERGED = {("pr comments", "push-changed"): "the old engine ran the reviewer an
             ("pr comments", "fixer-limit"): "the owner's `one more round` is a visit of the fixer, which comes after the fixer's run for the conflict"}
 
 
+SCHEME_ROWS = {("pr comments", "push-changed"): [('started', 'pr branch', None),
+        ('step', 'pr branch', 'ok'),
+        ('started', 'merge base', None),
+        ('step', 'merge base', 'ok'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'reviewer', None),
+        ('started', 'reviewer', None),
+        ('step', 'reviewer', 'go'),
+        ('started', 'checks', None),
+        ('step', 'checks', 'none'),
+        ('asked', 'owner yes on push', ()),
+        ('step', 'owner yes on push', 'yes'),
+        ('started', 'push', None),
+        ('step', 'push', 'changed'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'reviewer', None),
+        ('started', 'reviewer', None),
+        ('step', 'reviewer', 'go'),
+        ('started', 'checks', None),
+        ('step', 'checks', 'none'),
+        ('asked', 'owner yes on push', ())],
+               ("pr comments", "fixer-limit"): [('started', 'pr branch', None),
+        ('step', 'pr branch', 'ok'),
+        ('started', 'merge base', None),
+        ('step', 'merge base', 'ok'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'reviewer', None),
+        ('started', 'reviewer', None),
+        ('step', 'reviewer', 'no_go'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'reviewer', None),
+        ('started', 'reviewer', None),
+        ('step', 'reviewer', 'no_go'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'reviewer', None),
+        ('started', 'reviewer', None),
+        ('step', 'reviewer', 'go'),
+        ('started', 'checks', None),
+        ('step', 'checks', 'none'),
+        ('asked', 'owner yes on push', ()),
+        ('started', 'merge base', None),
+        ('asked', 'fixer: round limit', ()),
+        ('action', 'fixer', 'one more round'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'merge base', None),
+        ('step', 'merge base', 'ok'),
+        ('started', 'fixer', None),
+        ('started', 'fixer', None),
+        ('step', 'fixer', 'done'),
+        ('started', 'reviewer', None),
+        ('started', 'reviewer', None),
+        ('step', 'reviewer', 'go'),
+        ('started', 'checks', None),
+        ('step', 'checks', 'none'),
+        ('asked', 'owner yes on push', ())]}
+
+
 def without_options(rows):
     return [(kind, node, ()) if kind == "asked" else (kind, node, result) for kind, node, result in rows]
 
@@ -213,6 +282,7 @@ def test_every_pr_scenario_replays_to_its_committed_journal(workflow, name):
     if (workflow, name) in DIVERGED:
         now, then = without_options(played), without_options(record)
         assert now[:14] == then[:14] and now[-2:] == then[-2:]
+        assert now == SCHEME_ROWS[(workflow, name)]      # the road the scheme takes in the middle
         return
     assert (without_options(played) == without_options(record)) if workflow in MOVED else played == record
 

@@ -638,8 +638,9 @@ next = "done"
 kind = "end"
 reason = "done"
 
-[workflows."pr comments".nodes.stopped]
+[workflows."pr comments".nodes.stopped]       # the pull request was closed under the run (not the owner's `stop`, which ends at `stop`)
 kind = "end"
+reason = "closed"
 
 [workflows."pr comments".nodes.stop]
 kind = "end"
@@ -775,7 +776,7 @@ via = "redo"
 
 [workflows."pr comments".interrupts."conflict: limit"]
 phase = "after"
-when = "conflict && fired('conflict') >= 5"
+when = "conflict && fired('conflict') >= 5"   # a literal like the fixer's 3 below: a condition reads no workflow setting; pr review asks at every conflict
 to = "base conflict: round limit"
 order = 1
 
