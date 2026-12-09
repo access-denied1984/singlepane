@@ -162,6 +162,7 @@ def check_graph(scheme, live):
 
 
 COMMAND_RESULTS = ("ok", "failed", "timeout")
+COMMAND_WORDS = ("folder", "branch", "head", "ref")      # the `{word}`s of a command's `run`, beside `{file:PATH}` and `{env:NAME}`
 
 
 def _actions():
@@ -394,6 +395,18 @@ def _branches(scheme, live, err):
             err(f"{top}.nodes.{n}", "id", f"{n} belongs to more than one branch")
 
 
+def _command_words(node, path, err):
+    from .settings_view import REFERENCE      # settings_view imports settings, which imports this module's callers
+    if not node.run:
+        err(path, "run", f"the command {node.id} has nothing to run")
+    for name in (m[1] for word in node.run for m in REFERENCE.finditer(word)):
+        kind, _, argument = name.partition(":")
+        if kind == "env" and argument not in node.env:
+            err(path, "run", f"the command {node.id}: {{{name}}} names a variable its env does not list")
+        elif not argument and name not in COMMAND_WORDS:
+            err(path, "run", f"the command {node.id}: unknown word {{{name}}}")
+
+
 def check_semantic(scheme, live, host_supports=None):
     top = f"workflows.{scheme.name}"
     nodes, problems = scheme.nodes, []
@@ -420,6 +433,8 @@ def check_semantic(scheme, live, host_supports=None):
             err(path, "do", f"no action {_do(node)!r}")
         if node.kind == "command" and node.repeat != "safe" and not node.done_when:
             err(path, "repeat", f"the command {id} needs repeat = \"safe\" or a done_when")
+        if node.kind == "command":
+            _command_words(node, path, err)
         if node.kind == "ask":
             mine = [e for e in scheme.edges if e.from_ == id]
             if not any(not e.when for e in mine):
