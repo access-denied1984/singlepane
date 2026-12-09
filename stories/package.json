@@ -1,0 +1,25 @@
+{
+  "name": "singlepane-stories",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "worker": "msw init public --no-save",
+    "postinstall": "npm run worker --silent",
+    "storybook": "npm run worker --silent && storybook dev -p 6006",
+    "build-storybook": "npm run worker --silent && storybook build",
+    "test-storybook": "npm run worker --silent && storybook build --quiet && concurrently -k -s first -n SERVER,TEST \"http-server storybook-static --port 6007 --silent\" \"wait-on tcp:127.0.0.1:6007 && test-storybook --url http://127.0.0.1:6007 $STORY_FILES\""
+  },
+  "devDependencies": {
+    "@storybook/html-vite": "10.6.10",
+    "@storybook/test-runner": "0.26.1",
+    "concurrently": "10.1.0",
+    "http-server": "14.1.1",
+    "msw": "2.15.0",
+    "msw-storybook-addon": "2.0.7",
+    "playwright": "1.65.2",
+    "storybook": "10.6.10",
+    "vite": "8.4.2",
+    "wait-on": "9.5.1"
+  }
+}
