@@ -10,7 +10,7 @@ command) or the existing fake it is taken from. The classes are those of `world.
 
 ## Git
 - `Git.apply_merge` — the real answer is asserted in tests/engine/test_local_merge.py (`test_the_checked_head_becomes_a_merge_commit_with_the_message_and_the_main_checkout_follows`: `applied`, the target moves to the new commit)
-- `Git.base_ahead` — existing fake of tests/engine/test_stack.py (commits of the base the branch lacks, a number)
+- `Git.base_ahead` — existing fake of tests/product/world.py (commits of the base the branch lacks, a number)
 - `Git.branch_head` — the real answer is asserted in tests/engine/test_epic_branch.py (a real git repository: the commit of a branch, None when there is none)
 - `Git.branch` — existing fake of tests/engine/test_run.py
 - `Git.checkout_commit` — the real answer is asserted in tests/engine/test_git_adapter.py (`test_checkout_commit_gives_a_detached_worktree_at_the_commit`: a detached folder at the commit, the same one when repeated); the fake makes an empty repository
@@ -51,26 +51,26 @@ command) or the existing fake it is taken from. The classes are those of `world.
 - `Host.merge` — existing fake of tests/engine/test_run.py (`StaleHead` over a moved head)
 - `Host.open_pr` — existing fake of tests/engine/test_run.py
 - `Host.post_review` — existing fake of tests/engine/test_pr_review.py (my review that holds the marker is returned, not posted again; the real answer is asserted in tests/engine/test_forgejo_reviews.py)
-- `Host.pr_for_branch` — existing fake of tests/engine/test_run.py; the blocker's PR is the one of tests/engine/test_stack.py
+- `Host.pr_for_branch` — existing fake of tests/engine/test_run.py; the blocker's PR is the one of tests/product/world.py
 - `Host.pr` — existing fake of tests/engine/test_run.py
 - `Host.reply` — existing fake of tests/engine/test_pr_comments.py (my comment that holds the marker is returned, not posted again; the real answer is asserted in tests/engine/test_forgejo_reviews.py)
-- `Host.retarget` — existing fake of tests/engine/test_stack.py (the PR's base becomes the one asked)
+- `Host.retarget` — existing fake of tests/product/world.py (the PR's base becomes the one asked)
 - `Host.reviews_by` — existing fake of tests/engine/test_pr_review.py (my reviews of a PR; the real answer is asserted in tests/engine/test_github_adapter.py `test_reviews_by_reads_two_pages_and_keeps_only_mine`)
 - `Host.threads` — existing fake of tests/engine/test_run.py; a thread is a `Thread` of tests/engine/test_pr_comments.py
 
 ## Tracker
 - `Tracker.blocking` — fake of tests/engine/golden/world.py (no open task waits on the task under test)
-- `Tracker.blockers` — existing fake of tests/engine/test_stack.py (the open blockers)
+- `Tracker.blockers` — existing fake of tests/product/world.py (the open blockers)
 - `Tracker.close` — existing fake of tests/engine/test_run.py
 - `Tracker.close_epic` — existing fake of tests/engine/numbered.py (closes the epic as a task)
 - `Tracker.closing_reference` — existing fake of tests/engine/test_run.py
-- `Tracker.epic_of` — existing fake of tests/engine/test_stack.py
-- `Tracker.epic_tasks` — existing fake of tests/engine/test_stack.py
+- `Tracker.epic_of` — existing fake of tests/product/world.py
+- `Tracker.epic_tasks` — existing fake of tests/product/world.py
 - `Tracker.epic` — existing fake of tests/engine/numbered.py
 - `Tracker.mention` — existing fake of tests/engine/test_mentions.py (the comment, None when deleted; the real answer is asserted in tests/engine/test_github_adapter.py)
-- `Tracker.queue_candidates` — existing fake of tests/engine/test_stack.py
+- `Tracker.queue_candidates` — existing fake of tests/product/world.py
 - `Tracker.queue` — existing fake of tests/engine/numbered.py
 - `Tracker.set_epic_status` — existing fake of tests/engine/numbered.py (the status of the epic as a task)
 - `Tracker.set_status` — existing fake of tests/engine/test_run.py
-- `Tracker.split` — existing fake of tests/engine/test_stack.py (the numbers of the sub-tasks made)
+- `Tracker.split` — existing fake of tests/product/world.py (the numbers of the sub-tasks made)
 - `Tracker.task` — existing fake of tests/engine/test_run.py
