@@ -234,7 +234,7 @@ def test_field_builder_picks_one_widget_per_kind(settings_screen):
     found = settings_screen["widgets"]
     assert found["queue.parallel"] == "number" and found["queue.mode"] == "select" and found["roles.worker.models"] == "list"
     assert found["telegram.owners"] == "list" and found['repositories."o/r".base_order'] == "json"
-    assert found['workflows.task.on."merge: behind"'] == "text" and found["agents.claude.env.X"] == "text"
+    assert found['workflows.task.edges."merge: behind".to'] == "text" and found["agents.claude.env.X"] == "text"
     assert found["repository_defaults.merge_waits_for_threads"] == "toggle"
     assert found["telegram.token_file"] == "readonly" and found["web.public_readonly"] == "readonly"
     assert settings_screen["description"] == "Seconds between polls."
