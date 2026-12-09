@@ -6,8 +6,7 @@ It shows the task, the question (`asked`: a step, or `<step>: round limit`), the
 role, read from the journal and the facts.
 
 The options are the keys of the recorded `options` (an ask of the settings' `on`, e.g. `reviewer: round limit`); a question
-with none (`owner yes on merge`, a result nothing routes) takes the results the settings know for that step: its `passes`
-and the `on` routes `<step>: <result>`. An answer is one journal entry the replay of decide.py already understands, then one
+with none (`owner yes on merge`, a result nothing routes) takes the options of its ask node. An answer is one journal entry the interpreter's replay already understands, then one
 `step` runs at once; a task's workflow goes on from there. `chat` opens the session of the task's last role.
 """
 import fcntl
@@ -22,7 +21,7 @@ from . import agents, api_json, epics, pin, refs, run
 from . import entries as entries_module
 from .per import PER
 from .rounds import begun, last_ended
-from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, REPIN, RETRY, STOP
+from .vocabulary import HELD, OWNER_ACTIONS, REPIN, RETRY, STOP
 from .journal import NOTICES, Journal
 from .store import NOT_READ
 from .agent import FAILED
@@ -364,18 +363,12 @@ def qid_of(ref, entries):
     return next(reversed(qids_of(ref, entries)), None)
 
 
-def step_of(asked):
-    return asked["asked"].partition(": ")[0]
-
-
 def node_of(workflow, asked):
     """The step an owner's action on the question `asked` is written for: a scheme's node by its whole id (`replay.retry_target` finds what
-    a limit ask retries), also under a daemon's or guard's `<node>: <why>`; an old workflow's by `step_of`."""
-    if not isinstance(workflow, SchemeFlow):
-        return step_of(asked)
+    a limit ask retries), also under a daemon's or guard's `<node>: <why>`."""
     name = asked["asked"]
     about = name.rpartition(": ")[0]
-    return about if name not in workflow.scheme.nodes and about in workflow.scheme.nodes else name
+    return about if workflow.node_kind(name) is None and workflow.node_kind(about) is not None else name
 
 
 def asking_flow(engine, ref, entries):
@@ -388,7 +381,7 @@ def asking_flow(engine, ref, entries):
 
 
 def own_options(workflow, asked):
-    """What the question itself offers: the recorded ask's options, else the step's passes and routes of the settings."""
+    """What the question itself offers: the recorded ask's options, else the ask node's own."""
     return workflow.own_options(asked["asked"], asked)
 
 
@@ -435,7 +428,7 @@ def last_output(engine, entries):
     if chosen and "replies" in (chosen.get("data") or {}):
         latest, flow = {}, epics.flow_of(engine)
         for entry in entries[last_ended(entries) + 1:]:
-            if "step" in entry and flow.node_kind(entry["step"]) == "codehost":
+            if "step" in entry and flow.action_kind(entry["step"]) == "codehost":
                 latest[entry["step"]] = entry
         lines += [f"{step}: {entry['result']}" for step, entry in latest.items()]
     return "\n".join(lines)
@@ -456,14 +449,13 @@ def recommended_of(workflow, asked, question):
         return next((o.id for o in question.options if o.recommended), None)
     if isinstance(asked.get("options"), list):          # a scheme's ask node recorded it
         return asked.get("recommended") or None
-    route = getattr(workflow, "on", {}).get(asked["asked"])
-    return route.get("recommended") if isinstance(route, dict) else None
+    return None
 
 
-def kind_of(asked):
-    """`merge` for a step of kind `ask` that delivers (one the settings may pass by `auto_yes`), else `question`."""
-    spec = run.STEPS.get(step_of(asked))
-    return "merge" if spec is not None and spec.kind == "ask" and spec.auto_yes else "question"
+def kind_of(workflow, asked):
+    """`merge` for an ask node that delivers (one the settings may pass by `auto_yes`), else `question`."""
+    node = node_of(workflow, asked)
+    return "merge" if workflow.node_kind(node) == "ask" and workflow.auto_yes(node) else "question"
 
 
 def items_of(engine, ref, entries, read=None):
@@ -486,7 +478,7 @@ def items_of(engine, ref, entries, read=None):
         items.append(Item(ref.text(), ref.id, title, asked["asked"], options, pr.url if pr else None,
                           asked.get("shows") or last_output(engine, own), asked.get("head"), ref.workflow,
                           api_json.number_of(engine.loaded, ref), *mention, question=question,
-                          recommended=recommended_of(workflow_of(engine, ref), asked, question), kind=kind_of(asked), reason=reason,
+                          recommended=recommended_of(workflow_of(engine, ref), asked, question), kind=kind_of(workflow_of(engine, ref), asked), reason=reason,
                           custom=custom, branch=token, qid=f"{ref.text()}@{index}"))
     return items
 
@@ -508,7 +500,7 @@ def listing(state, engine_of, read=None):
                 idle = refs.idle(engine.loaded, repository, (found := refs.of_name(engine.loaded, repository, name)), entries)
             except ValueError:
                 idle = None
-            if idle and begun(live := entries[last_ended(entries) + 1:]) and not any(e.get("action") == STOP for e in live):
+            if idle and run.runs_something(engine, found) and begun(live := entries[last_ended(entries) + 1:], run.workflow_of(engine, found).on_end()) and not any(e.get("action") == STOP for e in live):
                 items.append(Item(found.text(), found.id, found.name(), idle, [], None, "", None, found.workflow,
                                   api_json.number_of(engine.loaded, found)))     # shown once; the open question below stays answerable
         if not asks and name != NOTICES and open_notice(entries):
@@ -534,7 +526,8 @@ def listing(state, engine_of, read=None):
             ref = refs.of_name(engine.loaded, repository, name)
         except ValueError:      # a journal no workflow of the settings names: nothing to ask
             continue
-        items += items_of(engine, ref, entries, read)
+        if run.runs_something(engine, ref):
+            items += items_of(engine, ref, entries, read)
     return items
 
 
@@ -684,7 +677,9 @@ def stop_task(engine, ref):
     with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
         entries = journal.read()
         live = entries[last_ended(entries) + 1:]
-        if not begun(live):
+        if not run.runs_something(engine, ref):
+            raise AnswerError("the workflow of the task has no nodes: nothing runs")
+        if not begun(live, workflow_of(engine, ref).on_end()):
             raise AnswerError("the task has no running round")
         if run.stopping_of(entries) or any(e.get("action") == STOP for e in live):
             raise AnswerError("already stopping")

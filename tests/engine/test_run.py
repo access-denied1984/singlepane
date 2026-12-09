@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.engine.numbered import Numbered
-from singlepane.engine import decide, providers, run, settings
+from singlepane.engine import providers, run, settings
 from singlepane.engine.adapters.git import status_outside
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decisions import Ask, End, Step, Wait
@@ -455,17 +455,14 @@ def test_a_step_kind_is_a_registry_entry(tmp_path, monkeypatch):
     assert calls == ["ping"] and engine_step(engine).decision == End("done")
 
 
-def test_every_action_step_of_the_settings_is_in_the_registry():
-    listed = {n for n, spec in run.STEPS.items() if not spec.engine_own}
-    assert {"take task", "branch", "merge base", "checks", "open PR", "owner yes on merge", "merge", "task status: done",
-            "close task"} <= listed
-    assert {spec.kind for spec in run.STEPS.values()} <= set(run.KINDS)
-    assert run.STEPS["merge base"].redo_while == "base_ahead" and run.STEPS["merge base"].until_delivered
-    assert run.STEPS["merge"].final and run.STEPS["merge"].delivers and run.STEPS["open PR"].skip_if == "pr"
-    assert run.STEPS["merge locally"].delivers and run.STEPS["merge locally"].final and run.STEPS["merge locally"].wait_while == "checkout_busy"
-    assert run.STEPS["checks"].wait_while == "checks_pending"
-    assert run.STEPS["owner yes on merge"].auto_yes == "merge_without_owner"
-    assert {run.STEPS[n].effect for n in ("retarget", "split task", "cleanup")} == {"retarget", "split", "cleanup"}
+def test_every_action_the_shipped_schemes_name_is_in_the_registry():
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    named = {node.do or node.id for workflow in loaded.names("workflows") for node in loaded.scheme(None, workflow).nodes.values() if node.kind == "action"}
+    assert named <= set(run.ACTIONS)
+    assert {"set status", "branch", "merge base", "checks", "open PR", "merge", "close task", "cleanup"} <= set(run.ACTIONS)
+    assert {run.ACTIONS[name].kind for name in run.ACTIONS} <= {"tracker", "git", "codehost", "command"}
+    assert run.ACTIONS["post review"].approved_by == "owner yes on review" and run.ACTIONS["post review"].consumes == "draft"
+    assert run.ACTIONS["merge"].needs_host == ("merge",)
 
 
 def test_the_cli_refuses_a_reference_without_a_task(capsys):
@@ -1256,8 +1253,7 @@ def test_setup_in_epic_workflows():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
     for name in ("task local", "epic", "epic local"):
         assert loaded.scheme(None, name).nodes["setup"].do == "setup", name
-    assert run.STEPS["setup"].kind == "command" and run.STEPS["setup"].before_conflict and run.STEPS["setup"].skip_if == "no_setup"
-    assert [name for name, spec in run.STEPS.items() if spec.before_conflict] == ["setup"]
+    assert run.ACTIONS["setup"].kind == "command"
 
 
 def launched(tmp_path, engine, **info):
