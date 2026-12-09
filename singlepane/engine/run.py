@@ -52,6 +52,7 @@ from . import agents, epics, guard, probe, processes, providers, qa_scenarios, q
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
+from . import findings as findings_module
 from . import flow as flow_module
 from . import pin
 from .pin import PinnedJournal
@@ -1516,6 +1517,10 @@ def role_recover(ctx, step, started):
         data = answered(data, info["snapshot"])
     if "walk" in info and not moved and verdict != processes.FAILED and (wrong := qa_verdict.problems(verdict, data, walked(info["walk"]))):
         verdict, data = qa_verdict.INVALID, {"problems": wrong}
+    if verdict != processes.FAILED and isinstance(data, dict) and data.get("findings"):
+        _, problems = findings_module.enter_all(ctx.engine, data["findings"])      # once: a finding already entered is not entered again
+        for problem in problems:
+            ctx.journal.append({"note": f"a finding of {role} was not entered: {problem}", "source": "engine"})
     return Done(verdict, data, head, entries_module.source_of(role), found.get("session"), found.get("usage"), info.get("model"))
 
 

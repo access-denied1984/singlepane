@@ -113,3 +113,21 @@ def of_command(engine, workflow, since):
         if ref.workflow == workflow:
             found.append((ref, ""))
     return found
+
+
+def enter_all(engine, items):
+    """`(new, problems)` of the findings a role's result carries: each item that is a mapping with a `location` is entered as the command enters it
+    (once: a retry finds its journal there); other items (a reviewer's plain lines, a QA finding with a title and a body) are not findings of this kind.
+    `new` are the refs made now; `problems` say what was refused (a field missing, no workflow for findings)."""
+    new, problems = [], []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or "location" not in item:
+            continue
+        try:
+            ref, entered = enter(engine, make(item["location"], item.get("seen", ""), item.get("why", "")))
+        except ValueError as error:
+            problems.append(str(error))
+            continue
+        if entered:
+            new.append(ref)
+    return new, problems
