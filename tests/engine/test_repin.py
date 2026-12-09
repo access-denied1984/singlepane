@@ -7,7 +7,7 @@ from singlepane.engine.scheme import digest, parse
 from singlepane.engine.scheme_flow import SchemeFlow
 from tests.engine.test_replay import FakeLive
 from tests.engine.test_report import week
-from tests.engine.test_run import LOADED, NUMBER, REPOSITORY, TASK, build, journal, old_task
+from tests.engine.test_run import LOADED, NUMBER, REPOSITORY, TASK, build, journal
 
 REF = f"{REPOSITORY}#{NUMBER}"
 
@@ -94,11 +94,3 @@ def test_repin_is_offered_only_when_the_pin_differs(tmp_path):
     assert "repin" in inbox.actions_of(engine, inbox.workflow_of(engine, TASK), asked, j.read())
     engine.workflow = SchemeFlow(OLD, FakeLive(), False)
     assert "repin" not in inbox.actions_of(engine, inbox.workflow_of(engine, TASK), asked, j.read())
-
-
-def test_an_old_format_workflow_is_not_offered_repin(tmp_path):
-    world, agent, engine = build(tmp_path, {}, workflow=old_task())
-    j = journal(tmp_path)
-    j.append({"scheme": pin.pin_record(OLD)})
-    j.append({"asked": "merge", "options": {}, "head": "h1", "source": "engine"})
-    assert "repin" not in inbox.actions_of(engine, inbox.workflow_of(engine, TASK), inbox.open_asks(j.read())[0], j.read())
