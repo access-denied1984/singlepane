@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,6 @@ from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
 from singlepane.engine.refs import Ref
 from singlepane.engine.scheme_flow import SchemeFlow
 from tests.engine import schemes
-from tests.engine.golden import oracle
 
 REPOSITORY = "demo"
 NUMBER = 7
@@ -237,16 +235,10 @@ def build(tmp_path, script=None, running=0, choose=PICK, workflow=None):
     return world, agent, engine
 
 
-def old_task(setup=False):
-    """The old `task` workflow built from the frozen settings: it moves out of the shipped defaults, these tests keep it.
-    The frozen table has no step `setup`: `setup=True` adds it after `branch`, as the old shipped table listed it."""
-    flow = decide.Workflow.from_settings(oracle.settings(), "task", run.STEPS, REPOSITORY)
-    if not setup:
-        return flow
-    steps = list(flow.steps)
-    steps.insert(steps.index("branch") + 1, "setup")
-    return replace(flow, steps=tuple(steps), per={"setup": ("setup",), **flow.per}, passes={**flow.passes, "setup": frozenset({"ok"})},
-                   specs={**flow.specs, "setup": run.STEPS["setup"]})
+def shipped_task(loaded=None):
+    """The flow of the shipped `task` scheme over the live settings of the fakes."""
+    loaded = loaded or LOADED
+    return SchemeFlow(loaded.scheme(REPOSITORY, "task"), settings.SettingsLive(loaded, REPOSITORY), False)
 
 
 def journal(tmp_path):
@@ -296,14 +288,14 @@ def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
 
 
 def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
-    world, agent, engine = build(tmp_path, SCRIPT, workflow=old_task())
+    world, agent, engine = build(tmp_path, SCRIPT)
     drive(engine, 5)
     entries = journal(tmp_path).read()
     take = [e for e in entries if e.get("started") == "take task"]
     assert take and take[0]["source"] == "engine"
     names = [e.get("started") or e.get("step") for e in entries]
     assert entries[0]["workflow"] == "task"                       # a journal begins with the workflow that made it
-    entries = entries[1:]
+    entries = [e for e in entries[1:] if "scheme" not in e]        # the pin of the scheme is no step
     assert names.index("take task") < names.index("branch") and entries[1] == take[0]       # the start comes first, after taking the branch
     assert entries[0]["run"] == "taken" and entries[0]["branch"] == world.branch and take[0]["branch"] == world.branch
     worker = [e for e in entries if e.get("step") == "worker"][0]
@@ -571,14 +563,14 @@ def test_an_ordinary_worker_is_not_told_about_a_merge(tmp_path):
 
 
 def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_conflict_round_limit(tmp_path):
-    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 5}, workflow=old_task())
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 5})
     world.merge_conflict = True
     drive(engine, 3)
     for _ in range(5):
         assert label(engine_step(engine)) == ("worker", "started")
         assert label(engine_step(engine)) == ("worker", "failed")
     asked = engine_step(engine)
-    assert asked.decision == Ask("base conflict: round limit", {"one more round": "worker", "stop": "end"})
+    assert asked.decision == Ask("base conflict: round limit", {"one more round": "", "stop": ""})        # the edges of the scheme route the answers
     assert len(agent.started) == 5                  # and no retry loop of the git step
 
 
@@ -620,7 +612,7 @@ def command_engine(tmp_path, command, checks_from="command", script=None):
     from singlepane.engine.adapters.command_check import CommandCheck
     (tmp_path / "engine.toml").write_text(
         f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
-    world, agent, engine = build(tmp_path, script or SCRIPT, workflow=old_task(setup=True))
+    world, agent, engine = build(tmp_path, script or SCRIPT)
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     engine.command = CommandCheck(state=tmp_path / "commands")
     world.checks_result = "none"
@@ -1156,7 +1148,7 @@ def setup_engine(tmp_path, command, script=None, extra=""):
     from singlepane.engine.adapters.command_check import CommandCheck
     setting = f"setup = {json.dumps(command)}\n" if command is not None else ""
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\n{setting}{extra}')
-    world, agent, engine = build(tmp_path, script or SCRIPT, workflow=old_task(setup=True))
+    world, agent, engine = build(tmp_path, script or SCRIPT)
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     engine.command = CommandCheck(state=tmp_path / "commands")
     return world, agent, engine
@@ -1193,7 +1185,7 @@ def test_setup_marker(tmp_path):
     assert agent.started == []
     assert until_setup_done(engine).result == "ok"
     entry = setup_entries(tmp_path)[-1]
-    assert entry["result"] == "ok" and entry["per"]["setup"] == sha("echo prepared")        # the value after the marker was written
+    assert entry["result"] == "ok" and "setup" not in entry.get("per", {})        # the marker file holds the value, the scheme's node has no `per`
     assert (tmp_path / "sp-7" / ".singlepane" / "setup").read_text() == sha("echo prepared")
     assert label(engine_step(engine)) == ("merge base", "ok")
 
