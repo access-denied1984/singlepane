@@ -26,13 +26,14 @@ class World:
     ahead: dict = field(default_factory=dict)
     queued: list | None = None      # the plain queue; None: the epic 9 alone
     unreadable: str = ""            # the blockers cannot be read: why
+    labels: dict = field(default_factory=dict)      # {number: the status the tracker shows}; "queue" when absent
 
 
 class Tracker(Numbered):
     def __init__(self, w): self.w = w
 
     def task(self, number):
-        return Task(number, f"task {number}", self.w.states.get(number, "open"), "queue", f"https://t/{number}", "body")
+        return Task(number, f"task {number}", self.w.states.get(number, "open"), self.w.labels.get(number, "queue"), f"https://t/{number}", "body")
 
     def queue_candidates(self):
         if self.w.queued is not None:
