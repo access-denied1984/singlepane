@@ -1,6 +1,7 @@
-"""The repository's check command, run apart from the engine like an agent: one `sh -c <command>` process per run.
+"""A command run apart from the engine like an agent, one process per run: the repository's check command (`start`: `sh -c <command>`)
+or a program and its arguments that no shell parses (`start_argv`).
 
-State of a run, in `<state>/<handle>/`: `run.json` (pid, start time of the process, folder, command), `out.txt` (stdout and
+State of a run, in `<state>/<handle>/`: `run.json` (pid, start time of the process, folder; the command of `start`), `out.txt` (stdout and
 stderr together) and `exit` (written by the wrapper when the command ends: its exit code). The engine keeps nothing in
 memory, so a new engine reads a run an old one started, and a run that is still going is not started again.
 """

@@ -52,7 +52,9 @@ so a key with one is quoted: `workflows.task.edges."reviewer: no_go".to = "@owne
   The results are `ok` (exit 0), `failed` and `timeout` (killed because it was still running after `timeout` seconds when the engine next
   looked, so one that ended before that look is `ok` or `failed`; without the key there is no limit; a child started without `RUN_DIR`
   in its environment is not found and survives a timeout or a stop), with
-  `data: {exit, tail}`; an output that holds a secret is `***`. The node needs `repeat = "safe"` or a `done_when`: a run that left no
+  `data: {exit, tail}`; an output that holds a secret is `***`. Secret means: a secret of the settings, a `{file:}` or `{env:}` value of
+  `run`, and a variable of `env` whose name says it is one (such as `token`, `key`, `secret`, `password`); the value of another variable,
+  for example a URL with a password inside, reaches the journal if the command prints it. The node needs `repeat = "safe"` or a `done_when`: a run that left no
   result is started again, and a true `done_when` is `ok` without a process.
 
 ## `daemon.python`
