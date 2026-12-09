@@ -1,5 +1,6 @@
 """Schemes for tests: a linear chain built from step names (`linear`) and the smallest valid scheme workflow as TOML text (`minimal`)."""
 import json
+from dataclasses import replace
 
 from singlepane.engine import run, tags
 from singlepane.engine.scheme import Scheme, parse
@@ -68,6 +69,18 @@ def linear(name, steps, passes=None, on=None, per=None, again_when="", starts_wh
     if starts_when:
         table["starts_when"] = starts_when
     return parse(name, table)
+
+
+def cut(shipped, steps, gates=(), nodes=(), edges=(), interrupts=(), **more) -> Scheme:
+    """The chain `linear` makes of `steps` (`more` are its other arguments) with parts of the `shipped` scheme taken by id: its `gates` (waits
+    before a step, which the chain then runs through), other `nodes`, `edges` and `interrupts` (one of the chain's own with the same id is replaced). What the shipped scheme decides about them stays its own."""
+    chain = linear(shipped.name, steps, **more)
+    kept = {id: shipped.nodes[id] for id in (*gates, *nodes)}
+    gated = {shipped.edges_from(gate)[0].to: gate for gate in gates}
+    moved = tuple(replace(edge, to=gated[edge.to]) if edge.to in gated and not edge.return_ else edge for edge in chain.edges)
+    taken = tuple(edge for edge in shipped.edges if edge.id in edges or edge.from_ in (*gates, *nodes))
+    return replace(chain, nodes={**chain.nodes, **kept}, edges=moved + taken,
+                   interrupts=tuple(i for i in chain.interrupts if i.id not in interrupts) + tuple(i for i in shipped.interrupts if i.id in interrupts))
 
 
 MINIMAL = {"works_on": "task", "start": "done", "on_end": ""}

@@ -236,6 +236,16 @@ skills = ["test-driven-development", "systematic-debugging", "verification-befor
 passes = ["done"]
 rounds = 3
 
+[roles.qa]
+instruction = "roles/qa.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["pass", "fail", "no scenario", "invalid verdict"]   # the last two are the engine's: a walk not started, a report that does not cover the scenarios
+skills = ["verification-before-completion"]
+passes = ["pass"]
+rounds = 3
+
 [roles."pr reviewer"]
 instruction = "roles/pr-reviewer.md"
 models = ["claude:sonnet", "codex:terra"]
@@ -331,7 +341,41 @@ next = "open PR"
 kind = "action"
 do = "open PR"
 passes = ["ok"]
+next = "qa gate"
+
+# Runs only for a task labelled `qa`: the walk of the scenarios on the head the review and the checks passed.
+[workflows."task".nodes."qa gate"]
+kind = "xor"
 next = "owner yes on merge"
+
+[workflows."task".nodes."qa"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 3
+on_limit = "qa: round limit"
+next = "owner yes on merge"
+
+# The same role once more when its report was invalid; its results route as those of `qa`.
+[workflows."task".nodes."qa again"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 1
+next = "owner yes on merge"
+
+[workflows."task".nodes."qa: round limit"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+recommended = "one more round"
+
+[workflows."task".nodes."qa: no scenario"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+
+[workflows."task".nodes."qa: invalid verdict"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
 
 [workflows."task".nodes."owner yes on merge"]
 kind = "ask"
@@ -536,7 +580,7 @@ order = 1
 
 [workflows."task".edges."checks: has PR"]
 from = "checks"
-to = "owner yes on merge"
+to = "qa gate"
 when = "passed() && pr != null"
 order = 2
 
@@ -663,6 +707,116 @@ order = 2
 from = "split task: round limit"
 to = "@owner"
 
+[workflows."task".edges."qa gate: to qa"]
+from = "qa gate"
+to = "qa"
+when = "'qa' in labels"
+order = 1
+
+[workflows."task".edges."qa: fail"]
+from = "qa"
+to = "worker"
+when = "result == 'fail'"
+order = 1
+limit_of = "qa"
+
+[workflows."task".edges."qa: no scenario"]
+from = "qa"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."task".edges."qa again: fail"]
+from = "qa again"
+to = "worker"
+when = "result == 'fail'"
+order = 1
+limit_of = "qa"
+
+[workflows."task".edges."qa again: no scenario"]
+from = "qa again"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."task".edges."qa: invalid verdict"]
+from = "qa"
+to = "qa again"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."task".edges."qa again: invalid verdict"]
+from = "qa again"
+to = "qa: invalid verdict"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."task".edges."qa: round limit: one more round"]
+from = "qa: round limit"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."qa: round limit: accept"]
+from = "qa: round limit"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task".edges."qa: round limit: stop"]
+from = "qa: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task".edges."qa: round limit: owner"]
+from = "qa: round limit"
+to = "@owner"
+
+[workflows."task".edges."qa: no scenario: one more round"]
+from = "qa: no scenario"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."qa: no scenario: accept"]
+from = "qa: no scenario"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task".edges."qa: no scenario: stop"]
+from = "qa: no scenario"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task".edges."qa: no scenario: owner"]
+from = "qa: no scenario"
+to = "@owner"
+
+[workflows."task".edges."qa: invalid verdict: one more round"]
+from = "qa: invalid verdict"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."qa: invalid verdict: accept"]
+from = "qa: invalid verdict"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task".edges."qa: invalid verdict: stop"]
+from = "qa: invalid verdict"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task".edges."qa: invalid verdict: owner"]
+from = "qa: invalid verdict"
+to = "@owner"
+
 [workflows."task".interrupts.closed]
 phase = "first"
 when = "closed && !passed_any('final') && result('merge') != 'unchecked' && result('merge') != 'closed' && result('merge') != 'refused' && !passed('split task')"
@@ -678,7 +832,7 @@ order = 0
 # worker of a conflict), and again after a failure, until the daemon gives up.
 [workflows."task".interrupts.setup]
 phase = "before"
-when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "setup"
 order = 0
 return = true
@@ -686,7 +840,7 @@ return = true
 # A pull request on another base than wanted (the blocker merged) is retargeted until the work is delivered.
 [workflows."task".interrupts.retarget]
 phase = "before"
-when = "pr != null && wanted != '' && base != wanted && (!visited('final') || result('merge') == 'behind' || result('merge') == 'changed') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "pr != null && wanted != '' && base != wanted && (!visited('final') || result('merge') == 'behind' || result('merge') == 'changed') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "retarget"
 order = 0
 return = true
@@ -694,7 +848,7 @@ via = "retarget"
 
 [workflows."task".interrupts.redo]
 phase = "before"
-when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && !conflict"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && !conflict"
 to = "merge base"
 order = 4
 return = true
@@ -725,19 +879,19 @@ reset_on = { node = "merge base", result = "ok", clean = true }
 # A conflict goes to the worker before the merge of the base is redone, even while a gate holds the run.
 [workflows."task".interrupts."conflict: redo limit"]
 phase = "before"
-when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "base conflict: round limit"
 order = 1
 
 [workflows."task".interrupts."conflict: redo worker limit"]
 phase = "before"
-when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "worker: round limit"
 order = 2
 
 [workflows."task".interrupts."conflict: redo worker"]
 phase = "before"
-when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "worker"
 order = 3
 return = true
@@ -809,7 +963,41 @@ do = "checks"
 passes = ["passed"]
 per = ["head"]
 tags = ["pr_checks"]
+next = "qa gate"
+
+# Runs only for a task labelled `qa`: the walk of the scenarios on the head the review and the checks passed.
+[workflows."task local".nodes."qa gate"]
+kind = "xor"
 next = "owner yes on merge"
+
+[workflows."task local".nodes."qa"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 3
+on_limit = "qa: round limit"
+next = "owner yes on merge"
+
+# The same role once more when its report was invalid; its results route as those of `qa`.
+[workflows."task local".nodes."qa again"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 1
+next = "owner yes on merge"
+
+[workflows."task local".nodes."qa: round limit"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+recommended = "one more round"
+
+[workflows."task local".nodes."qa: no scenario"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+
+[workflows."task local".nodes."qa: invalid verdict"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
 
 [workflows."task local".nodes."owner yes on merge"]
 kind = "ask"
@@ -1038,6 +1226,116 @@ to = "@owner"
 from = "base conflict: round limit"
 to = "@owner"
 
+[workflows."task local".edges."qa gate: to qa"]
+from = "qa gate"
+to = "qa"
+when = "'qa' in labels"
+order = 1
+
+[workflows."task local".edges."qa: fail"]
+from = "qa"
+to = "worker"
+when = "result == 'fail'"
+order = 1
+limit_of = "qa"
+
+[workflows."task local".edges."qa: no scenario"]
+from = "qa"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."task local".edges."qa again: fail"]
+from = "qa again"
+to = "worker"
+when = "result == 'fail'"
+order = 1
+limit_of = "qa"
+
+[workflows."task local".edges."qa again: no scenario"]
+from = "qa again"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."task local".edges."qa: invalid verdict"]
+from = "qa"
+to = "qa again"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."task local".edges."qa again: invalid verdict"]
+from = "qa again"
+to = "qa: invalid verdict"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."task local".edges."qa: round limit: one more round"]
+from = "qa: round limit"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task local".edges."qa: round limit: accept"]
+from = "qa: round limit"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task local".edges."qa: round limit: stop"]
+from = "qa: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task local".edges."qa: round limit: owner"]
+from = "qa: round limit"
+to = "@owner"
+
+[workflows."task local".edges."qa: no scenario: one more round"]
+from = "qa: no scenario"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task local".edges."qa: no scenario: accept"]
+from = "qa: no scenario"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task local".edges."qa: no scenario: stop"]
+from = "qa: no scenario"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task local".edges."qa: no scenario: owner"]
+from = "qa: no scenario"
+to = "@owner"
+
+[workflows."task local".edges."qa: invalid verdict: one more round"]
+from = "qa: invalid verdict"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task local".edges."qa: invalid verdict: accept"]
+from = "qa: invalid verdict"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task local".edges."qa: invalid verdict: stop"]
+from = "qa: invalid verdict"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task local".edges."qa: invalid verdict: owner"]
+from = "qa: invalid verdict"
+to = "@owner"
+
 [workflows."task local".interrupts.closed]
 phase = "first"
 when = "closed && !passed_any('final') && result('merge locally') != 'checkout not updated'"
@@ -1053,14 +1351,14 @@ order = 0
 # worker of a conflict), and again after a failure, until the daemon gives up.
 [workflows."task local".interrupts.setup]
 phase = "before"
-when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "setup"
 order = 0
 return = true
 
 [workflows."task local".interrupts.redo]
 phase = "before"
-when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && !conflict"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && !conflict"
 to = "merge base"
 order = 4
 return = true
@@ -1091,19 +1389,19 @@ reset_on = { node = "merge base", result = "ok", clean = true }
 # A conflict goes to the worker before the merge of the base is redone, even while a gate holds the run.
 [workflows."task local".interrupts."conflict: redo limit"]
 phase = "before"
-when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "base conflict: round limit"
 order = 1
 
 [workflows."task local".interrupts."conflict: redo worker limit"]
 phase = "before"
-when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "worker: round limit"
 order = 2
 
 [workflows."task local".interrupts."conflict: redo worker"]
 phase = "before"
-when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
 to = "worker"
 order = 3
 return = true
@@ -1189,7 +1487,7 @@ next = "open PR"
 kind = "action"
 do = "open PR"
 passes = ["ok"]
-next = "owner yes on merge"
+next = "qa gate"
 
 [workflows.epic.nodes."owner yes on merge"]
 kind = "ask"
@@ -1283,6 +1581,69 @@ kind = "ask"
 options = ["one more round", "stop"]
 recommended = "one more round"
 
+# Runs only for an epic whose body has a `QA` section: the walk of its scenarios on the head the checks passed. A failure asks the owner
+# whether its findings become tasks of the epic; they are delivered into its branch, and the new head is checked and walked again.
+[workflows.epic.nodes."qa gate"]
+kind = "xor"
+next = "owner yes on merge"
+
+[workflows.epic.nodes."qa"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 3
+on_limit = "qa: round limit"
+next = "owner yes on merge"
+
+# The same role once more when its report was invalid; its results route as those of `qa`.
+[workflows.epic.nodes."qa again"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 1
+next = "owner yes on merge"
+
+[workflows.epic.nodes."add tasks"]
+kind = "action"
+do = "add tasks"
+args = { from = "qa" }
+passes = ["ok"]
+max_visits = 3
+on_limit = "add tasks: round limit"
+next = "qa: tasks gate"
+
+[workflows.epic.nodes."qa: tasks gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "checks"
+
+[workflows.epic.nodes."qa: fail"]
+kind = "ask"
+options = ["create tasks", "close anyway", "stop"]
+recommended = "create tasks"
+
+[workflows.epic.nodes."qa: round limit"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+recommended = "one more round"
+
+[workflows.epic.nodes."qa: no tasks"]
+kind = "ask"
+options = ["close anyway", "stop"]
+
+[workflows.epic.nodes."add tasks: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+
+[workflows.epic.nodes."qa: invalid verdict"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+
+[workflows.epic.nodes."qa: no scenario"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+
 [workflows.epic.edges."epic start: ready"]
 from = "epic start"
 to = "merge base"
@@ -1307,7 +1668,7 @@ order = 1
 
 [workflows.epic.edges."open PR start: open"]
 from = "open PR start"
-to = "owner yes on merge"
+to = "qa gate"
 when = "pr != null"
 order = 1
 
@@ -1421,6 +1782,180 @@ to = "@owner"
 from = "close tasks: round limit"
 to = "@owner"
 
+[workflows.epic.edges."qa: fail: create tasks"]
+from = "qa: fail"
+to = "add tasks"
+when = "result == 'create tasks'"
+order = 1
+
+[workflows.epic.edges."qa: fail: close anyway"]
+from = "qa: fail"
+to = "owner yes on merge"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows.epic.edges."qa: fail: stop"]
+from = "qa: fail"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows.epic.edges."qa: fail: owner"]
+from = "qa: fail"
+to = "@owner"
+
+[workflows.epic.edges."qa: round limit: one more round"]
+from = "qa: round limit"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."qa: round limit: accept"]
+from = "qa: round limit"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows.epic.edges."qa: round limit: stop"]
+from = "qa: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows.epic.edges."qa: round limit: owner"]
+from = "qa: round limit"
+to = "@owner"
+
+[workflows.epic.edges."qa: no tasks: close anyway"]
+from = "qa: no tasks"
+to = "owner yes on merge"
+when = "result == 'close anyway'"
+order = 1
+
+[workflows.epic.edges."qa: no tasks: stop"]
+from = "qa: no tasks"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."qa: no tasks: owner"]
+from = "qa: no tasks"
+to = "@owner"
+
+[workflows.epic.edges."add tasks: round limit: one more round"]
+from = "add tasks: round limit"
+to = "add tasks"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."add tasks: round limit: stop"]
+from = "add tasks: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."add tasks: round limit: owner"]
+from = "add tasks: round limit"
+to = "@owner"
+
+[workflows.epic.edges."qa: invalid verdict: one more round"]
+from = "qa: invalid verdict"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."qa: invalid verdict: accept"]
+from = "qa: invalid verdict"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows.epic.edges."qa: invalid verdict: stop"]
+from = "qa: invalid verdict"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows.epic.edges."qa: invalid verdict: owner"]
+from = "qa: invalid verdict"
+to = "@owner"
+
+[workflows.epic.edges."qa: no scenario: one more round"]
+from = "qa: no scenario"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."qa: no scenario: accept"]
+from = "qa: no scenario"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows.epic.edges."qa: no scenario: stop"]
+from = "qa: no scenario"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows.epic.edges."qa: no scenario: owner"]
+from = "qa: no scenario"
+to = "@owner"
+
+[workflows.epic.edges."qa gate: to qa"]
+from = "qa gate"
+to = "qa"
+when = "'QA' in sections"
+order = 1
+
+[workflows.epic.edges."qa: fail"]
+from = "qa"
+to = "qa: fail"
+when = "result == 'fail'"
+order = 1
+
+[workflows.epic.edges."qa: no scenario"]
+from = "qa"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows.epic.edges."qa again: fail"]
+from = "qa again"
+to = "qa: fail"
+when = "result == 'fail'"
+order = 1
+
+[workflows.epic.edges."qa again: no scenario"]
+from = "qa again"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows.epic.edges."qa: invalid verdict"]
+from = "qa"
+to = "qa again"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows.epic.edges."qa again: invalid verdict"]
+from = "qa again"
+to = "qa: invalid verdict"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows.epic.edges."add tasks: none"]
+from = "add tasks"
+to = "qa: no tasks"
+when = "result == 'none'"
+order = 1
+
+[workflows.epic.edges."add tasks: partial"]
+from = "add tasks"
+to = "add tasks"
+when = "result == 'partial'"
+order = 2
+
 [workflows.epic.interrupts.closed]
 phase = "first"
 when = "closed && !passed_any('final') && result('merge') != 'unchecked' && result('merge') != 'closed' && result('merge') != 'refused'"
@@ -1429,7 +1964,7 @@ to = "task closed"
 # A pull request on another base than the epic's target (opened by hand, or edited on the code host) is retargeted before anything else is done.
 [workflows.epic.interrupts.retarget]
 phase = "before"
-when = "pr != null && wanted != '' && base != wanted && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "pr != null && wanted != '' && base != wanted && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "retarget"
 order = 0
 return = true
@@ -1439,7 +1974,7 @@ via = "retarget"
 # merge of the base and a question about its conflict, and again after a failure, until the daemon gives up.
 [workflows.epic.interrupts.setup]
 phase = "before"
-when = "!no_setup && setup == '' && (passed('epic branch') || epic_branch_ready) && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "!no_setup && setup == '' && (passed('epic branch') || epic_branch_ready) && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "setup"
 order = 0
 return = true
@@ -1447,13 +1982,13 @@ return = true
 # A conflict is asked about before the merge of the base is redone.
 [workflows.epic.interrupts."conflict: redo"]
 phase = "before"
-when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "base conflict"
 order = 1
 
 [workflows.epic.interrupts.redo]
 phase = "before"
-when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "merge base"
 order = 2
 return = true
@@ -1531,7 +2066,7 @@ do = "checks"
 passes = ["passed"]
 per = ["head"]
 tags = ["pr_checks"]
-next = "owner yes on merge"
+next = "qa gate"
 
 [workflows."epic local".nodes."owner yes on merge"]
 kind = "ask"
@@ -1623,6 +2158,69 @@ recommended = "one more round"
 kind = "ask"
 options = ["one more round", "stop"]
 recommended = "one more round"
+
+# Runs only for an epic whose body has a `QA` section: the walk of its scenarios on the head the checks passed. A failure asks the owner
+# whether its findings become tasks of the epic; they are delivered into its branch, and the new head is checked and walked again.
+[workflows."epic local".nodes."qa gate"]
+kind = "xor"
+next = "owner yes on merge"
+
+[workflows."epic local".nodes."qa"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 3
+on_limit = "qa: round limit"
+next = "owner yes on merge"
+
+# The same role once more when its report was invalid; its results route as those of `qa`.
+[workflows."epic local".nodes."qa again"]
+kind = "role"
+role = "qa"
+per = ["head"]
+max_visits = 1
+next = "owner yes on merge"
+
+[workflows."epic local".nodes."add tasks"]
+kind = "action"
+do = "add tasks"
+args = { from = "qa" }
+passes = ["ok"]
+max_visits = 3
+on_limit = "add tasks: round limit"
+next = "qa: tasks gate"
+
+[workflows."epic local".nodes."qa: tasks gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "checks"
+
+[workflows."epic local".nodes."qa: fail"]
+kind = "ask"
+options = ["create tasks", "close anyway", "stop"]
+recommended = "create tasks"
+
+[workflows."epic local".nodes."qa: round limit"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+recommended = "one more round"
+
+[workflows."epic local".nodes."qa: no tasks"]
+kind = "ask"
+options = ["close anyway", "stop"]
+
+[workflows."epic local".nodes."add tasks: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+
+[workflows."epic local".nodes."qa: invalid verdict"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+
+[workflows."epic local".nodes."qa: no scenario"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
 
 [workflows."epic local".edges."epic start: ready"]
 from = "epic start"
@@ -1740,6 +2338,180 @@ to = "@owner"
 from = "close tasks: round limit"
 to = "@owner"
 
+[workflows."epic local".edges."qa: fail: create tasks"]
+from = "qa: fail"
+to = "add tasks"
+when = "result == 'create tasks'"
+order = 1
+
+[workflows."epic local".edges."qa: fail: close anyway"]
+from = "qa: fail"
+to = "owner yes on merge"
+when = "result == 'close anyway'"
+order = 2
+
+[workflows."epic local".edges."qa: fail: stop"]
+from = "qa: fail"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic local".edges."qa: fail: owner"]
+from = "qa: fail"
+to = "@owner"
+
+[workflows."epic local".edges."qa: round limit: one more round"]
+from = "qa: round limit"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."qa: round limit: accept"]
+from = "qa: round limit"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."epic local".edges."qa: round limit: stop"]
+from = "qa: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic local".edges."qa: round limit: owner"]
+from = "qa: round limit"
+to = "@owner"
+
+[workflows."epic local".edges."qa: no tasks: close anyway"]
+from = "qa: no tasks"
+to = "owner yes on merge"
+when = "result == 'close anyway'"
+order = 1
+
+[workflows."epic local".edges."qa: no tasks: stop"]
+from = "qa: no tasks"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."qa: no tasks: owner"]
+from = "qa: no tasks"
+to = "@owner"
+
+[workflows."epic local".edges."add tasks: round limit: one more round"]
+from = "add tasks: round limit"
+to = "add tasks"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."add tasks: round limit: stop"]
+from = "add tasks: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."add tasks: round limit: owner"]
+from = "add tasks: round limit"
+to = "@owner"
+
+[workflows."epic local".edges."qa: invalid verdict: one more round"]
+from = "qa: invalid verdict"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."qa: invalid verdict: accept"]
+from = "qa: invalid verdict"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."epic local".edges."qa: invalid verdict: stop"]
+from = "qa: invalid verdict"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic local".edges."qa: invalid verdict: owner"]
+from = "qa: invalid verdict"
+to = "@owner"
+
+[workflows."epic local".edges."qa: no scenario: one more round"]
+from = "qa: no scenario"
+to = "qa"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."qa: no scenario: accept"]
+from = "qa: no scenario"
+to = "owner yes on merge"
+when = "result == 'accept'"
+order = 2
+
+[workflows."epic local".edges."qa: no scenario: stop"]
+from = "qa: no scenario"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."epic local".edges."qa: no scenario: owner"]
+from = "qa: no scenario"
+to = "@owner"
+
+[workflows."epic local".edges."qa gate: to qa"]
+from = "qa gate"
+to = "qa"
+when = "'QA' in sections"
+order = 1
+
+[workflows."epic local".edges."qa: fail"]
+from = "qa"
+to = "qa: fail"
+when = "result == 'fail'"
+order = 1
+
+[workflows."epic local".edges."qa: no scenario"]
+from = "qa"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."epic local".edges."qa again: fail"]
+from = "qa again"
+to = "qa: fail"
+when = "result == 'fail'"
+order = 1
+
+[workflows."epic local".edges."qa again: no scenario"]
+from = "qa again"
+to = "qa: no scenario"
+when = "result == 'no scenario'"
+order = 2
+
+[workflows."epic local".edges."qa: invalid verdict"]
+from = "qa"
+to = "qa again"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."epic local".edges."qa again: invalid verdict"]
+from = "qa again"
+to = "qa: invalid verdict"
+when = "result == 'invalid verdict'"
+order = 3
+
+[workflows."epic local".edges."add tasks: none"]
+from = "add tasks"
+to = "qa: no tasks"
+when = "result == 'none'"
+order = 1
+
+[workflows."epic local".edges."add tasks: partial"]
+from = "add tasks"
+to = "add tasks"
+when = "result == 'partial'"
+order = 2
+
 [workflows."epic local".interrupts.closed]
 phase = "first"
 when = "closed && !passed_any('final') && result('merge locally') != 'checkout not updated'"
@@ -1749,7 +2521,7 @@ to = "task closed"
 # merge of the base and a question about its conflict, and again after a failure, until the daemon gives up.
 [workflows."epic local".interrupts.setup]
 phase = "before"
-when = "!no_setup && setup == '' && (passed('epic branch') || epic_branch_ready) && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "!no_setup && setup == '' && (passed('epic branch') || epic_branch_ready) && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "setup"
 order = 0
 return = true
@@ -1757,13 +2529,13 @@ return = true
 # A conflict is asked about before the merge of the base is redone.
 [workflows."epic local".interrupts."conflict: redo"]
 phase = "before"
-when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "base conflict"
 order = 1
 
 [workflows."epic local".interrupts.redo]
 phase = "before"
-when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: fail') != 'stop' && result('qa: no tasks') != 'stop' && result('add tasks: round limit') != 'stop' && result('qa: invalid verdict') != 'stop' && result('qa: no scenario') != 'stop'"
 to = "merge base"
 order = 2
 return = true

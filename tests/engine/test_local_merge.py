@@ -8,14 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import decide, inbox, run, settings, works_on
+from singlepane.engine import inbox, run, settings, works_on
 from singlepane.engine.adapters import git as git_module
-from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Facts, LockTimeout, Pr
-from singlepane.engine.vocabulary import ENGINE_OWN
-from tests.engine import test_run as base
+from singlepane.engine.scheme_flow import SchemeFlow
+from tests.engine import schemes, test_run as base
 from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
 
 BRANCH = "feat/sp-7/calc-add-power"
@@ -40,10 +39,14 @@ class Host:
         raise AssertionError(f"the code host was called: {name}")
 
 
+def flow_of(scheme):
+    return SchemeFlow(scheme, settings.SettingsLive(base.LOADED, base.REPOSITORY), False)
+
+
 def workflow():
-    specs = {**ENGINE_OWN, **{name: run.STEPS[name] for name in ("merge base", "merge locally")}}
-    return Workflow("task", ("merge base", "merge locally"), {"merge locally: behind": "merge base"}, {},
-                    passes={"merge base": frozenset({"ok"}), "merge locally": frozenset({"ok"})}, specs=specs)
+    """`merge base`, then the shipped checkout gate, then `merge locally`; a moved target goes back to `merge base`."""
+    shipped = base.LOADED.scheme(base.REPOSITORY, "task local")
+    return flow_of(schemes.cut(shipped, ("merge base", "merge locally"), on={"merge locally: behind": "merge base"}, gates=("checkout gate",), interrupts=("redo",)))
 
 
 def build(tmp_path, monkeypatch, world, repository="", daemon=""):
@@ -101,16 +104,16 @@ def test_a_main_checkout_with_local_changes_waits_with_one_notice_and_merges_whe
     (repo / "a.txt").write_text("my own work\n")
     before = sh(repo, "rev-parse", "master")
     outcome = base.engine_step(engine)
-    assert outcome.decision == Wait("merge locally: checkout_busy")
+    assert outcome.decision == Wait("checkout gate")
     fresh = run.Engine(engine.loaded, base.REPOSITORY, engine.tracker, engine.host, engine.git, engine.agent, state=engine.state,
                        choose=base.PICK, workflow=workflow())
-    assert base.engine_step(fresh).decision == Wait("merge locally: checkout_busy")      # a restart, the same wait
-    assert base.engine_step(engine).decision == Wait("merge locally: checkout_busy")
+    assert base.engine_step(fresh).decision == Wait("checkout gate")      # a restart, the same wait
+    assert base.engine_step(engine).decision == Wait("checkout gate")
     notices = [e for e in entries(tmp_path) if "notice" in e]
-    assert [e["notice"] for e in notices] == ["merge locally: checkout_busy"]
+    assert [e["notice"] for e in notices] == ["checkout gate"]
     assert sh(repo, "rev-parse", "master") == before and (repo / "a.txt").read_text() == "my own work\n"
     shown = inbox.listing(tmp_path / "state", lambda repository: engine)
-    assert [(i.reference, i.step, i.options) for i in shown] == [("demo#7", "merge locally: checkout_busy", [])]
+    assert [(i.reference, i.step, i.options) for i in shown] == [("demo#7", "checkout gate", [])]
     busy = works_on.WORKS_ON["task"].fingerprint(run.read(engine, base.TASK, entries(tmp_path)))
     sh(repo, "checkout", "--", "a.txt")
     clean = works_on.WORKS_ON["task"].fingerprint(run.read(engine, base.TASK, entries(tmp_path)))
@@ -123,7 +126,7 @@ def test_a_main_checkout_on_another_branch_is_busy_too(tmp_path, monkeypatch, wo
     repo, git, folder, engine = build(tmp_path, monkeypatch, world)
     step(engine)
     sh(repo, "checkout", "-q", "-b", "elsewhere")
-    assert base.engine_step(engine).decision == Wait("merge locally: checkout_busy")
+    assert base.engine_step(engine).decision == Wait("checkout gate")
     assert merges(repo) == []
 
 
@@ -295,22 +298,23 @@ def facts(**more):
 def test_merge_base_is_not_redone_once_a_delivering_step_is_done():
     flow = workflow()
     journal = [{"step": "merge base", "result": "ok", "head": "h1", "source": "engine"}]
-    assert decide.decide(flow, facts(base_ahead=1), journal) == Step("merge base")
+    assert flow.decisions(facts(base_ahead=1), journal)[0] == Step("merge base", via="redo")      # the interrupt `redo` sends it back
     journal.append({"step": "merge locally", "result": "ok", "head": "h1", "source": "engine"})
-    assert decide.decide(flow, facts(base_ahead=1), journal) == End("done")
+    assert flow.decisions(facts(base_ahead=1), journal)[0] == End("done")
 
 
 def test_a_step_waiting_on_a_fact_names_the_fact():
     flow = workflow()
     journal = [{"step": "merge base", "result": "ok", "head": "h1", "source": "engine"}]
-    assert decide.decide(flow, facts(checkout_busy=True), journal) == Wait("merge locally: checkout_busy")
+    assert flow.decisions(facts(checkout_busy=True), journal)[0] == Wait("checkout gate")        # the gate of the shipped scheme holds it
 
 
 def test_an_unchecked_delivery_is_a_question_even_when_the_merge_closed_the_task():
-    flow = Workflow("t", ("merge",), passes={"merge": frozenset({"ok"})}, specs={**ENGINE_OWN, "merge": run.STEPS["merge"]})
+    shipped = base.LOADED.scheme(base.REPOSITORY, "task")
+    flow = flow_of(schemes.cut(shipped, ("merge",), nodes=("task closed",), interrupts=("closed",)))
     journal = [{"step": "merge", "result": "unchecked", "head": "h1", "source": "engine"}]
-    assert decide.decide(flow, facts(closed=True), journal) == Ask("merge", {})
-    assert decide.decide(flow, facts(closed=True), []) == End("task closed")
+    assert flow.decisions(facts(closed=True), journal)[0] == Ask("merge", {})
+    assert flow.decisions(facts(closed=True), [])[0] == End("task closed")
 
 
 # ---- `merge_via = "push"`: the merge commit of the exact target head and the approved head, pushed over that head (C4)
@@ -379,8 +383,7 @@ def build_push(tmp_path, monkeypatch, world, repository="merge_via = \"push\"\n"
     commit(folder, "feature.txt", "feature\n")
     sh(folder, "push", "origin", BRANCH)
     host = PushHost(origin)
-    flow = Workflow("task", ("merge base", "merge"), {"merge: behind": "merge base"}, {}, passes={"merge base": frozenset({"ok"}), "merge": frozenset({"ok"})},
-                    specs={**ENGINE_OWN, **{name: run.STEPS[name] for name in ("merge base", "merge")}})
+    flow = flow_of(schemes.linear("task", ("merge base", "merge"), on={"merge: behind": "merge base"}))
     engine = run.Engine(loaded, base.REPOSITORY, base.Tracker(base.World(tmp_path)), host, git, base.Agent(base.World(tmp_path), {}),
                         state=tmp_path / "state", choose=base.PICK, workflow=flow)
     assert step(engine) == ("merge base", "ok")
