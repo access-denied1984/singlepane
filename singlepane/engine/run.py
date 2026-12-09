@@ -1458,8 +1458,26 @@ def setup_recover(ctx, step, started):
     return Done("failed", data, info.get("head"))
 
 
+def command_node_of(ctx, step):
+    """The `command` node of a scheme `step` names, else None (the kind `command` is also that of the step `setup` of an old workflow)."""
+    found = ctx.flow.scheme.nodes.get(step) if isinstance(ctx.flow, SchemeFlow) else None
+    return found if found is not None and found.kind == "command" else None
+
+
+def command_step_run(ctx, step):
+    from . import command_node          # it imports this module
+    node = command_node_of(ctx, step)
+    return command_node.run(ctx, node) if node else setup_run(ctx, step)
+
+
+def command_step_recover(ctx, step, started):
+    from . import command_node
+    node = command_node_of(ctx, step)
+    return command_node.recover(ctx, node, started) if node else setup_recover(ctx, step, started)
+
+
 KINDS = {
-    "command": Kind(setup_run, setup_recover),
+    "command": Kind(command_step_run, command_step_recover),
     "role": Kind(role_run, role_recover, role_ready),
     "git": Kind(git_run, git_recover),
     "codehost": Kind(host_run, host_recover),
@@ -1602,13 +1620,18 @@ def stop_handles(engine, entries, stopping, force):
 
 
 def scrub_stopped(engine, entries, stopping):
-    """Whether the agent folders of the handles a stop lists are scrubbed (the live-check values read as the step's role would have them)."""
+    """Whether the agent folders of the handles a stop lists are scrubbed (the live-check values read as the step's role would have them);
+    the output of a command node's run is scrubbed here too."""
+    from . import command_node          # it imports this module
     scrub = getattr(engine.agent, "scrub", None)
-    if scrub is None:
-        return True
     found = True
     for item in stopping["stopping"]:
         if runs_of(entries, item["step"], item["handle"]) != "agent":
+            state = getattr(command_runner(engine), "state", None)
+            if state is not None:
+                command_node.scrub_stopped(engine.loaded, state / item["handle"])
+            continue
+        if scrub is None:
             continue
         try:
             values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine), item["step"])

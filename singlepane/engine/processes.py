@@ -191,9 +191,9 @@ def environ_of(pid):
     return Path(f"/proc/{pid}/environ").read_bytes()
 
 
-def has_token(environ, token=None):
-    """Whether an environ holds `SINGLEPANE_RUN=<token>` (any token when `token` is None)."""
-    key = f"{TOKEN_ENV}=".encode()
+def has_token(environ, token=None, name=TOKEN_ENV):
+    """Whether an environ holds `<name>=<token>` (any token when `token` is None)."""
+    key = f"{name}=".encode()
     return any(item == key + token.encode() if token else item.startswith(key) for item in environ.split(b"\0"))
 
 
@@ -209,16 +209,16 @@ class Owned:
         self.fds = []
 
 
-def owned(token, since=None):
+def owned(token, since=None, name=TOKEN_ENV):
     """The processes of the user whose environ holds `token`, as pidfds (the pidfd refers to that very process, whatever happens to
     its number). A pid that cannot be opened is gone; one whose environ cannot be read (after a few tries) makes the scan uncertain, unless it
     started before `since` (the leader's start time): no descendant is older than its ancestor, so `ssh-agent` or `systemd --user`
     (whose environ no process may read) are not in doubt."""
     found, uid = Owned(), os.getuid()
-    for name in os.listdir("/proc"):
-        if not name.isdigit() or int(name) == os.getpid():
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
             continue
-        pid = int(name)
+        pid = int(entry)
         try:
             if os.stat(f"/proc/{pid}").st_uid != uid:
                 continue
@@ -229,7 +229,7 @@ def owned(token, since=None):
         try:
             for attempt in range(SCAN_TRIES):
                 try:
-                    keep = has_token(environ_of(pid), token)
+                    keep = has_token(environ_of(pid), token, name)
                     break
                 except OSError:
                     started = process_start(pid)
@@ -249,7 +249,7 @@ def owned(token, since=None):
 
 def owned_left(info):
     """Whether a process of the run may remain (one is found, or the scan could not tell)."""
-    found = owned(info["run_token"], launch_start(info))
+    found = owned(info["run_token"], launch_start(info), info.get("token_env", TOKEN_ENV))
     try:
         return bool(found.fds) or not found.certain
     finally:
@@ -307,7 +307,7 @@ def stop_run(info, force, now):
         return stop_old(info)
     if launching(info, now):
         return "signalled"          # the wrapper runs nothing without `go` and ends by itself: the stop waits it out
-    found = owned(token, launch_start(info))
+    found = owned(token, launch_start(info), info.get("token_env", TOKEN_ENV))
     try:
         if not found.certain:
             LOG.warning("stop: cannot read the environment of every process: ownership of run %s (pid %s) is unknown", token, info.get("pid"))
