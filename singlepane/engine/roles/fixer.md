@@ -16,7 +16,8 @@ names; the threads that need work are listed in the brief, each with its id and 
 1. Read each thread with the code around it. Decide for every comment: a fix, or a reason it stays as it is.
 2. Write a test first for each fix that changes behaviour, see it fail, then write the code. Do not edit a test to make
    it pass.
-3. Run the affected tests after the last commit. Fix what fails.
+3. Run the affected tests after the last commit: `tools/test-affected --range <target>...HEAD`, where `<target>` is the
+   branch the PR merges into (a project without that tool: the tests of the files you changed). Fix what fails.
 4. Commit with explicit paths.
 5. On a reviewer's findings (the brief lists what the other steps recorded since you last ran): state the root cause
    of each, reread the module it is in, then fix and commit.
