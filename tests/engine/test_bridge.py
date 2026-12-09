@@ -518,7 +518,7 @@ def test_guard_refuses_create_task_with_forbidden_word():
     written = []
 
     class Inner:
-        def create_task(self, title, body):
+        def create_task(self, title, body, labels=()):
             written.append((title, body))
             return 1
 

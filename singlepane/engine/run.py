@@ -365,7 +365,7 @@ def run_add_tasks(ctx, node):
         what = f"finding {index + 1}"
         try:
             found = ctx.tracker.find_marked(marker)
-            number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}", *([labels] if labels else []))
+            number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}", labels)
             tasks.append(number)
             what = f"#{number}"
             if parent_of == "subject":

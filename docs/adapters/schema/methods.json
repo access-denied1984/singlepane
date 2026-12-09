@@ -210,6 +210,13 @@
     },
     "body": {
      "type": "string"
+    },
+    "labels": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "optional: label names for the new task; absent when there are none"
     }
    },
    "result": {
@@ -219,7 +226,7 @@
   "attach": {
    "params": {
     "parent": {
-     "type": "integer"
+     "description": "the epic's id as the tracker names it: an integer, or a string when the tracker's ids are strings"
     },
     "child": {
      "type": "integer"

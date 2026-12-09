@@ -245,7 +245,7 @@ def test_parent_none_leaves_the_task_standing_alone():
     ctx.args["parent"] = "none"
     done = add(ctx)
     assert (done.result, done.data) == ("ok", {"tasks": [100]}) and tracker.parents == {} and tracker.issues[100]["status"] == "Queue"
-    assert "attach" not in tracker.calls
+    assert "attach" not in tracker.calls and tracker.epic_of(100) is None     # no member of the epic: the members the `qa: tasks gate` waits for do not include it
 
 
 def test_an_unknown_parent_is_aborted():

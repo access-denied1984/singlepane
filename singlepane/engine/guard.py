@@ -61,7 +61,7 @@ class Tracker(Wrapped):
 
     def create_task(self, title, body, labels=()):
         self.guard.check("a task", title, body, *labels)
-        return self.inner.create_task(title, body, labels) if labels else self.inner.create_task(title, body)
+        return self.inner.create_task(title, body, labels)
 
 
 class Host(Wrapped):
