@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from . import cel
 from . import journal_facts  # noqa: F401  (registers the journal facts)
 from .fact_registry import FACTS
+from .replay import ROLE_SETTING, role_of
 
 OWNER = "@owner"
 
@@ -141,7 +142,7 @@ def check_graph(scheme, live):
         err(f"{top}.nodes.{id}", "id", f"{id} reaches no end")
 
     def limited(node):
-        has_limit = node.max_visits is not None or (node.role and live.rounds(node.role) is not None)
+        has_limit = node.max_visits is not None or (node.role and (_unresolved(node, live) or live.rounds(role_of(node, live)) is not None))
         return bool(has_limit and node.on_limit and node.on_limit in nodes and nodes[node.on_limit].kind == "ask")
 
     free = {id for id, n in nodes.items() if not limited(n)}
@@ -199,7 +200,7 @@ def _domain(scheme, live, node):
     if node is None:
         return ()
     if node.kind == "role":
-        return tuple(live.verdicts(node.role) or ())
+        return tuple(live.verdicts(role_of(node, live)) or ())
     if node.kind == "action":
         found = _actions().get(_do(node))
         return tuple(sorted(found.results)) if found else ()
@@ -391,7 +392,7 @@ def _branches(scheme, live, err):
         for n in sorted({n for _, b in branches for n in b}):
             node = nodes[n]
             action = actions.get(_do(node)) if node.kind == "action" else None
-            if (node.kind == "role" and live.writes_code(node.role)) or (action and action.kind == "git"):
+            if (node.kind == "role" and live.writes_code(role_of(node, live))) or (action and action.kind == "git"):
                 writers.append(n)
         if len(writers) > 1:
             err(path, "writes", f"more than one node of the fork {fid} writes the worktree: {', '.join(writers)}")
@@ -410,6 +411,43 @@ def _command_words(node, path, err):
             err(path, "run", f"the command {node.id}: {{{name}}} names a variable its env does not list")
         elif not argument and name not in COMMAND_WORDS:
             err(path, "run", f"the command {node.id}: unknown word {{{name}}}")
+
+
+def _unresolved(node, live):
+    """Whether the role of the node is a setting's value and the check is of no repository: the role is known only per repository."""
+    return bool(ROLE_SETTING.fullmatch(node.role)) and hasattr(live, "repository") and not live.repository
+
+
+def _named_results(scheme, node):
+    """The results the routes of a node need its role to return: its `passes` and every `result == '<x>'` a guard of its edges names."""
+    found = set(node.passes or ())
+    for e in scheme.edges:
+        expr = _parsed(e.when) if e.from_ == node.id and e.when else None
+        for sub in _walk(expr) if expr is not None else ():
+            if isinstance(sub, cel.Cmp) and isinstance(sub.left, cel.Name) and sub.left.parts == ("result",):
+                if sub.op == "==" and isinstance(sub.right, cel.Lit) and isinstance(sub.right.value, str):
+                    found.add(sub.right.value)
+                elif sub.op == "in" and isinstance(sub.right, cel.ListLit):
+                    found |= {i.value for i in sub.right.items if isinstance(i.value, str)}
+    return sorted(found)
+
+
+def _check_role(scheme, live, node, path, err):
+    if _unresolved(node, live):
+        return
+    role = role_of(node, live)
+    verdicts = live.verdicts(role) if role else ()
+    if not ROLE_SETTING.fullmatch(node.role):
+        if not verdicts:
+            err(path, "role", f"role {node.role!r} has no verdicts")
+        return
+    key = ROLE_SETTING.fullmatch(node.role)[1]
+    if not verdicts:
+        err(path, "role", f"the setting {key} names {role!r}, a role with no verdicts")
+        return
+    missing = [v for v in _named_results(scheme, node) if v not in verdicts]
+    if missing:
+        err(path, "role", f"the setting {key} names the role {role!r}, which lacks the verdicts the routes of {node.id} need: {', '.join(missing)}")
 
 
 def check_semantic(scheme, live, host_supports=None):
@@ -432,8 +470,8 @@ def check_semantic(scheme, live, host_supports=None):
     actions = _actions()
     for id in sorted(nodes):
         node, path = nodes[id], f"{top}.nodes.{id}"
-        if node.kind == "role" and not live.verdicts(node.role):
-            err(path, "role", f"role {node.role!r} has no verdicts")
+        if node.kind == "role":
+            _check_role(scheme, live, node, path, err)
         if node.kind == "action" and _do(node) not in actions:
             err(path, "do", f"no action {_do(node)!r}")
         if node.kind == "command" and node.repeat != "safe" and not node.done_when:
