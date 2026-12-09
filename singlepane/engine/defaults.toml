@@ -406,7 +406,8 @@ head = ["checks", "owner yes on merge"]
 "tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" }, recommended = "one more round" }
 "close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" }, recommended = "one more round" }
 
-# The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`.
+# The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`. A scheme: `nodes` are the steps, `edges` what
+# a result other than the node's `next` leads to; the ask node `owner yes on review` stands before the post (to post without asking, disable the node and the edge `owner yes on review: no`, and point `pr reviewer.next` at the post).
 [workflows."pr review"]
 prefix = "review-"
 id_pattern = "[0-9]+"
@@ -415,23 +416,106 @@ starts_from = "PRs to review"                # the open PRs of others (see `revi
 folder = "review-{id}"                       # the detached worktree of the PR's head, removed when the round ends
 base_from = "remote"
 fetch = true
-steps = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+start = "review checkout"
+on_end = "cleanup"
 again_when = "head"                          # a head that came after the round ended starts the next round
 starts_when = "unreviewed"                   # a head I reviewed already (by hand, or the owner's `no`) starts none
 
-[workflows."pr review".per]
-head = ["review checkout", "pr reviewer", "owner yes on review", "post review"]
+[workflows."pr review".nodes."review checkout"]
+kind = "action"
+do = "review checkout"
+passes = ["ok"]
+per = ["head"]
+tags = ["head_made"]
+next = "pr reviewer"
 
-[workflows."pr review".passes]
-"review checkout" = ["ok"]
-"owner yes on review" = ["yes"]
-"post review" = ["ok"]
+[workflows."pr review".nodes."pr reviewer"]
+kind = "role"
+role = "pr reviewer"
+per = ["head"]
+on_limit = "pr reviewer: round limit"
+next = "owner yes on review"
 
-[workflows."pr review".on]
-"owner yes on review: no" = "end"
-"pr reviewer: skip" = "end"
-"post review: stale" = "pr reviewer"         # the head moved on: a new checkout and a new draft
-"post review: closed" = "end"
+[workflows."pr review".nodes."owner yes on review"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+shows = "draft"
+per = ["head"]
+next = "post review"
+
+[workflows."pr review".nodes."post review"]
+kind = "action"
+do = "post review"
+passes = ["ok"]
+per = ["head"]
+next = "done"
+
+[workflows."pr review".nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows."pr review".nodes.stopped]
+kind = "end"
+
+[workflows."pr review".nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows."pr review".nodes."base conflict"]
+kind = "ask"
+legacy = "base conflict"
+
+[workflows."pr review".nodes."pr reviewer: round limit"]
+kind = "ask"
+options = ["stop"]
+
+[workflows."pr review".edges."base conflict: owner"]
+from = "base conflict"
+to = "@owner"
+
+[workflows."pr review".edges."pr reviewer: round limit: stop"]
+from = "pr reviewer: round limit"
+to = "stopped"
+when = "result == 'stop'"
+
+[workflows."pr review".edges."pr reviewer: round limit: owner"]
+from = "pr reviewer: round limit"
+to = "@owner"
+
+[workflows."pr review".edges."pr reviewer: skip"]
+from = "pr reviewer"
+to = "stopped"
+when = "result == 'skip'"
+order = 1
+
+[workflows."pr review".edges."owner yes on review: no"]
+from = "owner yes on review"
+to = "stopped"
+when = "result == 'no'"                      # the owner's `no` for a head stays recorded: that head counts as reviewed
+order = 1
+
+[workflows."pr review".edges."post review: stale"]
+from = "post review"
+to = "pr reviewer"                           # the head moved on: a new checkout and a new draft
+when = "result == 'stale'"
+order = 1
+
+[workflows."pr review".edges."post review: closed"]
+from = "post review"
+to = "stopped"
+when = "result == 'closed'"
+order = 1
+
+[workflows."pr review".interrupts.closed]
+phase = "first"
+when = "closed"
+to = "task closed"
+
+[workflows."pr review".interrupts.conflict]
+phase = "after"
+when = "conflict"
+to = "base conflict"
 
 # The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
 [workflows.task.passes]
@@ -515,10 +599,27 @@ works_on = "mention"
 starts_from = "mentions"
 starts_from_now = true                       # only what is newer than the daemon's first poll of this workflow
 takes_slot = false                           # an inbox entry runs no agent: it takes no slot of `queue.parallel`
-steps = ["inbox entry"]
+start = "inbox entry"
+on_end = "cleanup"
 
-[workflows.mention.passes]
-"inbox entry" = ["seen"]
+[workflows.mention.nodes."inbox entry"]
+kind = "ask"
+options = ["seen"]
+passes = ["seen"]
+next = "done"
+
+[workflows.mention.nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows.mention.nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows.mention.interrupts.closed]
+phase = "first"
+when = "closed"
+to = "task closed"
 
 # What QA walks (`repositories.<name>.qa` overrides any of them for one repository).
 [qa]
