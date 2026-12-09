@@ -1,4 +1,4 @@
-# A copy of the staged scheme `task` (tests/engine/golden/schemes) under the name `probe`, for the tests of the runner: it stays when the staged file goes.
+# A copy of the staged scheme `task` (tests/schemes/task.toml) under the name `probe`, for the tests of the runner.
 # The step `setup` is not here: no action runs it yet.
 [workflows."probe"]
 start = "take task"

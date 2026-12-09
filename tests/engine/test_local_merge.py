@@ -773,7 +773,7 @@ def test_the_scheme_tries_a_failed_setup_again_and_starts_no_role(tmp_path, monk
     drive_until(engine, ("setup", "failed"))
     assert named(drive_until(engine, ("setup", "failed"))) == [("setup", "started"), ("setup", "failed")]
     assert engine.agent.started == []
-    assert run.STEPS["setup"].retries_failed                       # the daemon counts it and gives up (`daemon.failures`)
+    assert "retries" in run.flow_of_settings(engine.loaded, "task local").tags("setup")      # the daemon counts it and gives up (`daemon.failures`)
 
 
 def test_the_scheme_settles_a_setup_found_running_without_a_second_run(tmp_path, monkeypatch, world):

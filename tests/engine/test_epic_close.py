@@ -4,7 +4,7 @@ import pytest
 
 from singlepane.engine import interpret, scheme_check, settings
 from singlepane.engine.ports import Epic, Facts
-from tests.engine.golden.cases import e
+from tests.engine.cases import e
 
 WORKFLOW = "epic close"
 LOADED = settings.load(None, machine_text="")
