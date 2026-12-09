@@ -2000,8 +2000,8 @@ def step(engine, ref):
         facts = read(engine, ref, entries)
         ctx = Ctx(engine, ref, journal, entries, facts, workflow)
         found = recover(ctx)
-        if found.settled is not None:
-            return found.settled
+        if found.settled is not None:       # counted after the record: the caller goes on with the other branches
+            return replace(found.settled, tokens=len(workflow.active_tokens(facts, journal.read())))
         busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
         if "" in busy_tokens:       # no fork: nothing is decided, written or ended under the live agent
             return Outcome(Wait(found.running[0][0]), None, found.pending.note)

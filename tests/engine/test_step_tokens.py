@@ -78,6 +78,7 @@ def test_step_launches_one_branch_and_reports_more(tmp_path):
     assert {(e["started"], e["token"]) for e in starts} == {("review a", A)}
     settled = run.step(engine, TASK)    # a's agent has finished: a settled recovery ends the call
     assert settled.decision.name == "review a" and settled.result == "go"
+    assert settled.tokens == 1          # counted after the record: only b's token is left
     last = run.step(engine, TASK)
     assert last.decision.name == "review b" and last.more is False and last.tokens == 1
 
@@ -127,3 +128,13 @@ def test_one_token_with_a_running_agent_only_waits(tmp_path, outside):
     assert [e for e in task_journal(tmp_path).read()[len(before):] if "waiting" not in e] == []     # no `ended`, release, step or body
     assert world.cleanups == 0
     assert [node for node, _token in run.unfinished(task_journal(tmp_path).read())] == ["worker"]
+
+
+def test_a_settled_recovery_reports_the_tokens_still_active(tmp_path):
+    world, agent, engine = make(tmp_path, {"reviewer": [("no_go", {}), ("go", {})]})
+    agent.running = 99
+    run.step(engine, TASK)
+    run.step(engine, TASK)
+    agent.waiting = dict.fromkeys(agent.waiting, 0) | {list(agent.waiting)[-1]: 9}      # a has finished without passing, b still runs
+    settled = run.step(engine, TASK)
+    assert settled.decision.name == "review a" and settled.result == "no_go" and settled.tokens == 2
