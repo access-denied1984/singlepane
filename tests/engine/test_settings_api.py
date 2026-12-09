@@ -176,9 +176,9 @@ def test_public_refuses_read_only_keys_and_allows_the_rest(server, folder):
 
 
 def test_public_reset_of_a_table_holding_a_read_only_key_is_403(server, folder):
-    (folder / "engine.toml").write_text(engine_text(folder) + '\n[workflows.task.on]\n"merge: behind" = "merge base"\n')
+    (folder / "engine.toml").write_text(engine_text(folder) + '\n[workflows.task.edges]\nx = "y"\n')
     before = engine_text(folder)
-    assert put(server, folder, reset=["workflows.task.on"], listener="public")[0] == 403
+    assert put(server, folder, reset=["workflows.task.edges"], listener="public")[0] == 403
     assert engine_text(folder) == before
 
 
