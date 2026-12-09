@@ -28,7 +28,13 @@ def shared_fakes():
 
 fakes = shared_fakes()
 LOADED, NUMBER, TASK, REPOSITORY, SCRIPT = fakes.LOADED, fakes.NUMBER, fakes.TASK, fakes.REPOSITORY, fakes.SCRIPT
-build, drive, engine_step, journal, label = fakes.build, fakes.drive, fakes.engine_step, fakes.journal, fakes.label
+drive, engine_step, journal, label = fakes.drive, fakes.engine_step, fakes.journal, fakes.label
+
+
+def build(tmp_path, script=None, **kw):
+    """The fakes' engine over the old `task` workflow built from the frozen settings."""
+    kw.setdefault("workflow", Workflow.from_settings(oracle.settings(), "task", run.STEPS, REPOSITORY))
+    return fakes.build(tmp_path, script, **kw)
 
 REF = f"{REPOSITORY}#{NUMBER}"
 LIMIT_SCRIPT = {"worker": [("done", {"summary": "round %d" % i}) for i in range(4)],

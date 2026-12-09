@@ -12,7 +12,8 @@ from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Facts, Task
 from tests.engine.golden import oracle
-from tests.product.world import LOADED, REF1, REPOSITORY, build, go
+from tests.product import world as product_world
+from tests.product.world import LOADED, REF1, REPOSITORY, go
 
 
 def say_yes(tmp_path, number, head):
@@ -103,6 +104,13 @@ def facts(**kw):
 
 
 WORKFLOW = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
+
+
+def build(tmp_path, verdicts=None, loaded=LOADED):
+    """The product world over the old `task` workflow built from the frozen settings."""
+    world, engine = product_world.build(tmp_path, verdicts, loaded)
+    engine.workflow = WORKFLOW
+    return world, engine
 
 
 def e(step, result, head=None, source="role", **extra):

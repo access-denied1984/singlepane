@@ -21,6 +21,7 @@ from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
 from singlepane.engine.refs import Ref
+from tests.engine.golden import oracle
 
 REPOSITORY = "demo"
 NUMBER = 7
@@ -234,6 +235,18 @@ def build(tmp_path, script=None, running=0, choose=PICK, workflow=None):
     return world, agent, engine
 
 
+def old_task(setup=False):
+    """The old `task` workflow built from the frozen settings: it moves out of the shipped defaults, these tests keep it.
+    The frozen table has no step `setup`: `setup=True` adds it after `branch`, as the old shipped table listed it."""
+    flow = decide.Workflow.from_settings(oracle.settings(), "task", run.STEPS, REPOSITORY)
+    if not setup:
+        return flow
+    steps = list(flow.steps)
+    steps.insert(steps.index("branch") + 1, "setup")
+    return replace(flow, steps=tuple(steps), per={"setup": ("setup",), **flow.per}, passes={**flow.passes, "setup": frozenset({"ok"})},
+                   specs={**flow.specs, "setup": run.STEPS["setup"]})
+
+
 def journal(tmp_path):
     return Journal(REPOSITORY, NUMBER, tmp_path / "state")
 
@@ -281,7 +294,7 @@ def test_a_task_goes_from_take_to_done_through_a_no_go_review(tmp_path):
 
 
 def test_every_step_is_recorded_before_and_after_with_the_head(tmp_path):
-    world, agent, engine = build(tmp_path, SCRIPT)
+    world, agent, engine = build(tmp_path, SCRIPT, workflow=old_task())
     drive(engine, 5)
     entries = journal(tmp_path).read()
     take = [e for e in entries if e.get("started") == "take task"]
@@ -557,7 +570,7 @@ def test_an_ordinary_worker_is_not_told_about_a_merge(tmp_path):
 
 
 def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_conflict_round_limit(tmp_path):
-    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 5})
+    world, agent, engine = build(tmp_path, {"worker": [("failed", {"reason": "no"})] * 5}, workflow=old_task())
     world.merge_conflict = True
     drive(engine, 3)
     for _ in range(5):
@@ -1145,7 +1158,7 @@ def setup_engine(tmp_path, command, script=None, extra=""):
     from singlepane.engine.adapters.command_check import CommandCheck
     setting = f"setup = {json.dumps(command)}\n" if command is not None else ""
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\n{setting}{extra}')
-    world, agent, engine = build(tmp_path, script or SCRIPT)
+    world, agent, engine = build(tmp_path, script or SCRIPT, workflow=old_task(setup=True))
     engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     engine.command = CommandCheck(state=tmp_path / "commands")
     return world, agent, engine
@@ -1251,13 +1264,8 @@ def test_setup_survives_daemon_restart(tmp_path):
 
 def test_setup_in_epic_workflows():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
-    assert not loaded.is_scheme(None, "task")
     for name in ("task local", "epic", "epic local"):
         assert loaded.scheme(None, name).nodes["setup"].do == "setup", name
-    steps = loaded.workflow_value(None, "task", "steps")
-    assert steps[steps.index("branch") + 1] == "setup"
-    assert "setup" in loaded.workflow_value(None, "task", "per")["setup"]
-    assert loaded.workflow_value(None, "task", "passes")["setup"] == ["ok"]
     assert run.STEPS["setup"].kind == "command" and run.STEPS["setup"].before_conflict and run.STEPS["setup"].skip_if == "no_setup"
     assert [name for name, spec in run.STEPS.items() if spec.before_conflict] == ["setup"]
 
