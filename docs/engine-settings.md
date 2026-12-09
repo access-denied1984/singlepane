@@ -240,8 +240,8 @@ For an epic whose tasks merge one by one into the target (no epic branch). It is
 none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epic whose text has a `## QA` section (condition
 `'QA' in sections`, an edge setting) to `checkout target`, then `qa`; any other epic goes straight to `epic status: done` and `close task`.
 
-- `checkout target` makes a detached worktree at the head of the target and journals it; `qa` walks that head. The preview, the
-  `{branch}` of `qa.preview_url`, is the target's. The worktree is removed at the end by `cleanup`.
+- `checkout target` makes a detached worktree at the head of the target and journals it; `qa` walks that head. There is no epic branch,
+  so `{branch}` has no value here and a `qa.preview_url` naming it gives `no preview`; `{head}` is the target head. The worktree is removed at the end by `cleanup`.
 - `checks` (the repository's `check` command on that checkout) is off. Set `disabled = false` on the node `checks` and the edges
   `checkout target: checks` and `checks: not passed` to turn it on; a check that did not pass is what `qa` is told, not a stop.
 - `checkout target`, `checks`, `qa`, `qa again`, `epic status: done` and every ask count for the member set (`per = ["members"]`: each

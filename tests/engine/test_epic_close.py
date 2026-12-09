@@ -62,7 +62,7 @@ def test_epic_without_qa_closes_when_last_task_closes():
     assert read(facts(**plain), []) == ("Step", "epic status: done")
     assert read(facts(**plain), [status()]) == ("Step", "close task")
     assert read(facts(**plain), [status(), e("close task", "ok")])[0] == "End"
-    assert read(facts(body="", **{}), []) == ("Step", "epic status: done")
+    assert read(facts(body=""), []) == ("Step", "epic status: done")
 
 
 def test_an_epic_with_no_task_at_all_waits():
@@ -199,8 +199,8 @@ def test_invalid_verdict_walks_once_more_then_asks():
 def test_disabled_by_default():
     assert WORKFLOW not in LOADED.repository_value("demo", "workflows")
     assert WORKFLOW not in settings.load(None, machine_text='[repositories.demo]\nbase = "master"\n').repository_value("demo", "workflows")
-    table = settings.load(None, machine_text="").workflow_value("demo", WORKFLOW, "works_on")
-    assert table == "epic"
+    works_on = settings.load(None, machine_text="").workflow_value("demo", WORKFLOW, "works_on")
+    assert works_on == "epic"
     assert LOADED.workflow_value("demo", WORKFLOW, "starts_from") == "epics"
     assert LOADED.workflow_value("demo", WORKFLOW, "needs_epic_branch", True) is False
 
