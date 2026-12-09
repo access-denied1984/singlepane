@@ -218,6 +218,25 @@ that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
 
+## `questions`: who answers the questions of a task
+
+`repositories.<r>.questions` (also a table of `repository_defaults`) says who answers a question raised inside the work of a
+`task`: a role's `ask_owner` or `escalate`, or a round limit.
+
+- `answered_by` (shipped `owner`): `owner` keeps every question the owner's (the inbox and the notifications show it).
+  `orchestrator` sends the question of the worker, the question of the reviewer and the reviewer's round limit to the
+  `orchestrator` role first (`roles.orchestrator`, instruction `roles/orchestrator.md`). Nothing changes until it is switched.
+- `always_owner` (shipped `["money", "keys", "infrastructure", "product"]`): the kinds a role marks on its question (`data.kind`)
+  that go to the owner whatever `answered_by` says.
+
+The routes are edges of `[workflows.task]` that read the setting through the facts `orchestrated(node)`, `limit_reached(node)` and
+`came_from(node, previous)`; the node `orchestrator` is a role node. Its `answer` goes back to the step that asked, which reads the
+answer's `data` ("Recorded since you last ran"): at the reviewer's round limit `data.option` is `one more round` (the default),
+`accept` or `stop`. Its `escalate` asks the owner with its analysis as the question; the owner's answer reaches the orchestrator,
+which passes it on. After `roles.orchestrator.rounds` answers the owner is asked. Its results are journalled with
+`source: "orchestrator"`; the report counts its `answer`s as `orchestrator_answers`. The worker's round limit and the base
+conflict's limit stay the owner's, as the workflow `task local`.
+
 ## `live_check`: instructions and environment for the roles that make the live check
 
 `repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's

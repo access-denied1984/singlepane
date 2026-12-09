@@ -83,6 +83,7 @@ EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
 BASE_FROM = ("remote", "local")
+ANSWERED_BY = ("owner", "orchestrator")
 LISTENERS = ("local", "public")
 CAUSE_RULES = ({"step", "result"}, {"aborted"}, {"waiting_prefix"})      # the shapes of a `report.causes` rule
 
@@ -93,6 +94,12 @@ LIVE_CHECK = Table({
     "instructions": Leaf("str", machine=True, empty=True, description="The file with the live check's instructions (a path in the settings repository or the machine folder); its text is the `{live_check}` of the prompt of each role in `roles`."),
     "env": Each(Leaf("str", machine=True, description="`{file:PATH}`: the variable the roles in `roles` get, read from the file when the role starts.")),
     "roles": Leaf("list", machine=True, empty=True, description="The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."),
+})
+
+# `repository_defaults.questions` and `repositories.<r>.questions`: who answers the questions raised inside a task's work (docs/engine-settings.md, "questions").
+QUESTIONS = Table({
+    "answered_by": Leaf("str", enum=ANSWERED_BY, description="`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. `orchestrator`: the `orchestrator` role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."),
+    "always_owner": Leaf("list", empty=True, description="The kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says."),
 })
 
 # `[qa]` and `repositories.<r>.qa`: what the roles in `roles` are told to walk (docs/engine-settings.md, "qa").
@@ -372,6 +379,7 @@ SPEC = Table({
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
+        "questions": QUESTIONS,
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
@@ -415,6 +423,7 @@ SPEC = Table({
         "checks_from": _text(enum=CHECKS_FROM),
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
+        "questions": QUESTIONS,
         "qa": QA,
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),

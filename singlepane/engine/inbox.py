@@ -226,7 +226,7 @@ def _role_ask(loaded, entries, asked):
         return None
     start = last_ended(entries) + 1
     entry = next((e for e in reversed(entries[start:at]) if e.get("step") == step), None)
-    if entry is None or entry.get("source") != "role" or entry.get("result") in (FAILED, *loaded.value(f"roles.{entries_module.role_of(entry, loaded.names('roles'))}.passes", [])):
+    if entry is None or entry.get("source") not in entries_module.ROLE_SOURCES or entry.get("result") in (FAILED, *loaded.value(f"roles.{entries_module.role_of(entry, loaded.names('roles'))}.passes", [])):
         return None
     return entry
 
