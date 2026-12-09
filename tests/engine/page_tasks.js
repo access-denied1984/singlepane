@@ -50,8 +50,8 @@ function world(options) {
     ref: (ref) => "?ref=" + encodeURIComponent(ref),
     get: async (p) => {
       calls.push(["GET", p]);
-      if (p === "/api/tasks") return JSON.parse(JSON.stringify(state.tasks));
-      if (p === "/api/queue") return { mode: "schedule", parallel: 2, order: state.tasks.filter((t) => t.kind !== "done").map((t) => t.ref), tasks: [], ...(options.picked || {}) };
+      if (p.split("?")[0] === "/api/tasks") return JSON.parse(JSON.stringify(state.tasks));
+      if (p.split("?")[0] === "/api/queue") return { mode: "schedule", parallel: 2, order: state.tasks.filter((t) => t.kind !== "done").map((t) => t.ref), tasks: [], ...(options.picked || {}) };
       if (p.startsWith("/api/settings")) return { sections: [{ path: "queue.schedule", value: ["22:00-07:00"] }] };
       if (p.startsWith("/api/task?")) return state.detail;
       if (p.startsWith("/api/chat")) return { id: "m1", ref: "x", text: "hi", state: "replied", reply: "hello", session: null, error: null };

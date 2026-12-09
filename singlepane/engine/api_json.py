@@ -79,7 +79,7 @@ def items(state, engine_of, read=None):
     out = []
     for found in inbox.listing(state, engine_of, read):
         repository = found.reference.rpartition("#")[0]
-        qid = inbox.qid_of(found.reference, Journal(repository, found.reference.rpartition("#")[2], state).read())
+        qid = inbox.qid_of(found.reference, Journal(repository, found.reference.rpartition("#")[2], state).listed())
         if qid:
             out.append(item(found, qid))
     return out

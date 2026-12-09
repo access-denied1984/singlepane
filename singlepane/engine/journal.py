@@ -19,6 +19,7 @@ def state_root():
 
 
 NOTICES = "0"       # the journal of a repository's own notices and starting points: no reference
+_KNOWN = {}         # path -> (the file's stamp, its entries) as `Journal.listed` last read them
 
 
 class Journal:
@@ -60,6 +61,20 @@ class Journal:
         size = os.fstat(fd).st_size
         if size and os.pread(fd, 1, size - 1) != b"\n":
             os.ftruncate(fd, os.pread(fd, size, 0).rfind(b"\n") + 1)
+
+    def listed(self):
+        """`read` for the lists: a file that did not change since the last call is not read again. The entries are shared between
+        the callers, which change none of them."""
+        try:
+            found = self.path.stat()
+        except FileNotFoundError:
+            _KNOWN.pop(self.path, None)
+            return []
+        stamp = (found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns)      # taken before the read: a later append shows
+        known = _KNOWN.get(self.path)
+        if known is None or known[0] != stamp:
+            known = _KNOWN[self.path] = (stamp, self.read())
+        return list(known[1])
 
     def read(self):
         """Every entry, oldest first; [] before the first append."""

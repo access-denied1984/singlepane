@@ -92,10 +92,10 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
         if (opened) { errors = {}; toast = null; }
         shown = key;
         if (early && (root.fresh || opened)) root.replaceChildren(...early());
-        if (await (fetch ? fetch() : load(reads(arg))) === false) return;
+        const read = fetch ? fetch() : load(reads(arg));
         const mine = asked;
-        const data = prepare ? await prepare(arg) : null;
-        if (mine !== asked) return;
+        const [done, data] = await Promise.all([read, prepare ? prepare(arg) : null]);     // the page's reads go out together
+        if (done === false || mine !== asked) return;
         // a toast or a write of a page already left: `view` no longer holds what it draws
         const repaint = () => {
           if (root.live && !root.live()) return;
@@ -191,8 +191,9 @@ export function register(PAGES, { el, button, notice, guard, refresh, show, look
   page("settings-roles", () => [el("ion-list", { inset: "true" }, view.roles.map((role) =>
     nav(role.name, "settings-role", role.name, role.picks ? t("settings.picks", { model: role.picks }) : role.error || t("settings.waits"))))], { title: () => t("settings.page.roles"), reads: () => ["roles"] });
 
-  const instructionOf = async (name) => (view.sections.some((s) => s.path === `roles.${name}.instruction`)
-    ? SP.get("/api/roles/" + encodeURIComponent(name) + "/instruction") : null);
+  // Asked beside the sections; a role with no `instruction` answers 404.
+  const instructionOf = (name) => SP.get("/api/roles/" + encodeURIComponent(name) + "/instruction")
+    .catch((error) => { if (error.status === 404) return null; throw error; });
   function instruction(name, found, repaint) {
     if (!found) return null;
     const area = el("ion-textarea", { "data-input": "", value: found.text || "", autoGrow: "true" });
