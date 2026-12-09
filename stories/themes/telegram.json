@@ -1,0 +1,23 @@
+{
+  "name": "telegram",
+  "light": {
+    "--ion-background-color": "#ffffff",
+    "--ion-text-color": "#000000",
+    "--ion-color-step-600": "#707579",
+    "--ion-color-primary": "#3390ec",
+    "--ion-item-background": "#f4f4f5",
+    "--ion-toolbar-background": "#f4f4f5",
+    "--ion-tab-bar-background": "#f4f4f5",
+    "font-family": "system-ui, -apple-system, \"Segoe UI\", sans-serif"
+  },
+  "dark": {
+    "--ion-background-color": "#212121",
+    "--ion-text-color": "#ffffff",
+    "--ion-color-step-600": "#aaaaaa",
+    "--ion-color-primary": "#8774e1",
+    "--ion-item-background": "#181818",
+    "--ion-toolbar-background": "#181818",
+    "--ion-tab-bar-background": "#181818",
+    "font-family": "system-ui, -apple-system, \"Segoe UI\", sans-serif"
+  }
+}
