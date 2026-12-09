@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["gherkin-official>=43.1"]
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4", "pytest-bdd==9.0.1"]
+test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4", "pytest-bdd==9.0.1", "pyyaml"]
 
 [project.scripts]
 singlepane = "singlepane.cli:main"
