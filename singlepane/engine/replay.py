@@ -190,6 +190,32 @@ def replay(scheme, entries, live) -> Replay:
     return Replay(scheme, entries, live)
 
 
+def valid_under(scheme, entries) -> str | None:
+    """Why the recorded path of `entries` does not hold under `scheme`, else None: every node a result, an open start or a question names must
+    be a node of it (a question may add `: <why>` to its node; a started node is open until a result of it follows)."""
+    started: dict[str, int] = {}
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("started"), str):
+            started[entry["started"]] = index
+        if isinstance(entry.get("asked"), str):
+            name = entry["asked"]
+            if name not in scheme.nodes and name.rpartition(": ")[0] not in scheme.nodes:
+                return f"the question {name!r} names a node the scheme no longer has"
+        elif isinstance(entry.get("step"), str) and not any(k in entry for k in NOT_A_STEP):
+            name = entry["step"]
+            if "answer" in entry and entry.get("result"):
+                name = f"{name}: {entry['result']}"
+            if name not in scheme.nodes and entry["step"] not in scheme.nodes:
+                return f"the node {entry['step']!r} was visited and the scheme no longer has it"
+            started.pop(entry["step"], None)
+    for name in started:
+        if name not in scheme.nodes:
+            return f"the node {name!r} was started and the scheme no longer has it"
+    return None
+
+
 def retry_target(scheme, node) -> str:
     """The node a retry of the asked `node` runs again: the node whose `on_limit` it is (`worker: round limit` -> `worker`), else itself."""
     return next((id for id in sorted(scheme.nodes) if scheme.nodes[id].on_limit == node), node)
