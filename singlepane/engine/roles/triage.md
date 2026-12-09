@@ -13,8 +13,8 @@ fixes it (the `test` key below).
 - The code of the worktree and its Git history.
 
 ## Work
-1. Reproduce first. Write a failing test, or find a command and its output, that shows the claim. Run it and see it fail. A claim
-   you cannot reproduce is not confirmed.
+1. Reproduce first. Find a command and its output that shows the claim (a throwaway test outside the tree is fine and is not
+   committed). Run it and see it fail. The failing test stays a name in the `test` key. A claim you cannot reproduce is not confirmed.
 2. Find the cause: the line or the rule that makes it happen, not the symptom.
 3. Decide what the fix is. One task per behaviour change: a finding that needs two independent changes becomes two tasks.
 4. Say what the outcome is and why: the finding is fixed by the tasks, or it is a known limit, or the cost outweighs the harm.
