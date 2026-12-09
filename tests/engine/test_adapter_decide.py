@@ -25,6 +25,7 @@ REVIEWED = EARLY + [e("reviewer", "go", "h1")]
 CHECKED = REVIEWED + [e("checks", "passed", "h1")]
 PR = dict(pr=7)
 
+
 def test_there_is_one_facts_and_it_is_the_one_of_ports():
     assert decide_module.Facts is ports.Facts
     assert ports.Facts(task=Task(1, "t", "open", None), head=None, base="m", pr=None, checks="none",
