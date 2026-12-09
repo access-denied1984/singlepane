@@ -194,7 +194,7 @@ def test_an_engine_option_is_recommended_by_the_settings_ask():
 # ---- POST /api/task/stop
 
 def stop_server(tmp_path, entries):
-    engine = SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED)
+    engine = SimpleNamespace(repository="a/b", state=tmp_path, loaded=LOADED, workflow=None)
     journal = Journal("a/b", "3", tmp_path)
     for entry in entries:
         journal.append(entry)

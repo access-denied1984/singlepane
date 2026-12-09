@@ -1,7 +1,7 @@
 """The journal of one reference: append-only JSON lines, the only record of what happened (the engine keeps no other state).
 
 One file per repository and task: `~/.local/state/singlepane/journal/<repository>/<task>.jsonl` (under `$XDG_STATE_HOME`
-when it is set). An entry is an object; the engine's own are `{step, result, head, source}` (see decide.py), `at` is added
+when it is set). An entry is an object; the engine's own are `{step, result, head, source}` (see interpret.py), `at` is added
 on append. An append is one `write` of one whole line on a file opened for append, under a lock, so concurrent writers
 never interleave; a last line cut short is dropped by the next append (under the lock) and ignored by a reader.
 """

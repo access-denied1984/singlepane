@@ -6,12 +6,11 @@ import pytest
 from singlepane.engine import daemon, inbox, run, settings as settings_module, works_on
 from singlepane.engine.ports import Facts, IncompleteRead, Pr, Task
 from singlepane.engine.refs import Ref
-from singlepane.engine.vocabulary import THREADS_FACT
-from tests.engine.golden import oracle
+from tests.engine import staged
 
 
 class StubFlow:
-    """A flow that is not a `Workflow`: it answers what the consumers ask, nothing else."""
+    """A flow that is not a `SchemeFlow`: it answers what the consumers ask, nothing else."""
     name = "stub"
 
     def __init__(self, options=("alpha",), retry=False, per=("threads",), round_=None, on_end="tidy", read=()):
@@ -48,7 +47,7 @@ def test_stale_fact_reads_per_facts_and_the_round_through_the_flow(monkeypatch):
 
 
 def engine_for(flow, threads):
-    loaded = oracle.settings()
+    loaded = staged.shipped()
     host = SimpleNamespace(threads=threads, me=lambda: "me")
     return SimpleNamespace(
         loaded=loaded, repository="demo", workflow=flow, host=host, git=SimpleNamespace(branch=lambda task: "b", main_checkout=lambda: "",
@@ -80,7 +79,7 @@ def test_a_flow_that_reads_the_threads_fact_is_asked_for_threads_once(monkeypatc
     stub_reads(monkeypatch)
     counted = []
     engine = engine_for(StubFlow(), lambda number: counted.append(number) or [])
-    monkeypatch.setattr(run, "workflow_of", lambda engine, ref: StubFlow(read=(THREADS_FACT,)))
+    monkeypatch.setattr(run, "workflow_of", lambda engine, ref: StubFlow(read=("needs_work",)))
     works_on.task_facts(engine, task_ref("task"), [])
     assert counted == [9]
 
@@ -89,7 +88,7 @@ def test_an_unreadable_live_fact_decides_nothing():
     def broken(number):
         raise IncompleteRead("threads")
     host = SimpleNamespace(pr=lambda n: Pr(n, "open", "h", "master", "b", "https://pr", commits=1), threads=broken, me=lambda: "me")
-    engine = SimpleNamespace(host=host, git=None, loaded=oracle.settings(), repository="demo")
+    engine = SimpleNamespace(host=host, git=None, loaded=staged.shipped(), repository="demo")
     with pytest.raises(IncompleteRead):
         works_on.pr_facts(engine, task_ref("pr comments"), [])
 
@@ -100,7 +99,9 @@ def test_check_host_uses_the_flows_needs_host(monkeypatch):
     monkeypatch.setattr(settings_module.Settings, "fail", lambda self, path, message, repository=None: failed.append(message))
     monkeypatch.setattr(settings_module.Settings, "workflow_value", lambda self, repository, name, key, default=None: default)
     monkeypatch.setattr(settings_module.Settings, "repository_value", lambda self, repository, key, default=None: "forge")
-    monkeypatch.setattr(run, "flow_of_settings", lambda loaded, name, repository=None: StubFlow())
+    monkeypatch.setattr(settings_module.Settings, "is_scheme", lambda self, repository, name: True)
+    monkeypatch.setattr(settings_module.Settings, "scheme", lambda self, repository, name: "a scheme")
+    monkeypatch.setattr("singlepane.engine.scheme_check.needs_host", lambda scheme: StubFlow().needs_host())
     monkeypatch.setattr("singlepane.engine.refs.enabled", lambda loaded, repository: ["task"])
     monkeypatch.setattr("singlepane.engine.trackers.host_supports", lambda loaded, repository: {"checks"})
     found.check_host("demo")

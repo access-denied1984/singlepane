@@ -253,7 +253,7 @@ def test_a_commit_that_moved_sends_the_token_back_to_the_first_stale_visit_under
 
 
 def test_cleanup_entries_after_an_ended_are_no_round():
-    s = scheme(again_when="head")
+    s = scheme(again_when="head", on_end="cleanup")
     ended = [e("take", "ok"), e("review", "go", "h1"), {"ended": "done", "again": "h1"},
              {"started": "cleanup"}, e("cleanup", "ok", "h1")]
     assert go(ended, facts(head="h1"), s) == [End("done")]

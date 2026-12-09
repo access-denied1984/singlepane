@@ -15,7 +15,7 @@ from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
 from .refs import Ref, of_name
 from .settings import EVERYONE
-from .vocabulary import CHECKOUT_BUSY, THREADS_FACT, TOUCHED
+from .vocabulary import TOUCHED
 
 
 @dataclass(frozen=True)
@@ -99,11 +99,11 @@ def task_facts(engine, ref, entries):
         found = replace(found, epic=route.epic, in_epic_branch=bool(route.branch) and found.wanted == route.branch, epic_branch_ready=route.ready(),
                         earlier_members_pending=route.earlier_pending(number))
     delivered_to = found.wanted or found.target
-    if delivered_to and flow.reads(CHECKOUT_BUSY):
+    if delivered_to and flow.reads("checkout_busy"):
         checkout = (epics.checkout_of(engine, found.wanted) or "") if found.in_epic_branch else engine.git.main_checkout()
         found = replace(found, checkout_busy=bool(checkout) and engine.git.checkout_busy(delivered_to, checkout))
     found = with_changed_paths(engine, flow, found, delivered_to or found.base, base_from)
-    if found.pr is not None and flow.reads(THREADS_FACT):
+    if found.pr is not None and flow.reads("needs_work"):
         found = replace(found, needs_work=needs_work(engine, found.pr))     # the merge waits for what it names; a task not waiting reads no threads
     return found
 
@@ -275,7 +275,7 @@ def epic_facts(engine, ref, entries):
                     epic_branch_ready=bool(branch) and engine.git.branch_head(branch, "local" if local else "remote") is not None,
                     wait_note=epics.waiting_for(pending, inside))
     delivered_to = found.wanted or found.target
-    if delivered_to and flow.reads(CHECKOUT_BUSY):
+    if delivered_to and flow.reads("checkout_busy"):
         found = replace(found, checkout_busy=engine.git.checkout_busy(delivered_to, engine.git.main_checkout()))
     return with_changed_paths(engine, flow, found, delivered_to, base_from)
 

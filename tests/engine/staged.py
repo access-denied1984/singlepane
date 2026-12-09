@@ -1,18 +1,17 @@
-"""A staged scheme as a golden candidate: the TOML of `schemes/` decided by the scheme engine, compared with the old engine (task 18)."""
+"""The staged schemes (`tests/schemes/`) decided by the interpreter over the shipped settings."""
 import tomllib
 from functools import lru_cache
 from pathlib import Path
 
-from singlepane.engine import interpret, scheme, scheme_check
+from singlepane.engine import interpret, scheme, scheme_check, settings
 from singlepane.engine.ports import Facts
-from tests.engine.golden import compare, oracle
 
-SCHEMES = {name: Path(__file__).parent / "schemes" / f"{name}.toml" for name in ("mention", "pr review", "pr comments", "task local", "epic local", "epic", "task")}
-NOT_COMPARED = ("task",)      # no comparison with the old engine (decision 2026-12-08): staged, never a golden candidate
+SCHEMES = {name: Path(__file__).parents[1] / "schemes" / f"{name.replace(' ', '_')}.toml"
+           for name in ("mention", "pr review", "pr comments", "task local", "epic local", "epic", "task")}
 
 
-class OracleLive:
-    """`replay.Live` over the frozen settings: the roles' `passes`, `rounds`, `verdicts`, `writes_code` and the repository defaults."""
+class StagedLive:
+    """`replay.Live` over the shipped settings: the roles' `passes`, `rounds`, `verdicts`, `writes_code` and the repository defaults."""
 
     def __init__(self, settings):
         self.settings = settings
@@ -36,12 +35,17 @@ class OracleLive:
         return bool(self.settings.value(f"roles.{role}.writes_code", False))
 
 
+def shipped():
+    """The settings of the shipped layer alone: no machine file, no repository."""
+    return settings.load(None, Path("/nonexistent/machine.toml"))
+
+
 def live():
-    return OracleLive(oracle.settings())
+    return StagedLive(shipped())
 
 
 class SchemeCandidate:
-    """Implements `compare.Candidate`; a scheme that does not pass `scheme_check` (an error) fails the load."""
+    """A scheme that does not pass `scheme_check` (an error) fails the load."""
 
     def __init__(self, path_by_workflow: dict[str, Path]):
         self.path_by_workflow = dict(path_by_workflow)
@@ -56,18 +60,5 @@ class SchemeCandidate:
             raise ValueError("; ".join(f"{p.path}: {p.key}: {p.message}" for p in errors))
         return loaded
 
-    def decide(self, workflow: str, facts: Facts, entries: list[dict]) -> compare.Outcome:
-        return compare.outcome_of(interpret.decide(self._schemes(workflow), facts, entries, self.live))
-
-
-def register(workflow, path):
-    compare.CANDIDATES[workflow] = SchemeCandidate({workflow: path})
-
-
-def register_staged():
-    for workflow, path in SCHEMES.items():
-        if workflow not in NOT_COMPARED:
-            register(workflow, path)
-
-
-register_staged()
+    def decide(self, workflow: str, facts: Facts, entries: list[dict]):
+        return interpret.decide(self._schemes(workflow), facts, entries, self.live)

@@ -66,13 +66,11 @@ from urllib.parse import quote, unquote
 from ..core import pathinstall, versions
 from . import api, api_json, bridge, chat, events, funnel, inbox, notify, queue_tree, refs, run, settings, store, take, watch, webhooks
 from .agent import FAILED, RUNNING
-from .decide import Workflow, decide
 from .decisions import Ask, End, Step, Wait
 from .journal import Journal, state_root
 from .rounds import begun, last_ended
 from . import works_on
 from .works_on import SOURCES, Found
-from .vocabulary import CLEANUP, own
 from .ports import Epic, NotifyError, QueueEntry, blocked_reason
 from .adapters import github
 
@@ -287,17 +285,16 @@ class Known:
         return self.ref.repository
 
 
-def journal_class(entries, on_end=own(CLEANUP)):
+def journal_class(entries, on_end, tags):
     """`ended` (the last round delivered or closed its task and was cleaned up: nothing to read), `cleaned` (cleaned up after its end, but
-    it may be open: the tracker says) or `open`. By the `run.STEPS` specs; no read."""
+    it may be open: the tracker says) or `open`. By the tags of the nodes (`tags`: node -> its tags, as `Flow.tags`); no read."""
     end = last_ended(entries)
     if not any(e.get("step") == on_end and e.get("result") in ("ok", run.KEPT) for e in entries[end + 1:]):
         return "open"
     if end < 0:
         return "cleaned"
     for entry in entries[last_ended(entries[:end]) + 1:end]:
-        spec = run.STEPS.get(entry.get("step"))
-        if entry.get("result") == "ok" and spec is not None and (spec.closes_task or spec.delivers):
+        if entry.get("result") == "ok" and tags(entry.get("step")) & {"closes", "delivers"}:
             return "ended"
     return "cleaned"
 
@@ -654,11 +651,10 @@ class Daemon:
 
     # the epic snapshot
 
-    def member_settled(self, reference, outcome):
-        """A step of a member that closes it was journalled ok: it closes in the tree, which its epic's snapshot follows."""
-        decision = outcome.decision
-        spec = run.STEPS.get(getattr(decision, "name", None))
-        if outcome.result != "ok" or spec is None or not spec.closes_task:
+    def member_settled(self, reference, outcome, tags):
+        """A step of a member that closes it (a node tagged `closes`; `tags`: node -> its tags) was journalled ok: it closes in the tree, which
+        its epic's snapshot follows."""
+        if outcome.result != "ok" or "closes" not in tags(getattr(outcome.decision, "name", None)):
             return
         repository, _, name = reference.partition("#")
         self.close_in_tree(repository, name)
@@ -926,7 +922,8 @@ class Daemon:
     def add_begun(self, engine, ref):
         """A task with a journal the daemon has not met (it started): closed and cleaned up ones are left alone."""
         entries = self.journal(engine, ref).read()
-        kind = journal_class(entries, run.workflow_of(engine, ref).on_end())
+        flow = run.workflow_of(engine, ref)
+        kind = journal_class(entries, flow.on_end(), flow.tags)
         found = self.add(ref, "journal")
         if kind == "ended" or kind == "cleaned" and run.read(engine, ref, entries).closed:
             found.ended = True
@@ -1257,7 +1254,7 @@ class Daemon:
         engine = self.engine(known.repository)
         decision = outcome.decision
         self.log(f"{reference}: {run.render(outcome)}")
-        self.member_settled(reference, outcome)
+        self.member_settled(reference, outcome, run.workflow_of(engine, known.ref).tags)
         if isinstance(decision, End):
             known.ended = True
             return
@@ -1275,7 +1272,7 @@ class Daemon:
         self.flying.pop(reference, None)
         if isinstance(decision, (Ask, Wait)):
             known.retry = isinstance(decision, Wait) and bool(outcome.note)      # a wait for a model, or for a busy lock
-        elif outcome.result is None or (outcome.result == FAILED and getattr(run.STEPS.get(decision.name), "retries_failed", False)):
+        elif outcome.result is None or (outcome.result == FAILED and "retries" in run.workflow_of(engine, known.ref).tags(decision.name)):
             self.fail(reference, decision.name, outcome.note or outcome.result or "refused")      # refused, or a step the registry has tried again: counted
         else:
             self.wake(reference, "next step")
@@ -1547,7 +1544,7 @@ def step_of(engine, ref, entries, facts=None):
     return ("asks: " if isinstance(decision, Ask) else "waits: ") + decision.step
 
 
-def round_ended(entries, on_end=own(CLEANUP)):
+def round_ended(entries, on_end):
     """Whether the work of the journal has ended and was cleaned up, and no new round has begun since: the task is not in work."""
     last = last_ended(entries)
     after = entries[last + 1:]
@@ -1567,10 +1564,11 @@ def stored_title(ref, stored):
     return (listed.title if listed is not None else "") or (node.title if node is not None else "")
 
 
-def work_ended(ref, entries, on_end, known, stored):
+def work_ended(ref, entries, flow, known, stored):
     """Whether the journal of `ref` holds no work: its last round ended and was cleaned up; or it was cleaned up and the stored facts say the task is
     closed, or (no facts) its queue tree node says closed, or no queue lists it at all. Nothing is read."""
-    kind = journal_class(entries, on_end)
+    on_end = flow.on_end()
+    kind = journal_class(entries, on_end, flow.tags)
     if kind == "open":
         return False
     cleaned = max(i for i, e in enumerate(entries) if e.get("step") == on_end and e.get("result") in ("ok", run.KEPT))
@@ -1617,7 +1615,7 @@ def task_rows(loaded, engines, state, facts):
                 continue            # not picked: it is no task of the queue (a card in the queue status shows as "not in the order")
             entry = facts.get(ref.text())
             known = entry.facts if entry is not None else None
-            if known is not None and known.closed or work_ended(ref, entries, run.workflow_of(engine, ref).on_end(), known, stored):
+            if known is not None and known.closed or work_ended(ref, entries, run.workflow_of(engine, ref), known, stored):
                 continue
             asked = inbox.open_ask(entries)
             state_name = ("running" if agent_running(engine, entries) else "asks the owner" if inbox.held(asked)
@@ -1646,11 +1644,14 @@ def done_rows(loaded, state, facts, since):
             ref = refs.of_name(loaded, repository, name)
         except ValueError:
             continue
+        try:
+            tags = run.flow_of_settings(loaded, ref.workflow, repository).tags
+        except ValueError:      # a journal of a workflow that is no scheme
+            continue
         entries = Journal(repository, name, state).listed()
         mark = None
         for entry in entries:
-            spec = run.STEPS.get(entry.get("step"))
-            if spec is not None and spec.delivers and entry.get("result") == "ok":
+            if "delivers" in tags(entry.get("step")) and entry.get("result") == "ok":
                 try:
                     at = datetime.fromisoformat(entry["at"])
                 except (KeyError, ValueError, TypeError):

@@ -1016,15 +1016,14 @@ def test_a_cleaned_last_round_ends_a_closed_reference_but_a_cleanup_before_a_lat
     assert not found.known[ref.text()].ended            # its cleanup is of an earlier round
 
 
-def begin_from(machine, prs, monkeypatch, entries, reads):
-    """add_begun over a journal made of `entries`; `reads` collects the tracker reads it makes."""
+def begin_from(machine, prs, monkeypatch, entries, reads, ref=Ref(REPOSITORY, "pr comments", "3", "pr-")):
+    """add_begun over a journal made of `entries` of `ref`; `reads` collects the tracker reads it makes."""
     machine.set(PR_WORKFLOW)
-    journal = Journal(REPOSITORY, "pr-3", machine.state)
+    journal = Journal(REPOSITORY, ref.name(), machine.state)
     for entry in entries:
         journal.append({"source": "engine", **entry})
     found = machine.daemon()
     engine = found.engine(REPOSITORY)
-    ref = Ref(REPOSITORY, "pr comments", "3", "pr-")
 
     def read(*a, **k):
         reads.append(1)
@@ -1037,7 +1036,7 @@ def begin_from(machine, prs, monkeypatch, entries, reads):
 def test_ended_journal_not_read(machine, prs, monkeypatch):
     reads = []
     known = begin_from(machine, prs, monkeypatch, [{"step": "merge", "result": "ok"}, {"ended": "done", "again": ""},
-                                              {"step": "cleanup", "result": "ok"}], reads)
+                                              {"step": "cleanup", "result": "ok"}], reads, Ref(REPOSITORY, "task", "3"))
     assert known.ended and not reads
 
 
@@ -1052,7 +1051,7 @@ def test_again_when_ended_entry(machine, prs, monkeypatch):
     reads = []
     known = begin_from(machine, prs, monkeypatch, [{"step": "merge", "result": "ok"}, {"ended": "done", "again": ""},
                                               {"step": "cleanup", "result": "ok"}, {"step": "worker", "result": "done"},
-                                              {"ended": "done", "again": ""}], reads)
+                                              {"ended": "done", "again": ""}], reads, Ref(REPOSITORY, "task", "3"))
     assert not known.ended and not reads        # the merge belongs to an earlier round; no cleanup after the last ended
 
 
@@ -1066,6 +1065,10 @@ def journal_dirs():
     return dirs
 
 
+_TAGGED = {"merge": frozenset({"delivers", "final"}), "merge locally": frozenset({"delivers", "final"}), "close task": frozenset({"closes"})}
+TASK_TAGS = lambda node: _TAGGED.get(node, frozenset())      # noqa: E731
+
+
 def test_ended_journals_classified_without_reads(monkeypatch):
     def refuse(*a, **k):
         raise AssertionError("a tracker call")
@@ -1074,11 +1077,11 @@ def test_ended_journals_classified_without_reads(monkeypatch):
     assert files
     for file in files:
         entries = [json.loads(line) for line in file.read_text().splitlines() if line.strip()]
-        assert daemon.journal_class(entries) in ("ended", "cleaned", "open"), file
+        assert daemon.journal_class(entries, "cleanup", TASK_TAGS) in ("ended", "cleaned", "open"), file
     expected = {"ended-task": "ended", "ended-pr": "ended", "cleaned-open": "cleaned"}
     for name, kind in expected.items():
         entries = [json.loads(line) for line in (JOURNALS / f"{name}.jsonl").read_text().splitlines()]
-        assert daemon.journal_class(entries) == kind, name
+        assert daemon.journal_class(entries, "cleanup", TASK_TAGS) == kind, name
 
 
 def test_twenty_references_with_unchanged_versions_are_read_once_each_over_two_polls(machine, prs):

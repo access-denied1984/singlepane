@@ -8,17 +8,17 @@ import pytest
 
 from singlepane.engine import interpret, scheme
 from singlepane.engine.decisions import Ask, End, Step, Wait
-from tests.engine.golden import candidate
-from tests.engine.golden.cases import CASES, CHECKED, EARLY, PR, ROUND_LIMIT, e, facts
+from tests.engine import staged
+from tests.engine.cases import CASES, CHECKED, EARLY, PR, ROUND_LIMIT, e, facts
 
-LOADED = candidate.SchemeCandidate({"task": candidate.SCHEMES["task"]})
+LOADED = staged.SchemeCandidate({"task": staged.SCHEMES["task"]})
 SCHEME = LOADED._schemes("task")
 LIVE = LOADED.live
-TABLE = tomllib.loads(candidate.SCHEMES["task"].read_text(encoding="utf-8"))["workflows"]["task"]
+TABLE = tomllib.loads(staged.SCHEMES["task"].read_text(encoding="utf-8"))["workflows"]["task"]
 GATES = {"checks: checks_pending": "checks gate", "merge: needs_work": "merge gate"}
 
 
-class Overridden(candidate.OracleLive):
+class Overridden(staged.StagedLive):
     """The live settings with the rounds or the passes of some roles replaced."""
 
     def __init__(self, rounds=None, passes=None):
@@ -280,7 +280,7 @@ def test_merge_waits_for_unanswered_threads_in_the_shipped_task_workflow():
 
 
 def test_merge_does_not_wait_for_threads_when_the_setting_is_off():
-    class Off(candidate.OracleLive):
+    class Off(staged.StagedLive):
         def setting(self, key):
             return False if key == "merge_waits_for_threads" else super().setting(key)
 
@@ -501,7 +501,7 @@ def test_a_conflict_of_a_moved_base_asks_at_the_conflict_limit_while_a_gate_hold
 
 @pytest.mark.parametrize("name", ["task", "task local"])
 def test_the_conflict_runs_of_a_moved_base_count_up_to_the_conflict_limit(name):
-    loaded = candidate.SchemeCandidate({name: candidate.SCHEMES[name]})
+    loaded = staged.SchemeCandidate({name: staged.SCHEMES[name]})
     found = facts(conflict=True, base_ahead=1)
     journal = list(EARLY[:3])
     for _ in range(5):

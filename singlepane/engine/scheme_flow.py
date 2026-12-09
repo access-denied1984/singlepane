@@ -28,9 +28,12 @@ class SchemeFlow:
         if found is None:
             return None
         if found.kind == "action":
-            action = self._action(node)
-            return action.kind if action else None
+            return "action" if self._action(node) else None
         return found.kind if found.kind in ("role", "ask", "command") else None
+
+    def action_kind(self, node):
+        action = self._action(node)
+        return action.kind if action else ""
 
     def role_of_node(self, node):
         return self.scheme.nodes[node].role if self.node_kind(node) == "role" else ""
