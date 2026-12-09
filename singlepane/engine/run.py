@@ -407,6 +407,8 @@ def tracker_run(ctx, step):
 
 def workspace(ctx, base=None):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
+    if checked := epics.checkout_entry(ctx.entries):        # the run checked its target out: later steps work in that worktree
+        return checked["folder"]
     if ctx.subject is not None:
         folder = ctx.works.folder(ctx.engine, ctx.facts) if ctx.works.folder else None
         if folder is None:
@@ -539,7 +541,21 @@ def git_review_checkout(ctx, step):
     return Done("ok", head=ctx.facts.head)
 
 
+def git_checkout_target(ctx, step):
+    """A detached worktree at the head of the run's target (the remote's or the local one per `base_from`), recorded as `{head, folder}`."""
+    target = ctx.facts.wanted or ctx.facts.target
+    if not target:
+        return Done("no target", note="the run has no target to check out")
+    if ctx.subject is not None and epics.pair(ctx.engine, ctx.ref.id):      # the epic's own worktree is its checkout: this one would move it
+        return Done("no target", note="the epic has a branch of its own: nothing to check out")
+    base_from, fetch = ctx.source()
+    folder, commit = ctx.git.checkout_detached(targets.ref_of(repository_value(ctx, "remote"), target, base_from), ctx.folder_name(), fetch)
+    return Done("ok", {"head": commit, "folder": folder}, head=commit)
+
+
 def git_cleanup(ctx, step):
+    if checked := epics.checkout_entry(ctx.entries):
+        ctx.git.remove(None, checked["folder"])
     if ctx.subject is not None and ctx.works.folder and ctx.works.folder(ctx.engine, ctx.facts):
         if not epics.finished(ctx):      # an epic that did not end delivered keeps its branch and worktree: with `local` they hold the only copy of its tasks' work
             where = epics.kept_where(ctx)
@@ -705,7 +721,7 @@ def git_push_target(ctx, step):
     return Done("ok", {"remote_before": remote, "pushed": approved}, head=ctx.facts.head)
 
 
-GIT = {"review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup,
+GIT = {"checkout target": git_checkout_target, "review checkout": git_review_checkout, "branch": git_branch, "pr branch": git_branch, "merge base": git_merge_base, "push": git_push, "cleanup": git_cleanup,
        "merge locally": git_merge_locally, "push target": git_push_target, "epic branch": git_epic_branch}
 
 
@@ -765,7 +781,7 @@ def host_checks(ctx, step):
 def unbound(ctx, folder, commit):
     """Why a command's result would not be bound to the files it ran on, else None: the worktree's HEAD is not `commit` or the worktree has
     modified, staged or untracked files (ignored ones, `.venv`, do not count)."""
-    now = ctx.git.commit(ctx.branch)
+    now = ctx.git.commit(ctx.branch) if ctx.branch else run_git(folder, "rev-parse", "HEAD").strip()
     if now != commit:
         return f"HEAD is {now}, not {commit}"
     changes = run_git(folder, "status", "--porcelain").strip()
@@ -1643,6 +1659,7 @@ ACTIONS = {      # the actions a node's `do` names; `results` are the literals o
     "add tasks": action("tracker", run_add_tasks, "add tasks", "ok", "partial", "none"),
     "branch": git_action("branch", "ok", "no target"),
     "pr branch": git_action("pr branch", "ok", "no target"),
+    "checkout target": git_action("checkout target", "ok", "no target"),
     "review checkout": git_action(REVIEW_CHECKOUT, "ok"),
     "merge base": git_action("merge base", "ok"),
     "push": git_action("push", "ok", "changed", "moved"),
