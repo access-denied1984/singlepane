@@ -8,6 +8,7 @@ import pytest
 
 from tests.engine.numbered import Numbered
 from tests.engine.pr_comments_trim import trimmed
+from tests.engine import schemes
 from singlepane.engine import refs, run, settings, works_on
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Comment, Facts, IncompleteRead, Pr, Task, Thread
@@ -252,7 +253,7 @@ def test_the_description_has_title_url_and_every_thread_needing_work(world):
 
 def test_a_comment_from_a_bot_or_me_starts_no_round(world):
     world.host.add(12, threads=[thread("t1", comment("c1", "ci[bot]", bot=True), comment("c2", ME))])
-    assert not world.facts(12).needs_work       # `starts_when = needs_work`: falsy, so decide starts no round
+    assert not world.facts(12).needs_work       # `starts_when = needs_work`: falsy, so no round starts
 
 
 def test_the_shipped_workflow_is_a_pr_workflow_with_its_prefix(world):
@@ -290,7 +291,7 @@ def test_threads_are_not_read_again_inside_the_quiet_poll_interval(tmp_path, mon
 
 import subprocess
 
-from singlepane.engine import decide, inbox, providers
+from singlepane.engine import inbox, providers
 from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.ports import RemoteMoved
@@ -789,8 +790,7 @@ def test_a_new_comment_after_the_handled_snapshot_then_my_manual_reply_leaves_no
 
 
 def test_a_renamed_workflow_that_works_on_a_pr_is_found_by_the_merge_gate(tmp_path):
-    extra = ('[workflows."my fixes"]\nprefix = "fix-"\nid_pattern = "[0-9]+"\nworks_on = "pr"\nstarts_from = "our PRs"\n'
-             'steps = ["fixer"]\n')
+    extra = schemes.minimal("my fixes", prefix="fix-", id_pattern="[0-9]+", works_on="pr", starts_from="our PRs")
     handled_in(tmp_path, "fix-12", {"t1": {"c1": "2026-12-01T10:00:00Z"}})
     tr, world, engine = merge_world(tmp_path, threads=[thread("t1", comment("c1"))])
     (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text() + "\n" + extra)
