@@ -1061,7 +1061,7 @@ def test_stop_entry_ends_the_round_and_aborts_its_steps(tmp_path):
     drive(engine, 4)
     handle = [e for e in journal(tmp_path).read() if "started" in e][-1]["handle"]
     journal(tmp_path).append({"stopping": [{"step": "worker", "handle": handle}], "source": "owner"})
-    assert "worker" in run.unfinished(journal(tmp_path).read())
+    assert ("worker", "") in run.unfinished(journal(tmp_path).read())
     journal(tmp_path).append({"action": "stop", "aborted": ["worker"], "reason": "stopped by the owner", "source": "owner"})
     assert run.unfinished(journal(tmp_path).read()) == {}
     assert run.stopping_of(journal(tmp_path).read()) is None
