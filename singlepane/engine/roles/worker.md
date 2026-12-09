@@ -13,8 +13,7 @@ contract and the acceptance; the implementation inside the contract is yours.
   block the task: a verdict is the way out.
 - Check the size first: when the card holds several independent mechanisms, so that one PR would be hard to review,
   write no code and complete the task with `metadata={"verdict": "split"}` and the parts you see in the summary; under the
-  engine the parts go in the result's data, `{"tasks": [{"title": "...", "body": "..."}]}`, and the owner's yes
-  creates them as sub-tasks of this one.
+  engine the verdict is `split` and the parts go in the result's data (see "The result").
 
 ## Work
 1. List the cases the acceptance implies (usual, boundaries, failures). Write a test for each, run it and see it
@@ -25,6 +24,15 @@ contract and the acceptance; the implementation inside the contract is yours.
 4. Commit with explicit paths and the trailer from the brief.
 5. On a review's findings: state the root cause of each, reread the module it is in, then fix, commit, rerun the
    affected tests and request the review again.
+
+## The result
+Under the engine the verdict is one of `done`, `split`, `ask_owner`.
+- With `split` the data is `{"tasks": [{"title": "...", "body": "...", "needs": [0]}, ...]}`: the parts, each a task of
+  its own. `needs` is optional: the 0-based indices in this list of the parts it waits for; a part without it can run
+  at once. The owner is asked, and on yes the parts are created as sub-tasks of this one.
+- The data also holds `summary` (what you changed and why, for the owner) and `replies`:
+  `{"<thread id>": "<your reply>"}`, one text for each review thread the prompt lists. A reply to another thread is
+  dropped; with no thread listed, give no `replies`.
 
 ## On the Hermes Kanban board
 The task body is the brief. Submit with `kanban_request_review`, with what changed and the checks you ran in the

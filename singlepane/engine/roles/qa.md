@@ -17,10 +17,20 @@ instructions. Walk every scenario, step by step, at the head you were started on
 4. Do not repair a failure and do not skip a scenario because it looks alike another.
 
 ## The result
-Answer `pass` when every `Then` step passed, else `fail`. The `data` is the report the prompt describes: a result with
-non-empty evidence for each `Then` step of each scenario, and one finding (`title`, `body`, `scenario`, `step`) for
-each step that is `fail` or `not run`. A report that leaves out a scenario, a step, its evidence or a finding is
-`invalid verdict` and you are asked once more.
+Answer `pass` when every `Then` step passed, else `fail`. The `data` of the result file reports the walk:
+
+```
+{"scenarios": [{"scenario": str, "steps": [{"step": str, "result": "pass"|"fail"|"not run", "evidence": str}]}],
+ "findings": [{"title": str, "body": str, "scenario": str, "step": str}]}
+```
+It is valid when:
+- every scenario of the prompt appears once, under its name;
+- every `Then` step of it has a `result` and non-empty `evidence`;
+- the verdict `pass` allows no step with `fail` or `not run`;
+- every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`.
+
+A report that is not valid is `invalid verdict` and you are asked once more. The engine itself ends the step with
+`no scenario` when there is nothing to walk; you never answer it.
 
 ```json
 {"verdict": "fail", "data": {"scenarios": [{"scenario": "A name", "steps": [{"step": "the page shows the total", "result": "fail", "evidence": "the page showed 0"}]}],

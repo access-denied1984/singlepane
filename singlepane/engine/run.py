@@ -1130,22 +1130,13 @@ metadata, the task and the answer below are what count.
 Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
 {history}{skills}{live_check}{qa}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
-{{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file.{split}"""
+{{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file."""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
          "task's change and the base's both stay, `git add` them and commit the merge (`git commit --no-edit`); do not "
          "abort the merge. ")
 DETACHED = "(none: a detached checkout of the PR's head)"
 WORKS = "Commit your work in the folder; do not push it and do not touch the tracker."
 READS = "Change nothing: the change is the commits of the branch against the base (git diff {base_ref}...HEAD)."
-
-
-SPLIT_NOTE = (' With the verdict "split" the data is {{"tasks": [{{"title": "...", "body": "...", "needs": [0]}}, ...]}}: the parts, each a '
-              "task of its own (\"needs\" is optional: the 0-based indices in this list of the parts it waits for; a part without it can run at once); the owner is asked, "
-              "and on yes they are created as sub-tasks of this one.")
-
-
-REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for the owner) and "replies": {"<thread id>": "<your reply>"}, one text '
-                "for each thread listed above; a reply to another thread is dropped.")
 
 
 def marks_token(ctx):
@@ -1231,14 +1222,6 @@ def live_check_env(ctx, role):
 
 NO_SCENARIO = "no scenario"       # a role of `qa.roles` was not started: there is nothing to walk, or the scenarios cannot be read
 QA_TAIL_LINES = 40
-QA_VERDICT = """The "data" of your result file reports the walk:
-{"scenarios": [{"scenario": str, "steps": [{"step": str, "result": "pass"|"fail"|"not run", "evidence": str}]}], "findings": [{"title": str, "body": str, "scenario": str, "step": str}]}
-It is valid when:
-- every scenario above appears once, under its name;
-- every `Then` step of it has a result and non-empty evidence;
-- the verdict `pass` allows no step with `fail` or `not run`;
-- every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`.
-"""
 
 
 def qa_value(ctx, key):
@@ -1329,10 +1312,10 @@ def qa_text(ctx, role, selection):
         tail = "\n".join(str(data.get("tail") or "").splitlines()[-QA_TAIL_LINES:])
         checks += f"Command: {data['command']}\nLast lines of its output:\n{tail}\n"
     scenarios = "\n\n".join(map(gherkin_text, selection.scenarios))
-    return f"\nScenarios to walk:\n\n{scenarios}\n\n{checks}Preview: {preview_address(ctx)}\n\n{QA_VERDICT}"
+    return f"\nScenarios to walk:\n\n{scenarios}\n\n{checks}Preview: {preview_address(ctx)}\n"
 
 
-def role_prompt(ctx, role, folder, answers=False, selection=None):
+def role_prompt(ctx, role, folder, selection=None):
     loaded = ctx.loaded
     remote = loaded.repository_value(ctx.engine.repository, "remote")
     words = {"remote": remote, "base": ctx.facts.base, "base_ref": targets.ref_of(remote, ctx.facts.base, ctx.source()[0])}
@@ -1343,7 +1326,6 @@ def role_prompt(ctx, role, folder, answers=False, selection=None):
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
                          qa=qa_text(ctx, role, selection),
-                         split=(SPLIT_NOTE.format() if "split" in loaded.value(f"roles.{role}.verdicts", []) else "") + (REPLIES_NOTE if answers else ""),
                          **words)
 
 
@@ -1407,7 +1389,7 @@ def role_run(ctx, step):
         if selection is not None and (selection.errors or not selection.scenarios):       # nothing is started
             errors = selection.errors or [f"no scenario found: none under `## QA` and none in the feature files for {ctx.ref.text()}"]
             return Done(NO_SCENARIO, {"errors": errors}, ctx.facts.head)
-        prompt = role_prompt(ctx, role, folder, bool(snapshot), selection)
+        prompt = role_prompt(ctx, role, folder, selection)
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
