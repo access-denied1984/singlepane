@@ -1,5 +1,6 @@
 """The condition language (a restricted CEL subset): the parser, the type checker and the evaluator. Pure."""
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 MAX_CHARS, MAX_DEPTH = 1000, 12
 
@@ -229,6 +230,7 @@ class _Parser:
                 self.fail("expected , or )")
 
 
+@lru_cache(maxsize=4096)
 def parse(text):
     if len(text) > MAX_CHARS:
         raise CelError(f"longer than {MAX_CHARS} characters", MAX_CHARS)

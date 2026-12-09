@@ -55,9 +55,17 @@ def test_qa_round_limit_asks():
     assert decide(qa_facts(**PR), CHECKED + [e("qa", "fail", "h1")] * 3) == ("Ask", "qa: round limit")
 
 
+def recorded(journal):
+    """What the conditions of the scheme read of `journal`: the failure of `qa` is still its result, and it has not passed, after the owner's answer."""
+    scheme = LOADED.scheme(None, "task")
+    env = interpret.Env(qa_facts(**PR), interpret.replay(scheme, interpret.current_round(scheme, qa_facts(**PR), journal)[0], LIVE))
+    return interpret._true("result('qa') == 'fail' && !passed('qa')", env)
+
+
 def test_accept_goes_to_owner_yes_recording_failure():
     journal = CHECKED + [e("qa", "fail", "h1")] * 3 + [e("qa", "round limit", "h1", "owner", answer="accept")]
     assert decide(qa_facts(**PR), journal) == ("Wait", "owner yes on merge")
+    assert recorded(journal) is True
     more = CHECKED + [e("qa", "fail", "h1")] * 3 + [e("qa", "round limit", "h1", "owner", answer="one more round")]
     assert decide(qa_facts(**PR), more) == ("Step", "qa")
     stopped = CHECKED + [e("qa", "fail", "h1")] * 3 + [e("qa", "round limit", "h1", "owner", answer="stop")]
@@ -97,6 +105,7 @@ def test_scheme_check_passes(workflow):
 
 
 def test_names_test_still_passes():
+    """The names test of #380 is not in this tree: this is its rule for `qa`, a role name, written by a literal only in settings.py."""
     engine = pathlib.Path(settings.__file__).parent
     for path in sorted(engine.glob("*.py")):
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
