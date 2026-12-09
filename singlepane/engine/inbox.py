@@ -276,10 +276,10 @@ def open_ask(entries):
 
 def _open(entries):
     """`[(index, entry)]` of the open questions, oldest first: per token the last `asked` entry that no step or start of that token has
-    followed. The owner's stop closes every one; the end of a round closes those of the branches."""
+    followed. The owner's stop, already while it is `stopping` processes, closes every one; the end of a round closes those of the branches."""
     found = {}
     for index, entry in enumerate(entries):
-        if entry.get("action") == STOP:
+        if entry.get("action") == STOP or "stopping" in entry:
             found.clear()
         elif "ended" in entry:
             found = {token: one for token, one in found.items() if not token}
@@ -457,7 +457,7 @@ def items_of(engine, ref, entries, read=None):
     items = []
     for index, asked in found:
         token, options = entries_module.token_of(asked), options_of(engine, ref, asked)
-        own = [e for e in entries if entries_module.token_of(e) in ("", token)] if token else entries     # a branch does not show another's
+        own = [e for e in entries if entries_module.closing_token(e) in ("", token)] if token else entries     # a branch does not show another's
         question = asked_question(engine.loaded, entries, asked)
         reason, custom = unreadable_of(engine.loaded, entries, asked, options)
         items.append(Item(ref.text(), ref.id, title, asked["asked"], options, pr.url if pr else None,
@@ -649,6 +649,12 @@ def record_custom(engine, qid, key):
     under_question(engine, qid, write)
 
 
+def running_handles(entries):
+    """`[{step, handle}]` of every process started and not finished in `entries`: what a `stopping` entry lists."""
+    return [{"step": step, "handle": handles[-1]} for (step, _token), started in run.unfinished(entries).items()
+            if (handles := [e["handle"] for e in started if e.get("handle")])]
+
+
 def stop_task(engine, ref):
     """The owner's Stop of a running task (C5), under the step lock: one `stopping` entry listing every unfinished process handle,
     durable before anything is signalled (the daemon then signals and finishes it); with no process the terminal stop at once.
@@ -662,9 +668,7 @@ def stop_task(engine, ref):
             raise AnswerError("the task has no running round")
         if run.stopping_of(entries) or any(e.get("action") == STOP for e in live):
             raise AnswerError("already stopping")
-        handles = [{"step": step, "handle": handles[-1]} for (step, _token), started in run.unfinished(live).items()
-                   if (handles := [e["handle"] for e in started if e.get("handle")])]
-        if handles:
+        if handles := running_handles(live):
             journal.append({"stopping": handles, "source": "owner"})
         else:
             journal.append({"action": STOP, "aborted": [], "reason": "stopped by the owner", "source": "owner"})
@@ -697,6 +701,11 @@ def record(engine, ref, option, text=None, asked=None):
     if option not in options:
         raise BadOption(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})", options)
     data = {"text": text} if text else None
+    entries = journal.read()
+    if option == STOP and option not in own_options(workflow_of(engine, ref), asked) \
+            and (handles := running_handles(entries[last_ended(entries) + 1:])):     # another branch's agent: stopped before the round ends
+        journal.append({"stopping": handles, "source": "owner", **({"data": data} if data else {})})
+        return
     if option not in own_options(workflow_of(engine, ref), asked):       # an action of the settings
         step = node_of(asking_flow(engine, ref, journal.read()), asked)
         entry = {"step": step, "result": option, "action": option, "head": asked.get("head"), "source": "owner",

@@ -2,13 +2,14 @@
 
 The outside is the fakes of test_run.py; the journal is a real one in a temporary folder.
 """
-from datetime import datetime
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from singlepane import cli
-from singlepane.engine import api_json, daemon, inbox, notify, run
-from singlepane.engine.decisions import Ask, Step
+from singlepane.engine import api, api_json, daemon, inbox, notify, report, run
+from singlepane.engine.decisions import Ask, Step, Wait
 from singlepane.engine.scheme import parse
 from singlepane.engine.scheme_flow import SchemeFlow
 from tests.engine.test_notify import SET_UP, Recorder, load
@@ -213,3 +214,88 @@ def test_a_retry_of_a_branch_question_asks_it_again(tmp_path):
     assert qids(tmp_path) == [second]
     run.step(engine, TASK)
     assert [(e["asked"], e["token"]) for e in inbox.open_asks(entries_of(tmp_path))] == [("ask b", B), ("ask a", A)]
+
+
+def test_the_cli_inbox_with_a_daemon_names_each_question_and_its_branch(tmp_path, monkeypatch, capsys):
+    engine = asking(tmp_path)
+    found = SimpleNamespace(state=engine.state, loaded=engine.loaded)
+    monkeypatch.setattr(daemon, "Daemon", lambda config, log=None: found)
+    monkeypatch.setattr(daemon, "running", lambda state: True)
+    monkeypatch.setattr(api, "ask_local", lambda loaded, path: api_json.items(engine.state, lambda repository: engine))
+    assert cli.run_engine_lists(SimpleNamespace(action="inbox", config=None)) == 0
+    text = capsys.readouterr().out
+    assert f"branch: {A}" in text and f"branch: {B}" in text
+    assert all(qid in text for qid in qids(tmp_path))
+    assert "engine answer" not in text
+
+
+def one_asks_one_runs(tmp_path):
+    """Branch a asks while the agent of branch b runs."""
+    running_b = parse("task", {
+        "start": "fork",
+        "nodes": {"fork": {"kind": "fork"}, "ask a": {"kind": "ask", "options": ["yes", "no"]},
+                  "reviewer": {"kind": "role", "role": "reviewer"},
+                  "join": {"kind": "join", "join": {"of": "fork"}}, "done": {"kind": "end", "reason": "done"}},
+        "edges": {"a": {"from": "fork", "to": "ask a"}, "b": {"from": "fork", "to": "reviewer"},
+                  "a done": {"from": "ask a", "to": "join"}, "b done": {"from": "reviewer", "to": "join"},
+                  "after": {"from": "join", "to": "done"}},
+        "interrupts": {},
+    })
+    world, agent, engine = build(tmp_path, {"reviewer": [("go", {})]}, running=99, workflow=SchemeFlow(running_b, None, False))
+    run.step(engine, TASK)
+    assert [token for _node, token in run.unfinished(entries_of(tmp_path))] == [B]
+    assert [e["token"] for e in inbox.open_asks(entries_of(tmp_path))] == [A]
+    return agent, engine
+
+
+def test_stop_on_one_branchs_question_stops_the_agent_of_the_other(tmp_path):
+    agent, engine = one_asks_one_runs(tmp_path)
+    handle = agent.started[-1]["handle"]
+    inbox.answer_qid(engine, qids(tmp_path)[0], "stop")
+    last = entries_of(tmp_path)[-1]
+    assert (last["stopping"], last["source"]) == ([{"step": "reviewer", "handle": handle}], "owner")
+    assert inbox.open_asks(entries_of(tmp_path)) == [] and listed(engine) == []
+    assert run.step(engine, TASK).decision == Wait("stopping")
+    assert not any("ended" in e for e in entries_of(tmp_path))
+
+
+def role_asked(tmp_path, data):
+    """Branch a's role asked the owner; branch b asks its own question."""
+    world, agent, engine = make(tmp_path)
+    log = journal(tmp_path)
+    log.append({"scheme": run.pin.pin_record(scheme())})
+    log.append({"step": "ask a", "role": "worker", "result": "ask_owner", "data": data, "token": A, "source": "role"})
+    log.append({"asked": "ask a", "options": {}, "head": "h", "token": A, "source": "engine"})
+    log.append({"asked": "ask b", "options": ["yes", "no"], "head": "h", "token": B, "source": "engine"})
+    return engine
+
+
+@pytest.mark.parametrize("data, choose", [
+    ({"question": "Who runs it?", "options": [{"id": "a", "label": "You run it"}]}, lambda engine, qid: inbox.record_choice(engine, qid, "a", None)),
+    ({"options": [{"id": "a", "label": "You run it"}]}, lambda engine, qid: inbox.record_custom(engine, qid, "c:0")),
+], ids=["choice", "custom"])
+def test_a_choice_or_a_button_answers_the_branch_question_it_names(tmp_path, data, choose):
+    engine = role_asked(tmp_path, data)
+    first, second = qids(tmp_path)
+    choose(engine, first)       # not the latest open one
+    answered = entries_of(tmp_path)[-1]
+    assert (answered["step"], answered["action"], answered["of"]) == ("ask a", "retry", A)
+    assert "token" not in answered
+    assert qids(tmp_path) == [second]
+
+
+def test_a_retry_of_another_branch_is_not_an_items_last_output(tmp_path):
+    world, agent, engine = make(tmp_path)
+    log = journal(tmp_path)
+    log.append({"step": "reviewer", "result": "from a", "token": A, "source": "role"})
+    log.append({"asked": "ask a", "options": ["yes"], "head": "h", "token": A, "source": "engine"})
+    log.append({"step": "reviewer", "result": "retry", "action": "retry", "of": B, "source": "owner"})
+    assert [i.output for i in listed(engine)] == ["reviewer: from a"]
+
+
+def test_the_report_counts_each_branch_answer_against_its_own_question():
+    at = lambda minute, **entry: {**entry, "at": f"2026-12-09T12:{minute:02}:00+00:00"}
+    first = at(10, step="ask a", result="yes", token=A, source="owner")
+    second = at(30, step="ask b", result="no", token=B, source="owner")
+    entries = [at(0, asked="ask a", token=A), at(5, asked="ask b", token=B), first, second]
+    assert report.answers(entries, timezone.utc) == [(first, 10), (second, 25)]

@@ -2242,7 +2242,7 @@ def run_engine_lists(args):
                 lines = daemon.render_queue(found.loaded, tasks(asked["tasks"]), asked)
             elif args.action == "inbox":
                 lines = inbox.render([inbox.Item(i["ref"], i["id"], i["title"], i["step"], i["options"], i["pr"], i["output"] or "", i["head"],
-                                                 i["workflow"], i["number"]) for i in asked]) or ["the inbox is empty"]
+                                                 i["workflow"], i["number"], branch=i["branch"] or "", qid=i["qid"]) for i in asked]) or ["the inbox is empty"]
             else:
                 lines = json.dumps(asked, indent=2).splitlines()
         else:
