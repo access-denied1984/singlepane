@@ -181,9 +181,13 @@ url = "http://x"
 [roles."pr reviewer"]
 effort = "high"
 
-[workflows.task]
-on = { "merge: behind" = "update", "ci failed" = "fix" }
-steps = [
+[workflows.task.interrupts.redo]
+when = "result == 'redo'"
+reset_on = { node = "merge", result = "behind" }
+
+[workflows.task.nodes.build]
+do = "build"
+run = [
     "a",   # first
     "b",
 ]
@@ -219,10 +223,10 @@ def test_apply_adds_a_table_header_for_a_key_without_one():
 
 
 def test_apply_rewrites_an_inline_table_only():
-    new = apply(FIXTURE, [Change(("workflows", "task", "on", "merge: behind"), "rebase")])
+    new = apply(FIXTURE, [Change(("workflows", "task", "interrupts", "redo", "reset_on", "result"), "rebase")])
     assert changed(FIXTURE, new) == [(
-        'on = { "merge: behind" = "update", "ci failed" = "fix" }', 'on = { "merge: behind" = "rebase", "ci failed" = "fix" }')]
-    assert tomllib.loads(new)["workflows"]["task"]["on"] == {"merge: behind": "rebase", "ci failed": "fix"}
+        'reset_on = { node = "merge", result = "behind" }', 'reset_on = { node = "merge", result = "rebase" }')]
+    assert tomllib.loads(new)["workflows"]["task"]["interrupts"]["redo"]["reset_on"] == {"node": "merge", "result": "rebase"}
 
 
 def test_apply_edits_a_dotted_key_in_place():
@@ -233,9 +237,9 @@ def test_apply_edits_a_dotted_key_in_place():
 
 
 def test_apply_removes_a_multiline_array_key():
-    new = apply(FIXTURE, [Change(("workflows", "task", "steps"), remove=True)])
-    assert "steps" not in new and '"b"' not in new and "[workflows.task]\non =" in new
-    assert tomllib.loads(new)["workflows"]["task"].keys() == {"on"}
+    new = apply(FIXTURE, [Change(("workflows", "task", "nodes", "build", "run"), remove=True)])
+    assert "run" not in new and '"b"' not in new and '[workflows.task.nodes.build]\ndo = "build"\n' in new
+    assert tomllib.loads(new)["workflows"]["task"]["nodes"]["build"] == {"do": "build"}
 
 
 def test_apply_removes_a_table_keeping_header_and_comment():
