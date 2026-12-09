@@ -115,8 +115,14 @@ def locate(server, text):
 
 
 def get_tasks(server, query, headers, body):
-    from . import daemon        # the daemon imports this module
-    return 200, [api_json.task(row) for row in listed_rows(server)]
+    """`GET /api/tasks`; `?view=page`: the rows as the page lists them, a long last output cut to `web.row_output_chars`."""
+    found = [api_json.task(row) for row in listed_rows(server)]
+    if query.get("view") == "page":
+        limit = server.loaded.value("web.row_output_chars")
+        for row in found:
+            if len(row["last_output"] or "") > limit:
+                row["last_output"] = row["last_output"][:limit - 1] + "…"
+    return 200, found
 
 
 def listed_rows(server):
@@ -151,14 +157,25 @@ def get_task(server, query, headers, body):
 
 
 def get_inbox(server, query, headers, body):
-    return 200, api_json.items(server.daemon.state, server.daemon.engines().get, server.daemon.facts().get)
+    """`GET /api/inbox`: each item with its `epic` and `position` (as its task row has them), so the page reads no task for them."""
+    from . import daemon
+    daemon_ = server.daemon
+    found = api_json.items(daemon_.state, daemon_.engines().get, daemon_.facts().get)
+    groups, snapshots = getattr(daemon_, "epics", {}), daemon_.epics_stored() if hasattr(daemon_, "epics_stored") else {}
+    for item in found:
+        item["epic"], item["position"] = daemon.place_of(item["ref"], item["number"], groups, snapshots)
+    return 200, found
 
 
 def get_queue(server, query, headers, body):
+    """`GET /api/queue`; `?view=page`: without `tasks`, which the page has from `GET /api/tasks`."""
     from . import daemon
     rows = daemon.task_rows(server.loaded, server.daemon.engines(), server.daemon.state, server.daemon.facts())
     engines = server.daemon.engines()
-    return 200, api_json.queue(server.loaded, rows, take.report(server.loaded, engines, getattr(server.daemon, "trees", {})))
+    found = api_json.queue(server.loaded, rows, take.report(server.loaded, engines, getattr(server.daemon, "trees", {})))
+    if query.get("view") == "page":
+        del found["tasks"]
+    return 200, found
 
 
 def post_answer(server, query, headers, body):
@@ -403,7 +420,7 @@ def put_queue(server, query, headers, body):
     except machine_file.Unsupported as error:
         return 409, {"error": str(error)}
     server.daemon.reload(force=True)
-    status, found = get_queue(server, query, headers, b"")
+    status, found = get_queue(server, {}, headers, b"")
     server.events.append("queue", {"queue": found})       # after the write is committed (fsync + replace)
     return status, found
 
@@ -790,7 +807,7 @@ def set_queue_status(server, query, headers, ref, event):
     kick = getattr(server.daemon, "kick", None)
     if kick is not None:
         kick.set()
-    status, found = get_queue(server, query, headers, b"")
+    status, found = get_queue(server, {}, headers, b"")
     server.events.append("queue", {"queue": found})
     return status, found
 

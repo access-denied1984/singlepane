@@ -141,6 +141,17 @@ nothing stored is closed as `not read yet`.
 The time budget in milliseconds of the reads the first screen of the Settings tab makes (`?section=look` and
 `GET /api/look`). Shipped `500`; a test holds the engine to it.
 
+## `web.budget_ms.<page>`, `web.budget_kb.<page>`
+
+What a page of the owner interface may take: the milliseconds of its reads and the KB (1024 bytes) of their answers,
+the inbox count included. The pages are `inbox`, `tasks`, `queue`, `report`, `settings` and `providers`. Shipped `500`
+and `100`; `tests/test_page_budget.py` holds the engine to them on a state with hundreds of tasks and journals.
+
+## `web.row_output_chars`
+
+The most characters of a task's last output a row of the page's lists carries (`GET /api/tasks?view=page`). Shipped
+`200`; the task's own page and `GET /api/tasks` have the whole output.
+
 ## `web.settings_edit`
 
 Machine layer only; a list of the listeners that accept settings writes: `local`, `public`. Default
