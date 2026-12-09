@@ -47,7 +47,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, checks, epics, guard, probe, processes, providers, refs, settings, settings_view, skills, targets
+from . import agents, checks, epics, guard, inputs, probe, processes, providers, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
@@ -1175,7 +1175,7 @@ You are run by the singlepane engine, not by a board: where the instructions abo
 metadata, the task and the answer below are what count.
 
 {about}
-
+{inputs}
 Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
 {history}{skills}{live_check}{qa}
 When you have finished, write the file {result} in the folder (create .singlepane/) with exactly
@@ -1295,7 +1295,7 @@ def role_prompt(ctx, role, folder, selection=None):
     words = {"remote": remote, "base": ctx.facts.base, "base_ref": targets.ref_of(remote, ctx.facts.base, ctx.source()[0])}
     writes = loaded.value(f"roles.{role}.writes_code")
     work = ((MERGE if ctx.facts.conflict else "") + WORKS if writes else READS).format(**words)
-    return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts),
+    return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts), inputs=inputs.blocks(ctx, role),
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
@@ -1363,6 +1363,8 @@ def role_run(ctx, step):
         if selection is not None and (errors := role_check(ctx, role).refusal(ctx, selection)):       # nothing is started
             return Done(role_check(ctx, role).NONE, {"errors": errors}, ctx.facts.head)
         prompt = role_prompt(ctx, role, folder, selection)
+    except inputs.InputUnavailable as error:        # nothing is journalled: the step is tried again
+        return Pending(str(error))
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,

@@ -272,3 +272,13 @@ def test_a_name_that_is_no_role_stops_the_load_naming_path_key_and_repository(tm
 def test_the_shipped_setting_loads_with_the_owner_answering():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
     assert loaded.value("repository_defaults.questions.answered_by") == "owner"
+
+
+def test_the_orchestrator_prompt_holds_open_cards(tmp_path):
+    from singlepane.engine.ports import Task
+    world, agent, engine = orchestrated(tmp_path, {"worker": [("ask_owner", QUESTION), ("done", {})], "orchestrator": [("answer", ANSWER)], "reviewer": [("go", {})]})
+    engine.tracker.epic_of = lambda number: "E1"
+    engine.tracker.epic_members = lambda id: [Task(3, "Add CSV", "open", "Queue"), Task(4, "Old", "closed", None)]
+    until(engine, tmp_path, lambda d: isinstance(d, Step) and d.name == "reviewer")
+    prompt = agent.started[1]["prompt"]
+    assert "## open_cards\n#3 Add CSV (Queue)\n" in prompt and "#4" not in prompt

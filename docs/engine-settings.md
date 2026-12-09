@@ -205,6 +205,8 @@ other roles have none). The check gives the `{qa}` part of the prompt, reads the
 and `invalid verdict` (the report fails the check); the role's `verdicts` list them. `roles.<r>.tail_lines` (`qa`: 40) is how many last lines of a
 check command's output the prompt shows. A name that is no key of `CHECKS` is refused.
 
+`roles.<r>.inputs` lists the input blocks the role is told at its start, after the description of the work, each as `## <name>` and its text: keys of the registry `INPUTS` (`singlepane/engine/inputs.py`), in list order; an unknown name stops loading with the key path. Shipped: `[]`, except the `orchestrator` with `["open_cards"]` (the open cards of the epic of the task it is about, `#<number> <title> (<status>)`, or `(the task is in no epic)`). The blocks are read once per role start; when a read fails the role is not started and the step is tried again.
+
 `[walk]` is the table of the check `walk` (shipped values below; every layer may set any key, and `repositories.<r>.walk.<key>` wins for one repository):
 
 - `subject_tags.task` (`"@task-{number}"`), `subject_tags.epic` (`"@epic-{number}"`): the tag of the subject's scenarios; the

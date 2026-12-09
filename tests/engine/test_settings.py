@@ -682,3 +682,10 @@ def test_a_scheme_condition_reads_cards_confirm(home):
     assert loaded.repository_value("singlepane", "cards.confirm") == "owner"
     home.repository_layer('[repository_defaults.cards]\nconfirm = "none"\n')
     assert home.load().repository_value("singlepane", "cards.confirm") == "none"
+
+
+def test_an_unknown_input_stops_loading_with_the_key(tmp_path):
+    (tmp_path / "engine.toml").write_text('[roles.worker]\ninputs = ["nope"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        settings.load(None, machine_file=tmp_path / "machine.toml")
+    assert "roles.worker.inputs" in str(error.value) and "nope" in str(error.value)
