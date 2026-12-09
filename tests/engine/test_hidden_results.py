@@ -20,9 +20,13 @@ def process_agent(tmp_path):
 
 
 def finish(adapter, handle):
+    """Until the run is finished and none of its processes is left: `scrub` refuses while one may remain (`processes.owned_left`),
+    and under load a child can outlive the leader for a moment."""
     for _ in range(200):
         if adapter.poll(handle) == "finished":
-            return
+            info = json.loads((adapter.state / handle / "agent.json").read_text())
+            if not processes.owned_left(info):
+                return
         time.sleep(0.05)
     raise AssertionError("agent did not finish")
 
