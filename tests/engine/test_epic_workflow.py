@@ -653,3 +653,11 @@ def test_branch_epic_target_unchanged(remote):
     assert works_on.WORKS_ON["epic"].facts(remote.engine, remote.epic_ref, []).target == ""
     journal.append({"target": "master", "epic_branch": EPIC_BRANCH, "source": "engine"})
     assert works_on.WORKS_ON["epic"].facts(remote.engine, remote.epic_ref, remote.entries()).target == "master"
+
+
+def test_branchless_epic_target_journalled_by_the_first_step_only(tmp_path, monkeypatch, world):  # noqa: F811
+    h = EpicHarness(tmp_path, monkeypatch, world, EPIC_REMOTE, PR_FLOW, host=WideHost, text_replace=NO_BRANCH_EPIC)
+    h.estep()
+    assert [e["target"] for e in target_entries(h)] == ["master"]
+    h.estep()
+    assert [e["target"] for e in target_entries(h)] == ["master"]
