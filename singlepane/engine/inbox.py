@@ -264,10 +264,15 @@ def workflow_of(engine, ref):
     return run.workflow_of(engine, ref)
 
 
+def _stops(entry):
+    """Whether `entry` is the owner's stop, already while it is `stopping` processes: it closes every question."""
+    return entry.get("action") == STOP or "stopping" in entry
+
+
 def open_ask(entries):
-    """The last `asked` entry that no step or start has followed, else None."""
+    """The last `asked` entry that no step, start or stop has followed, else None."""
     for index in range(len(entries) - 1, -1, -1):
-        if "step" in entries[index] or "started" in entries[index]:
+        if _stops(entries[index]) or "step" in entries[index] or "started" in entries[index]:
             return None
         if "asked" in entries[index]:
             return entries[index]
@@ -279,7 +284,7 @@ def _open(entries):
     followed. The owner's stop, already while it is `stopping` processes, closes every one; the end of a round closes those of the branches."""
     found = {}
     for index, entry in enumerate(entries):
-        if entry.get("action") == STOP or "stopping" in entry:
+        if _stops(entry):
             found.clear()
         elif "ended" in entry:
             found = {token: one for token, one in found.items() if not token}

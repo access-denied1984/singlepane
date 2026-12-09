@@ -12,8 +12,9 @@ from singlepane.engine import api, api_json, daemon, inbox, notify, report, run
 from singlepane.engine.decisions import Ask, Step, Wait
 from singlepane.engine.scheme import parse
 from singlepane.engine.scheme_flow import SchemeFlow
+from tests.engine.test_daemon import Inline
 from tests.engine.test_notify import SET_UP, Recorder, load
-from tests.engine.test_run import NUMBER, REPOSITORY, TASK, build, journal
+from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, TASK, build, journal
 
 A, B = "fork/a", "fork/b"
 REF = f"{REPOSITORY}#{NUMBER}"
@@ -229,7 +230,7 @@ def test_the_cli_inbox_with_a_daemon_names_each_question_and_its_branch(tmp_path
     assert "engine answer" not in text
 
 
-def one_asks_one_runs(tmp_path):
+def one_asks_one_runs(tmp_path, **top):
     """Branch a asks while the agent of branch b runs."""
     running_b = parse("task", {
         "start": "fork",
@@ -239,7 +240,7 @@ def one_asks_one_runs(tmp_path):
         "edges": {"a": {"from": "fork", "to": "ask a"}, "b": {"from": "fork", "to": "reviewer"},
                   "a done": {"from": "ask a", "to": "join"}, "b done": {"from": "reviewer", "to": "join"},
                   "after": {"from": "join", "to": "done"}},
-        "interrupts": {},
+        "interrupts": {}, **top,
     })
     world, agent, engine = build(tmp_path, {"reviewer": [("go", {})]}, running=99, workflow=SchemeFlow(running_b, None, False))
     run.step(engine, TASK)
@@ -299,3 +300,51 @@ def test_the_report_counts_each_branch_answer_against_its_own_question():
     second = at(30, step="ask b", result="no", token=B, source="owner")
     entries = [at(0, asked="ask a", token=A), at(5, asked="ask b", token=B), first, second]
     assert report.answers(entries, timezone.utc) == [(first, 10), (second, 25)]
+
+
+def daemon_of(tmp_path, monkeypatch, engine):
+    """A daemon over `engine`, stepping for real, with the task in its queue."""
+    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    engine.tracker.queue_candidates = lambda: [engine.tracker.task(NUMBER)]
+    (tmp_path / "machine.toml").write_text("")
+    (tmp_path / "engine.toml").write_text(
+        f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:acme/demo"\n')
+    return daemon.Daemon(tmp_path / "machine.toml", state=engine.state, connect=lambda loaded, repository: engine,
+                         pool=Inline(), log=lambda text: None)
+
+
+def assert_the_round_ends_and_cleans_up(tmp_path, found, world):
+    for _ in range(3):
+        found.finish_stops()
+        found.tick()
+    entries = entries_of(tmp_path)
+    assert inbox.open_ask(entries) is None and not daemon.gave_up(entries)
+    assert any("ended" in e for e in entries)
+    assert world.cleanups == 1
+
+
+def test_stop_of_a_task_with_a_held_question_ends_the_round_and_cleans_up(tmp_path, monkeypatch):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    for _ in range(3):
+        run.step(engine, TASK)                  # taken, branched, base merged: a round with nothing running
+    journal(tmp_path).append({"asked": "worker: gave up", "options": {}, "head": "h", "source": "daemon"})
+    found = daemon_of(tmp_path, monkeypatch, engine)
+    found.tick()
+    assert agent.started == []                  # held
+    inbox.stop_task(engine, TASK)
+    assert_the_round_ends_and_cleans_up(tmp_path, found, world)
+
+
+@pytest.mark.parametrize("stop", [
+    lambda engine, qid: inbox.answer_qid(engine, qid, "stop"),
+    lambda engine, qid: inbox.stop_task(engine, TASK),
+], ids=["answer", "stop task"])
+def test_stop_with_a_held_question_and_a_running_agent_ends_the_round_and_cleans_up(tmp_path, monkeypatch, stop):
+    agent, engine = one_asks_one_runs(tmp_path, on_end="cleanup")
+    journal(tmp_path).append({"asked": "ask a: gave up", "options": {}, "head": "h", "token": A, "source": "daemon"})
+    agent.stop = lambda handle, force=False: "gone"
+    agent.scrub = lambda handle, hidden=None: True
+    found = daemon_of(tmp_path, monkeypatch, engine)
+    stop(engine, qids(tmp_path)[0])
+    assert run.stopping_of(entries_of(tmp_path)) is not None
+    assert_the_round_ends_and_cleans_up(tmp_path, found, engine.git.w)
