@@ -174,7 +174,8 @@ def stand_route_fields(s, project):
              if (s.get(key) or {}).get("role") and replaces_with_delivery(project, s, s[key]["role"])]
     if not named:
         return {}
-    note = f"dropped {', '.join(f'{key} to {s[key]['role']}' for key in named)}: the run ends no card, it delivers"
+    dropped = ", ".join(f"{key} to {s[key]['role']}" for key in named)
+    note = f"dropped {dropped}: the run ends no card, it delivers"
     return {**dict.fromkeys(named), "history": [*(s.get("history") or []), {"note": note}]}
 
 
