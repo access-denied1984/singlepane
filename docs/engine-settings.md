@@ -218,6 +218,19 @@ that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
 
+### The role `qa` in the schemes `task` and `task local`
+
+`[roles.qa]` is shipped (`writes_code = false`, verdicts `pass` and `fail`, `passes = ["pass"]`, `rounds = 3`; its prompt is
+`roles/qa.md`). A task labelled `qa` is walked once the review and the checks passed: in `task` after `open PR` (also
+when the pull request exists already), in `task local` after `checks`; the node `qa gate` sends any other task straight to
+`owner yes on merge`. `qa` and `qa again` count for the head (`per = ["head"]`): a new head is walked again.
+
+- `fail` goes back to the `worker` (the findings are in the journal's entry of the step).
+- `no scenario` asks (`qa: no scenario`): one more round, accept (the owner's yes follows) or stop.
+- `invalid verdict` runs the node `qa again` once; a second one asks (`qa: invalid verdict`).
+- The third visit of `qa` asks (`qa: round limit`): one more round, accept or stop. Accepting goes to `owner yes on merge` with the
+  failures kept in the journal.
+
 ## `live_check`: instructions and environment for the roles that make the live check
 
 `repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's
