@@ -139,6 +139,13 @@ PR_STEPS = ["branch", "merge base", "push", "open PR", "merge", "task status: do
 LOCAL_STEPS = ["branch", "merge base", "merge locally", "task status: done", "close task"]
 
 
+def _machine_with(loaded, line):
+    import tempfile
+    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
+    (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\n{line}\n')
+    return folder / "machine.toml"
+
+
 def shipped(name, steps):
     """The shipped table `name` cut down to `steps`: its waits, routes, limits and per-fact steps are the shipped ones."""
     full = Workflow.from_settings(oracle.settings(), name, run.STEPS, "demo")
