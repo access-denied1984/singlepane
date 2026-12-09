@@ -473,6 +473,37 @@ def test_the_checks_of_an_epic_wait_while_the_code_host_checks_are_pending(remot
     assert remote.e() == ("checks", "passed")
 
 
+def test_a_head_that_moved_after_the_checks_waits_while_the_code_host_checks_are_pending(remote, monkeypatch):
+    remote.all_members()
+    assert remote.euntil(("open PR", "ok"))
+    remote.add_member(14)
+    remote.deliver(14, ("merge", "ok"))                      # the head is new and the members are in
+    monkeypatch.setattr(remote.host, "checks", lambda head: "pending")
+    before = len(remote.entries())
+    assert [remote.e() for _ in range(2)] == [("host checks gate", None)] * 2
+    assert not [e for e in remote.entries()[before:] if e.get("started") == "checks" or e.get("step") == "checks"]
+    monkeypatch.undo()
+    assert remote.e() == ("checks", "passed")
+
+
+def test_a_holding_gate_of_an_epic_writes_no_notice(local):
+    local.euntil(("merge base", "ok"))
+    assert [local.e() for _ in range(2)] == [("checks gate", None)] * 2
+    assert not [e for e in local.entries() if "notice" in e]
+
+
+def test_the_merge_gate_of_a_task_of_the_epic_writes_no_notice(tmp_path, monkeypatch, world):  # noqa: F811
+    local = EpicHarness(tmp_path, monkeypatch, world, EPIC_LOCAL, LOCAL_FLOW, host_raises=True,
+                        text_replace=(("{more}", 'merge_without_owner = true\n{more}'),))
+    local.member_engine = local.engine                       # the shipped scheme of `task local`, not the old adapter
+    local.member_engine.agent.script = {"worker": [("done", {})] * 2, "reviewer": [("go", {})] * 2}
+    for number, last in ((11, ("merge locally", "ok")), (13, ("merge gate", None))):      # #12 is earlier: #13 is ready and waits
+        assert local.step(number) == ("take task", "ok")
+        local.deliver(number, last)
+    assert local.step(13) == ("merge gate", None)
+    assert not [e for e in local.journal(13).read() if "notice" in e]
+
+
 @pytest.mark.parametrize("branch_exists", (False, True))
 def test_setup_runs_in_the_epic_worktree_before_the_base_is_merged(tmp_path, monkeypatch, world, branch_exists):  # noqa: F811
     h = EpicHarness(tmp_path, monkeypatch, world, EPIC_LOCAL, LOCAL_FLOW, host_raises=True,

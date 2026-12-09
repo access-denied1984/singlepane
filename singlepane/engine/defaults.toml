@@ -955,10 +955,11 @@ order = 2
 return = true
 via = "redo"
 
-# A head that moved cuts the path back to `checks`, past its gate: the gate holds the run again while a task of the epic is not in its branch.
+# A head that moved cuts the path back to `checks`, past its gates: they hold the run again while a task of the epic is not in its branch or the
+# code host's checks are pending.
 [workflows.epic.interrupts."checks: gate"]
 phase = "after"
-when = "stale('checks') && passed('push') && members_not_ready && result('merge') == '' && result('checks') != 'changed'"
+when = "stale('checks') && passed('push') && (members_not_ready || checks_pending) && result('merge') == '' && result('checks') != 'changed'"
 to = "checks gate"
 order = 1
 
