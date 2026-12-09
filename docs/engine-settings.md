@@ -46,6 +46,16 @@ so a key with one is quoted: `workflows.task.edges."reviewer: no_go".to = "@owne
 - A workflow has `steps` or `nodes`, not both: setting both is an error naming both keys (until the old format is gone).
 - A settings reload (a file edit or a PUT) with a scheme that does not pass keeps the old settings and logs the error.
 - `options` of an `ask` node are at most three, each of one to three words.
+- A `command` node runs `run`, a program and its arguments, in the task's worktree; no shell parses them. The words `{folder}`, `{branch}`,
+  `{head}`, `{ref}`, `{file:PATH}` (the file's content) and `{env:NAME}` are replaced; another `{word}`, or a `NAME` that `env` does not list,
+  is a load error. The process gets the daemon's variables `env` names and `RUN_DIR`, nothing else (list `PATH` or `HOME` if it needs them).
+  The results are `ok` (exit 0), `failed` and `timeout` (killed because it was still running after `timeout` seconds when the engine next
+  looked, so one that ended before that look is `ok` or `failed`; without the key there is no limit; a child started without `RUN_DIR`
+  in its environment is not found and survives a timeout or a stop), with
+  `data: {exit, tail}`; an output that holds a secret is `***`. Secret means: a secret of the settings, a `{file:}` or `{env:}` value of
+  `run`, and a variable of `env` whose name says it is one (such as `token`, `key`, `secret`, `password`); the value of another variable,
+  for example a URL with a password inside, reaches the journal if the command prints it. The node needs `repeat = "safe"` or a `done_when`: a run that left no
+  result is started again, and a true `done_when` is `ok` without a process.
 
 ## `daemon.python`
 
