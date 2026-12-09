@@ -174,7 +174,7 @@ def test_stop_ends_any_ask_and_cleans_up(tmp_path):
 
 def test_the_actions_every_entry_gets_are_a_setting(tmp_path):
     world, agent, engine = failed_worker(tmp_path)
-    assert LOADED.value("inbox.actions") == ["retry", "stop"]
+    assert LOADED.value("inbox.actions") == ["retry", "stop", "repin"]
     engine.loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
     engine.loaded.values["inbox.actions"] = (["stop"], "machine")
     assert inbox.find(engine, TASK).options == ["done", "stop"]
