@@ -1058,7 +1058,9 @@ class Settings:
             path = self.wpath(repository or "", workflow, "steps")
             self.fail(path, "is set beside `nodes`: a workflow has `steps` or `nodes`, not both", repository)
         found = self.scheme(repository, workflow)
-        supported = trackers.host_supports(self, repository) if repository else None
+        from . import refs
+        # the host's methods matter to a workflow the repository runs (`check_host` names the host); a disabled one is not refused for them
+        supported = trackers.host_supports(self, repository) if repository and workflow in refs.enabled(self, repository) else None
         problems = scheme_check.check(found, SettingsLive(self, repository), supported)
         self.warnings += [p for p in problems if p.level == "warning"]
         errors = [self.scheme_error(p.path, p.key, p.message, repository) for p in problems if p.level == "error"]
