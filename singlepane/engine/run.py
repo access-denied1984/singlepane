@@ -391,7 +391,13 @@ def run_add_tasks(ctx, node):
         if blocked_by == "epic":
             blocker, blocker_written = tracker_id(epic), not open_epic        # a closed epic blocks nothing
     if blocked_by == "source":
-        blocker, blocker_written = origin, ctx.tracker.task(origin).state == "closed"
+        try:
+            closed = ctx.tracker.task(origin).state == "closed"
+        except guard.Forbidden:
+            raise
+        except Exception:      # unread: write the blocker and read it back below
+            closed = False
+        blocker, blocker_written = origin, closed
     attached = None if parent is None else str(parent)
     tasks, failed = [], []
     for index, finding in enumerate(findings):
@@ -457,7 +463,7 @@ def workspace(ctx, base=None):
     base_from, fetch = ctx.source()
     if ctx.branch is None and not has_mention(ctx):      # no task, no branch, no PR (a remainder): a detached worktree at the base
         return ctx.git.checkout_detached(targets.ref_of(repository_value(ctx, "remote"), base or ctx.facts.base, base_from), ctx.folder_name(), fetch)[0]
-    start = targets.ref_of(ctx.loaded.repository_value(ctx.engine.repository, "remote"), base or ctx.facts.base, base_from)
+    start = targets.ref_of(repository_value(ctx, "remote"), base or ctx.facts.base, base_from)
     return ctx.git.worktree(ctx.branch, ctx.folder_name(), start, fetch=fetch)
 
 
