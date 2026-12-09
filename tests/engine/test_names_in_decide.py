@@ -1,18 +1,17 @@
-"""Until `test_no_names.py` (task 48d) takes it over: `decide.py` and `settings.py` name no step, event or action."""
+"""Until `test_no_names.py` (task 48d) takes it over: `interpret.py` and `settings.py` name no step, event or action."""
 import ast
 import inspect
 
 import pytest
 
-from singlepane.engine import decide as decide_module
-from singlepane.engine import settings
+from singlepane.engine import interpret, settings
 
 NAMES = ("owner yes on merge", "open PR", "checks", "merge base", "merge", "retarget", "split task", "base conflict",
          "round limit", "retry", "stop")
 
 
-@pytest.mark.parametrize("module", [decide_module, settings])
-def test_decide_and_settings_hold_no_step_event_or_action_name(module):
+@pytest.mark.parametrize("module", [interpret, settings])
+def test_interpret_and_settings_hold_no_step_event_or_action_name(module):
     tree = ast.parse(inspect.getsource(module))
     docstrings = {id(node.body[0].value) for node in ast.walk(tree)
                   if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body

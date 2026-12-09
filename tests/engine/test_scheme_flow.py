@@ -47,7 +47,8 @@ def test_the_facade_methods_of_schemeflow():
     assert FLOW.decisions(facts(), []) == [Step("work")]
     assert FLOW.round_of(facts(), []) == ([], None)
     assert [FLOW.node_kind(n) for n in ("work", "owner yes on review", "post", "run it", "pause", "done", "nope")] == \
-        ["role", "ask", "codehost", "command", None, None, None]
+        ["role", "ask", "action", "command", None, None, None]
+    assert [FLOW.action_kind(n) for n in ("work", "post", "run it", "nope")] == ["", "codehost", "", ""]
     assert (FLOW.role_of_node("work"), FLOW.role_of_node("post")) == ("worker", "")
     assert FLOW.per_facts() == ("head",)
     assert (FLOW.per_of("work"), FLOW.per_of("post")) == (("head",), ())

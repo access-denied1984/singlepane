@@ -604,15 +604,14 @@ def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_ch
         assert scheme.nodes["setup"].do == "setup"
         merge = "merge" if name == "epic" else "merge locally"
         assert {id: set(n.tags) for id, n in scheme.nodes.items() if n.tags} == {
-            "checks": {"pr_checks"}, merge: {"delivers", "final"}, **({"push": {"publishes", "head_made"}} if name == "epic" else {})}
+            "checks": {"pr_checks"}, merge: {"delivers", "final"}, **({"push": {"publishes", "head_made"}} if name == "epic" else {}),
+            "close task": {"closes"}, "close tasks": {"closes"}, "setup": {"retries"}}
         assert {n.recommended for id, n in scheme.nodes.items() if id.endswith(": round limit")} == {"one more round"}
     assert loaded.scheme("demo", "epic").nodes["open PR gate"].until == "!members_not_ready"
     assert loaded.repository_value("demo", "workflows") == ["task", "pr comments", "pr review", "mention"]
     assert loaded.workflow_value("demo", "epic local", "checks_from") == "command"
 
 
-def test_the_new_steps_are_in_the_registry_as_tracker_steps():
-    assert run.STEPS["tasks status: done"].kind == "tracker" and run.STEPS["close tasks"].kind == "tracker"
 
 
 # ---- the target of an epic without its own branch (Q9a)

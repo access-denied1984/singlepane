@@ -6,7 +6,7 @@ handles in `started` entries per role; owner_answers = entries with `source == "
 `source == "orchestrator"`; gave_up = `asked` ending in `": gave up"`.
 
 `period` is the report of any range `[from, to)` (C7): the old keys above, the `done`, `limits` and `stuck` blocks. Steps are told
-apart by what the registry says of them (`takes`, `delivers`), never by name; the review roles, fix labels, causes and the days of
+apart by the tags of their nodes (`takes`, `delivers`), never by name; the review roles, fix labels, causes and the days of
 calibration are settings.
 """
 from collections import defaultdict
@@ -198,9 +198,9 @@ def limits_block(entries_by_ref, start, end, tz, loaded, readings, roles, titles
             "not_recorded": state != "measured"}
 
 
-def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *, loaded, steps, titles=lambda ref: ref.partition("#")[2],
+def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *, loaded, titles=lambda ref: ref.partition("#")[2],
            epics=None, tasks=None, readings=(), tags_of=lambda ref: (lambda node: frozenset())):
-    """The `ReportJson` of `[start, end)` (aware datetimes in `tz`). `tags_of` as in `week`. `steps`: the registry (`{name: StepSpec}`); `epics` and `tasks`:
+    """The `ReportJson` of `[start, end)` (aware datetimes in `tz`). `tags_of` as in `week`. `epics` and `tasks`:
     the snapshots and the listed tasks of the store; `readings`: the lines of providers.jsonl."""
     one_week = start.weekday() == 0 and (end - start) == timedelta(days=7) and start.time() == datetime.min.time()
     out = {"week": week_of(start) if one_week else None, "from": start.isoformat(), "to": end.isoformat(), "merged": [], "ended": [],
@@ -211,7 +211,6 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
         at = local(entry.get("at"), tz)
         return at is not None and start <= at < end
 
-    flag = lambda name, attribute: name in steps and getattr(steps[name], attribute)       # noqa: E731
     done = {"merged": [], "median_minutes": None, "longest": None, "epics": []}
     stuck = {"first_review": {"accepted": 0, "reviewed": 0}, "asked": 0, "waited_minutes": None, "round_limit": [], "gave_up": out["gave_up"],
              "fixes": [], "fixes_since": None, "causes": {}}
@@ -241,7 +240,7 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
                 out["gave_up"].append(ref)
             if asked.endswith(": round limit") and ref not in stuck["round_limit"]:
                 stuck["round_limit"].append(ref)
-            if entry.get("result") is not None and flag(entry.get("step"), "takes") and entry["result"] == "ok":
+            if entry.get("result") is not None and "takes" in tags(entry.get("step")) and entry["result"] == "ok":
                 taken.add(ref)
             for name, rule in causes.items():
                 if ("step" in rule and entry.get("step") == rule["step"] and entry.get("result") == rule["result"]) \
@@ -258,9 +257,9 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
             if first is not None and inside(first):
                 stuck["first_review"]["reviewed"] += 1
                 stuck["first_review"]["accepted"] += first["result"] in loaded.value(f"roles.{first['step']}.passes", [])
-            began = next((local(e.get("at"), tz) for e in one if e.get("result") == "ok" and flag(e.get("step"), "takes")), None)
+            began = next((local(e.get("at"), tz) for e in one if e.get("result") == "ok" and "takes" in tags(e.get("step"))), None)
             for entry in one:
-                if entry.get("result") == "ok" and flag(entry.get("step"), "delivers") and inside(entry):
+                if entry.get("result") == "ok" and "delivers" in tags(entry.get("step")) and inside(entry):
                     finished = local(entry.get("at"), tz)
                     took = round((finished - began).total_seconds() / 60) if began and finished else None
                     url = (entry.get("data") or {}).get("pr_url") or pr_of(ref)

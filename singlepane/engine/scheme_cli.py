@@ -13,9 +13,6 @@ def check(loaded_for, repository, out):
     loaded = loaded_for(repository)
     for name in refs.enabled(loaded, repository):
         scheme = loaded.scheme(repository, name)
-        if scheme is None:
-            print(f"workflow {name}: not a scheme yet", file=out)
-            continue
         print(f"workflow {name}", file=out)
         print(f"nodes: {len(scheme.nodes)}  edges: {len(scheme.edges)}  interrupts: {len(scheme.interrupts)}", file=out)
         for fact_name, fact in sorted(scheme_check.facts_used(scheme).items()):
@@ -44,9 +41,6 @@ def _edge_layer(loaded, repository, workflow, edge):
 def show(loaded_for, repository, workflow, out):
     loaded = loaded_for(repository)
     scheme = loaded.scheme(repository, workflow)
-    if scheme is None:
-        print(f"workflow {workflow}: not a scheme yet", file=out)
-        return 0
     print(f"workflow {workflow}  start {scheme.start}", file=out)
     for edge in sorted(scheme.edges, key=lambda e: e.id):
         when = f" [when {edge.when}]" if edge.when else ""

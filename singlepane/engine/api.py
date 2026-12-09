@@ -366,7 +366,7 @@ def weekly(loaded, state, facts, week=None, since=None, until=None, epics=None, 
             end = (datetime.fromisocalendar(year, number, 1) + timedelta(days=7)).replace(tzinfo=tz)
         if end <= start:
             raise ValueError("`to` must be after `from`")
-        return 200, report.period(by_ref, start, end, tz, pr_of, roles=list(loaded.names("roles")), loaded=loaded, steps=run.STEPS, titles=title_of,
+        return 200, report.period(by_ref, start, end, tz, pr_of, roles=list(loaded.names("roles")), loaded=loaded, titles=title_of,
                                   epics=epics, tasks=tasks, readings=providers.readings(state), tags_of=tags_of)
     except ValueError as error:
         return 400, {"error": str(error)}
