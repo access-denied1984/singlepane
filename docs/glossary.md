@@ -44,3 +44,4 @@ added here first.
 | **interrupt** | a scheme-level rule: when its condition holds at the frontier, go to that node first | a closed task, a base conflict |
 | **token** | a position of a run in a scheme, one per active branch; never stored, derived from the journal | the two reviewers of a fork: `fork/a` and `fork/b`, each with its own decision |
 | **pin** | the copy of a scheme's structure a round keeps in its journal; later edits of the settings do not change a round already begun | a task that keeps its edge while the owner edits it for new tasks |
+| **names test** | the run of `tests/engine/test_renamed_schemes.py`: every workflow, node, edge, interrupt and role name of the shipped schemes is replaced by a generated one and a flow of each scheme must still end with the same journal shape, so no engine code depends on a shipped name | a literal of a node id in `decide` makes the renamed run fail |
