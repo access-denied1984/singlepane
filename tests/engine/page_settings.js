@@ -40,7 +40,7 @@ const SECTIONS = () => [
   sec("telegram.owners", [11, 22], { type: "array", items: { type: "integer" } }, { machine_only: true }),
   sec("telegram.token_file", "/x/token", { type: "string" }, { secret: true, readonly: true }),
   sec('repositories."o/r".base_order', [["name version", "commit date"]], { type: "array", items: { type: "array", items: { type: "string" } } }),
-  sec('workflows.task.on."merge: behind"', "merge base", { oneOf: [{ type: "string" }, { type: "object" }] }),
+  sec('workflows.task.edges."merge: behind".to', "merge base", { type: "string" }),
   sec("agents.claude.env.X", "{env:X}", { type: "string" }),
   sec("daemon.poll_interval", 60, { type: "integer", minimum: 1, description: "Seconds between polls." }),
   sec("daemon.quiet_poll_interval", 600, { type: "integer", minimum: 1 }),
