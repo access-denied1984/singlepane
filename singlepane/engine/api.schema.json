@@ -209,22 +209,34 @@
       "type": "object", "additionalProperties": false,
       "required": [
         "qid", "kind", "choices", "ref", "title", "step", "options", "pr", "output", "head", "workflow", "id", "number", "question",
-        "recommended"
+        "recommended", "reason"
       ],
       "properties": {
         "qid": {"type": "string"}, "kind": {"enum": ["question", "merge", "notice"]},
         "choices": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false, "required": ["key", "label", "recommended"],
-            "properties": {"key": {"type": "string"}, "label": {"type": "string"}, "recommended": {"type": "boolean"}}
+            "anyOf": [
+              {
+                "type": "object", "additionalProperties": false, "required": ["key", "label", "recommended"],
+                "properties": {"key": {"type": "string", "pattern": "^[ae]:"}, "label": {"type": "string"}, "recommended": {"type": "boolean"}}
+              },
+              {
+                "type": "object", "additionalProperties": false, "required": ["key", "label", "detail", "recommended", "action", "text"],
+                "properties": {
+                  "key": {"type": "string", "pattern": "^c:[0-9]+$"}, "label": {"type": "string"}, "detail": {"type": "string"},
+                  "recommended": {"type": "boolean"}, "action": {"type": "string"}, "text": {"type": "string"}
+                }
+              }
+            ]
           }
         },
         "ref": {"type": "string"}, "title": {"type": "string"}, "step": {"type": "string"},
         "options": {"type": "array", "items": {"type": "string"}}, "pr": {"type": ["string", "null"]},
         "output": {"type": ["string", "null"]}, "head": {"type": ["string", "null"]}, "workflow": {"type": "string"},
         "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
-        "question": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/question"}]}, "recommended": {"type": ["string", "null"]}
+        "question": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/question"}]}, "recommended": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]}
       }
     },
     "detail": {

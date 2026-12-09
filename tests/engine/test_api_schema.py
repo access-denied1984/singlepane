@@ -10,6 +10,7 @@ import pytest
 from singlepane.engine import api, chat, daemon, events, machine_file, settings, watch
 from singlepane.engine.journal import Journal
 from tests.engine.conftest import problems, schema, validator
+from tests.engine.test_inbox import CUSTOM, at_worker_question
 
 ENGINE = Path(api.__file__).parent
 
@@ -182,3 +183,19 @@ def test_events_validate(loaded, tmp_path):
     frame = next(events.stream(log, 999, keepalive=1, interval=0, clock=lambda: 0, closing=lambda: False)).decode()
     assert f"event: {events.RESET}\ndata: {{}}\n" in frame
     assert list(validator("events", events.RESET).iter_errors({})) == []
+
+
+def test_inbox_item_with_reason_and_custom_choices_validates(tmp_path, api_contract):
+    engine = at_worker_question(tmp_path, CUSTOM)[2]
+    host = SimpleNamespace(daemon=SimpleNamespace(state=engine.state, engines=lambda: {engine.repository: engine}, facts=dict))
+    status, found = api.get_inbox(host, {}, {}, b"")
+    assert status == 200 and len(found) == 1 and found[0]["reason"]
+    custom = found[0]["choices"][0]
+    assert set(custom) == {"key", "label", "detail", "recommended", "action", "text"} and custom["key"] == "c:0"
+    assert api_contract == []
+    plain = {"key": "e:stop", "label": "stop", "recommended": False}
+    for choice in ({**custom, "extra": 1}, {key: value for key, value in custom.items() if key != "action"},
+                   {**plain, "action": "retry"}, {**plain, "key": "c:1"}):
+        assert problems("GET /api/inbox", 200, [{**found[0], "choices": [choice]}]), choice
+    assert problems("GET /api/inbox", 200, [{key: value for key, value in found[0].items() if key != "reason"}])
+    assert problems("GET /api/inbox", 200, [{**found[0], "reason": None}]) == []
