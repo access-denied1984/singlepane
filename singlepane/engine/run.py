@@ -80,6 +80,7 @@ class Engine:
     now: object = providers.now
     workflow: object = None     # None: the repository's workflow `task` of the settings
     command: object = None      # runs the repository's check command (adapters/command_check.py); None: on the user's state directory
+    hold: bool = False          # nothing new is begun (`queue.mode`, a drain): only a step already started is finished or run again
 
     def __post_init__(self):
         if self.choose is providers.choose:          # the readings of the providers are noted under the state
@@ -1995,7 +1996,7 @@ def step(engine, ref):
     journal = Journal(engine.repository, ref.name(), engine.state, first={"workflow": ref.workflow, "source": "engine"})
     with locked(journal.path.with_suffix(".lock")) as free:
         if not free:
-            return Outcome(Wait("busy"), None, "another step of this reference is running")
+            return Outcome(Wait("busy"), None, "another step of this reference is running", tokens=0)     # 0: not counted
         entries = journal.read()
         workflow = flow_of(engine, ref, entries, journal)
         if isinstance(workflow, Outcome):
@@ -2007,8 +2008,8 @@ def step(engine, ref):
         facts = read(engine, ref, entries)
         ctx = Ctx(engine, ref, journal, entries, facts, workflow)
         found = recover(ctx)
-        if found.settled is not None:
-            return found.settled
+        if found.settled is not None:       # counted after the record: the caller goes on with the other branches
+            return replace(found.settled, tokens=len(workflow.active_tokens(facts, journal.read())))
         busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
         if "" in busy_tokens:       # no fork: nothing is decided, written or ended under the live agent
             return Outcome(Wait(found.running[0][0]), None, found.pending.note)
@@ -2017,6 +2018,9 @@ def step(engine, ref):
         decisions = workflow.decisions(facts, entries)
         tokens = len(workflow.active_tokens(facts, entries))
         launchable = [d for d in decisions if isinstance(d, Step) and d.token not in busy_tokens]
+        if engine.hold:
+            begun_before = unfinished(entries)
+            launchable = [d for d in launchable if (d.name, d.token) in begun_before]
         for ask in decisions:       # a question of one branch is recorded while another branch launches
             if isinstance(ask, Ask) and launchable:
                 ctx.token = ask.token
@@ -2025,7 +2029,7 @@ def step(engine, ref):
         if launchable:
             decision = launchable[0]
             if (busy := take_branch(ctx)) is not None:
-                return busy
+                return replace(busy, tokens=tokens)
             if kind_of(ctx, decision.name) == "role":
                 wait_for_chat(engine, ref)
             ctx.via, ctx.token = decision.via, decision.token
@@ -2041,7 +2045,11 @@ def step(engine, ref):
         ctx.token = ""
         if found.pending is not None:
             return Outcome(Wait(found.running[0][0]), None, found.pending.note, tokens=tokens)
-        return replace(outcomes[0], tokens=tokens) if outcomes else Outcome(decisions[0], tokens=tokens)
+        if outcomes:
+            return replace(outcomes[0], tokens=tokens)
+        if engine.hold and isinstance(decisions[0], Step):      # a wait with a note: tried again at a later poll
+            return Outcome(Wait(decisions[0].name), None, "nothing new starts now", tokens=tokens)
+        return Outcome(decisions[0], tokens=tokens)
 
 
 def idle(ctx, decision, record_only=False):

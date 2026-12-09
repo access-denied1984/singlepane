@@ -317,7 +317,7 @@ SPEC = Table({
                     "options_max": Leaf("int", minimum=1), "question_max": Leaf("int", minimum=1), "label_max": Leaf("int", minimum=1),
                     "detail_max": Leaf("int", minimum=1), "line_max": Leaf("int", minimum=1)}),     # structured questions: most options, and longest texts (characters)
     "queue": Table({
-        "parallel": Leaf("int", minimum=1),
+        "parallel": Leaf("int", minimum=1, description="Agents running at once: a task with two running roles takes two."),
         "mode": _text(enum=("always", "schedule", "pause")),
         "schedule": Leaf("list", machine=True, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
         "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics

@@ -1328,7 +1328,8 @@
       "properties": {
         "parallel": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Agents running at once: a task with two running roles takes two."
         },
         "mode": {
           "type": "string",

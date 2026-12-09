@@ -55,7 +55,7 @@ detail_max = 300                 # characters of an option's detail
 line_max = 300                   # characters of a `done` or `not_done` line
 
 [queue]
-parallel = 2                     # tasks running at once
+parallel = 2                     # agents running at once
 mode = "always"                  # always | schedule | pause: pause starts nothing new and lets a running task finish its step
 schedule = []                    # mode schedule: the windows work may start in, local time, e.g. ["22:00-07:00"]
 order = []                       # the owner's order, e.g. ["acme/app#12", "acme/app#9"]: tasks and epics
