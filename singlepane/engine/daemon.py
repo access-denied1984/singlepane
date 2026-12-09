@@ -1582,7 +1582,7 @@ def task_rows(loaded, engines, state, facts):
         by_order = take.mode(engine.loaded, repository) == take.ORDER
         taken = take.taken_ids(engine.loaded, repository, stored.queues.get(repository)) if by_order else set()
         for ref in wanted:
-            entries = Journal(repository, ref.name(), engine.state).read()
+            entries = Journal(repository, ref.name(), engine.state).listed()
             if by_order and not entries and ref.id not in taken and take.from_queue(engine.loaded, repository, ref.workflow):
                 continue            # not picked: it is no task of the queue (a card in the queue status shows as "not in the order")
             entry = facts.get(ref.text())
@@ -1616,7 +1616,7 @@ def done_rows(loaded, state, facts, since):
             ref = refs.of_name(loaded, repository, name)
         except ValueError:
             continue
-        entries = Journal(repository, name, state).read()
+        entries = Journal(repository, name, state).listed()
         mark = None
         for entry in entries:
             spec = run.STEPS.get(entry.get("step"))
@@ -1643,19 +1643,24 @@ def placed(rows, groups, snapshots):
     lists) and `snapshots` `{epic reference: store.EpicEntry}`; a member of an epic with no snapshot yet has `epic: {ref, read: False}`."""
     out = []
     for row in rows:
-        epic = next((e for e, members in groups.items() if row.reference in members), None)
-        if epic is None:
-            epic = next((e for e, snap in snapshots.items() if row.number in snap.members and e.rpartition("#")[0] == row.reference.rpartition("#")[0]), None)
-        snap = snapshots.get(epic)
-        if epic is None:
-            out.append(row)
-        elif snap is None:
-            out.append(replace(row, epic={"ref": epic, "read": False}))
-        else:
-            position = snap.order.index(row.number) + 1 if row.number in snap.order else None
-            done = sum(m.state == "closed" for m in snap.members.values())
-            out.append(replace(row, position=position, epic={"ref": epic, "title": snap.title, "done": done, "all": len(snap.members), "read": True}))
+        epic, position = place_of(row.reference, row.number, groups, snapshots)
+        out.append(row if epic is None else replace(row, epic=epic, position=position))
     return out
+
+
+def place_of(reference, number, groups, snapshots):
+    """`(epic, position)` of the task `reference` (`number` in its tracker) as `placed` gives them; `(None, None)` of no epic."""
+    epic = next((e for e, members in groups.items() if reference in members), None)
+    if epic is None:
+        epic = next((e for e, snap in snapshots.items() if number in snap.members and e.rpartition("#")[0] == reference.rpartition("#")[0]), None)
+    if epic is None:
+        return None, None
+    snap = snapshots.get(epic)
+    if snap is None:
+        return {"ref": epic, "read": False}, None
+    done = sum(m.state == "closed" for m in snap.members.values())
+    position = snap.order.index(number) + 1 if number in snap.order else None
+    return {"ref": epic, "title": snap.title, "done": done, "all": len(snap.members), "read": True}, position
 
 
 def week_start():
