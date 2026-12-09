@@ -2045,6 +2045,25 @@ def run_engine_answer(args):
     return 0
 
 
+def run_engine_finding(args):
+    """`engine finding add <repository> <file:line> --seen T --why T`: enter a finding once; the daemon starts its workflow."""
+    from .engine import findings, run as engine_run, settings
+    from .ports.tracker import TrackerError
+    try:
+        loaded = settings.load(args.repository, args.config)
+        finding = findings.make(args.location, args.seen, args.why)
+        findings.workflow_of(loaded, args.repository)      # refused before anything is connected
+        ref, entered = findings.enter(engine_run.connect(loaded, args.repository), finding)
+    except ValueError as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    except (settings.SettingsError, TrackerError, OSError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    print(f"{'entered' if entered else 'already entered'} {ref.text()}")
+    return 0
+
+
 def run_engine_repin(args):
     """`engine repin <reference>`: move a task that is asking to the scheme the settings hold now (refused when its recorded path does not hold)."""
     from .engine import inbox, repin, settings
@@ -2329,6 +2348,8 @@ def run_engine_command(args):
             return run_engine_answer(args)
         if args.action == "repin":
             return run_engine_repin(args)
+        if args.action == "finding":
+            return run_engine_finding(args)
         if args.action == "chat":
             return run_engine_chat(args)
         if args.action == "providers":
@@ -2553,6 +2574,12 @@ def run(argv=None):
     eng_answer.add_argument("text", nargs="?", default=None, help="a text for the worker or the record")
     eng_repin = eng_actions.add_parser("repin", help="move a task that is asking to the scheme the settings hold now")
     eng_repin.add_argument("reference", metavar="REPOSITORY#TASK")
+    eng_finding = eng_actions.add_parser("finding", help="findings: add one (`finding add`), entered once; the workflow of the settings starts on it")
+    eng_finding.add_argument("finding_action", choices=["add"])
+    eng_finding.add_argument("repository")
+    eng_finding.add_argument("location", metavar="FILE:LINE")
+    eng_finding.add_argument("--seen", required=True, help="what was seen")
+    eng_finding.add_argument("--why", required=True, help="why it looks wrong")
     eng_chat = eng_actions.add_parser("chat", help="open the agent session of a task in Hermes")
     eng_chat.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_providers = eng_actions.add_parser("providers", help="for each role, which model is within its provider's limits (read-only)")

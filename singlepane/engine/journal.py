@@ -37,8 +37,9 @@ class Journal:
                  if notices or file.stem != NOTICES]
         return sorted(found, key=lambda pair: (pair[0], (0, int(pair[1])) if re.fullmatch(r"\d+", pair[1]) else (1, pair[1])))
 
-    def append(self, entry):
-        """Add one entry (a dict) at the end; returns it with its time."""
+    def append(self, entry, only_new=False):
+        """Add one entry (a dict) at the end; returns it with its time. With `only_new` the journal must not exist yet (nor be empty):
+        under the lock, one of two writers of the same journal adds its entry and the other gets None."""
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         entry = {**entry, "at": at}
         line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
@@ -47,6 +48,8 @@ class Journal:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             self._cut_torn_tail(fd)
+            if only_new and os.fstat(fd).st_size:
+                return None
             if self.first and not os.fstat(fd).st_size:
                 line = (json.dumps({**self.first, "at": at}, ensure_ascii=False) + "\n").encode() + line
             os.write(fd, line)

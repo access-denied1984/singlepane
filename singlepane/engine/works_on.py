@@ -9,7 +9,7 @@ The engine knows no workflow by name: a workflow's settings pick one of each.
 from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
-from . import epics, queue_tree, targets
+from . import epics, findings, queue_tree, targets
 from .flow import tagged
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
@@ -458,6 +458,23 @@ def mentions_of_me(engine, workflow, since):
     return Found([(Ref(engine.repository, workflow, item.id, prefix), item.updated) for item in found])
 
 
+# ---- a finding
+
+def finding_facts(engine, ref, entries):
+    """The facts of finding `ref`: the record its journal holds (ValueError when it holds none: nothing is decided on it)."""
+    found = findings.record_of(entries)
+    return Facts(task=None, head=None, base=engine.loaded.value(f"repositories.{engine.repository}.base"), pr=None, checks="none", closed=False,
+                 title=found.location, finding=findings.text(found))
+
+
+def finding_describe(engine, facts):
+    return facts.finding
+
+
+def finding_fingerprint(facts):
+    return (facts.closed, facts.finding)
+
+
 def pr_branch(engine, facts):
     """The branch of a PR of mine; a colleague's PR has none (it is read at exactly its head in a detached worktree)."""
     pr = engine.host.pr(facts.pr)
@@ -470,6 +487,7 @@ WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: eng
             "epic": WorksOn(epic_facts, epic_describe, epic_branch_of, epic_fingerprint, folder=epic_folder, sync=epic_sync, recheck=epics.recheck_own, exact_head=True,
                             branchless_target=True, subject=subject_of, set_status=epic_status, close=epic_close),
             "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint, needs_host=("threads", "reviews_by")),
-            "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint)}
+            "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint),
+            "finding": WorksOn(finding_facts, finding_describe, lambda engine, facts: None, finding_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue, True), "epics": Source("epic", epics_in_queue, True), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
-           "mentions": Source("mention", mentions_of_me)}
+           "mentions": Source("mention", mentions_of_me), "command": Source("finding", findings.of_command)}
