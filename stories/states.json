@@ -34,5 +34,18 @@
     "Week": [
       "report/week.json"
     ]
+  },
+  "settings": {
+    "Groups": [
+      "settings/look.json",
+      "settings/section_index.json",
+      "settings/section_look.json",
+      "settings/section_queue.json",
+      "settings/section_roles.json"
+    ],
+    "RefusedValue": [
+      "settings/section_queue.json",
+      "settings/refused.json"
+    ]
   }
 }

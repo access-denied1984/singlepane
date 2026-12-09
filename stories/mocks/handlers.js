@@ -18,4 +18,18 @@ export function handlerOf(fixture, seen) {
   });
 }
 
-export const handlersFor = (...names) => names.map((name) => handlerOf(fixtureOf(name)));
+// The reads of the settings share one route: the fixture whose `section` is the asked one answers (none: the list of sections).
+function settingsHandler(fixtures) {
+  return http.get("/api/settings", ({ request }) => {
+    const asked = new URL(request.url).searchParams.get("section");
+    const found = fixtures.find((fixture) => (fixture.body.section ?? null) === asked);
+    return found && HttpResponse.json(found.body, { status: found.status });   // none: unhandled, an error of the story
+  });
+}
+
+export function handlersFor(...names) {
+  const fixtures = names.map(fixtureOf);
+  const settings = fixtures.filter((fixture) => fixture.route === "GET /api/settings");
+  const others = fixtures.filter((fixture) => !settings.includes(fixture)).map((fixture) => handlerOf(fixture));
+  return settings.length ? [...others, settingsHandler(settings)] : others;
+}
