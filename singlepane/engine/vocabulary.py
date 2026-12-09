@@ -50,6 +50,7 @@ FACT_NEEDS = {THREADS_FACT: ("threads",)}      # a Facts attribute a workflow's 
 
 OWNER_ACTIONS = ("retry", "stop")
 RETRY, STOP = OWNER_ACTIONS
+REPIN = "repin"      # the owner moves a task to the settings' scheme: an action of its own, no answer and no retry (it is not in OWNER_ACTIONS)
 HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers
 
 

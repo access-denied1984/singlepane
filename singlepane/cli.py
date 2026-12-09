@@ -2045,6 +2045,25 @@ def run_engine_answer(args):
     return 0
 
 
+def run_engine_repin(args):
+    """`engine repin <reference>`: move a task that is asking to the scheme the settings hold now (refused when its recorded path does not hold)."""
+    from .engine import inbox, repin, settings
+    from .ports.tracker import TrackerError
+    try:
+        engine, ref = engine_of(args)
+        if engine is None:
+            return 2
+        found = repin.repin(engine, ref)
+        print(f"repinned {args.reference} to {found['hash']}" if found["differs"] else f"{args.reference} is already on {found['hash']}")
+    except inbox.AnswerError as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def run_engine_chat(args):
     """`engine chat <reference>`: the agent session of the reference's last role, in the chosen adapter's CLI."""
     from .engine import inbox, settings
@@ -2308,6 +2327,8 @@ def run_engine_command(args):
             return run_engine_lists(args)
         if args.action == "answer":
             return run_engine_answer(args)
+        if args.action == "repin":
+            return run_engine_repin(args)
         if args.action == "chat":
             return run_engine_chat(args)
         if args.action == "providers":
@@ -2530,6 +2551,8 @@ def run(argv=None):
     eng_answer.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_answer.add_argument("option")
     eng_answer.add_argument("text", nargs="?", default=None, help="a text for the worker or the record")
+    eng_repin = eng_actions.add_parser("repin", help="move a task that is asking to the scheme the settings hold now")
+    eng_repin.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_chat = eng_actions.add_parser("chat", help="open the agent session of a task in Hermes")
     eng_chat.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_providers = eng_actions.add_parser("providers", help="for each role, which model is within its provider's limits (read-only)")

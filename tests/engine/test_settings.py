@@ -586,7 +586,7 @@ def test_the_defaults_carry_the_models_and_the_web_settings(home):
     assert loaded.value("providers.claude.models") == ["sonnet"] and loaded.value("providers.codex.models") == ["terra"]
     assert loaded.value("web.settings_edit") == ["local", "public"]
     readonly = loaded.value("web.public_readonly")
-    assert {"api", "roles.*.instruction", "repositories.*.workflows.*.on", "providers.*.credits"} <= set(readonly)
+    assert {"api", "roles.*.instruction", "repositories.*.check", "providers.*.credits"} <= set(readonly)
 
 
 @pytest.mark.parametrize("key", ["public_readonly", "settings_edit"])
