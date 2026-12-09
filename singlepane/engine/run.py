@@ -546,6 +546,8 @@ def git_checkout_target(ctx, step):
     target = ctx.facts.wanted or ctx.facts.target
     if not target:
         return Done("no target", note="the run has no target to check out")
+    if ctx.subject is not None and epics.pair(ctx.engine, ctx.ref.id):      # the epic's own worktree is its checkout: this one would move it
+        return Done("no target", note="the epic has a branch of its own: nothing to check out")
     base_from, fetch = ctx.source()
     folder, commit = ctx.git.checkout_detached(targets.ref_of(repository_value(ctx, "remote"), target, base_from), ctx.folder_name(), fetch)
     return Done("ok", {"head": commit, "folder": folder}, head=commit)

@@ -206,7 +206,7 @@ def test_command_check_runs_in_it(tmp_path, monkeypatch, world):   # noqa: F811
     done, ctx = checkout(h)
     ctx.do = "checks"
     pending = run.ACTIONS["checks"].run(ctx, "checks")
-    started = [e for e in h.entries() if e.get("started") == "checks"] or [e for e in ctx.journal.read() if e.get("started") == "checks"]
+    started = [e for e in ctx.journal.read() if e.get("started") == "checks"]
     assert started[-1]["folder"] == done.data["folder"]
     assert started[-1]["head"] == started[-1]["commit"] == done.data["head"]
     assert getattr(pending, "started", False)
@@ -231,3 +231,22 @@ def test_checkout_head_is_run_head(tmp_path, monkeypatch, world):   # noqa: F811
     assert isinstance(run.ACTIONS["checks"].run(ctx, "checks"), run.Pending)      # an enabled command check runs instead of `none`
     entry = [e for e in ctx.journal.read() if e.get("started") == "checks"][-1]
     assert entry["head"] == done.data["head"]
+
+
+def test_qa_part_shows_the_check_of_the_checkout_head(tmp_path, monkeypatch, world):   # noqa: F811
+    from singlepane.engine.qa_scenarios import Selection
+    h = remote_epic(tmp_path, monkeypatch, world, CHECK + (COMMAND_EPIC,))
+    done, ctx = checkout(h)
+    ctx.do = "checks"
+    run.ACTIONS["checks"].run(ctx, "checks")
+    run.record(ctx, "checks", run.Done("passed", {"command": "true", "tail": "all fine"}, head=done.data["head"]))
+    text = run.qa_text(epic_ctx(h), "qa", Selection())
+    assert "Checks of this head: passed" in text and "Command: true" in text and "all fine" in text
+
+
+def test_checkout_refuses_an_epic_with_a_branch_pair(tmp_path, monkeypatch, world):   # noqa: F811
+    h = remote_epic(tmp_path, monkeypatch, world)
+    h.epic_journal().append({"epic_branch": "epic/own", "target": "master"})
+    ctx = epic_ctx(h)
+    ctx.do = "checkout target"
+    assert run.ACTIONS["checkout target"].run(ctx, "checkout target").result == "no target"
