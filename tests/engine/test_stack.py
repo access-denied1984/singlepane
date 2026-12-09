@@ -2,9 +2,6 @@
 
 Outside is fakes: one world holds several tasks, their branches and PRs; the journals are real ones in a temporary folder.
 """
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from tests.engine.numbered import read_queue
@@ -15,41 +12,7 @@ from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
 from singlepane.engine.ports import Facts, Task
 from tests.engine.golden import oracle
-from tests.product.world import Agent, Git, Host, Tracker, World
-
-REPOSITORY = "demo"
-REF1 = Ref(REPOSITORY, "task", "1", "")
-
-
-def no_skills_machine():
-    """A machine file whose engine.toml turns the skill set off: these tests do not depend on what this machine has installed."""
-    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
-    (folder / "engine.toml").write_text('[skills]\nadapter = "none"\n')
-    return folder / "machine.toml"
-
-
-LOADED = settings.load(None, machine_file=no_skills_machine())
-
-
-def build(tmp_path, verdicts=None, loaded=LOADED):
-    from singlepane.engine import providers
-    world = World()
-    engine = run.Engine(loaded, REPOSITORY, Tracker(world), Host(world), Git(world, tmp_path), Agent(world, verdicts),
-                        state=tmp_path / "state", choose=lambda role, loaded, now: providers.Pick("claude:sonnet"))
-    return world, engine
-
-
-def go(engine, number, until):
-    """Step task `number` until the step named `until` has run (or the engine waits/asks); the steps seen."""
-    seen = []
-    for _ in range(40):
-        outcome = run.step(engine, Ref(engine.repository, 'task', str(number), ''))
-        seen.append(run.render(outcome))
-        if outcome.decision in (Wait("owner yes on merge"),) or (isinstance(outcome.decision, (Wait, Ask, End))):
-            break
-        if until and seen[-1].startswith(f"step {until}: ") and "started" not in seen[-1]:
-            break
-    return seen
+from tests.product.world import LOADED, REF1, REPOSITORY, build, go
 
 
 def say_yes(tmp_path, number, head):

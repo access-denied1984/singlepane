@@ -10,7 +10,7 @@ import pytest
 from singlepane import cli
 from singlepane.engine import api, application, daemon, inbox, run
 from singlepane.engine.journal import Journal
-from tests.engine.test_stack import REF1, REPOSITORY, build, go
+from tests.product.world import REF1, REPOSITORY, build, go
 
 REFERENCE = f"{REPOSITORY}#1"
 QUESTION = {"question": "who?", "options": [{"id": "retry", "label": "Retry it by hand"}, {"id": "other", "label": "Another way"}]}

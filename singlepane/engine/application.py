@@ -18,7 +18,7 @@ def show_queue(ctx) -> dict:
 
 def list_inbox(ctx) -> list[dict]:
     """`GET /api/inbox`."""
-    return api_json.items(ctx.daemon.state, ctx.daemon.engines().get, ctx.daemon.facts().get)
+    return api.get_inbox(ctx, {}, {}, b"")[1]
 
 
 def _asked_engine(ctx, qid):
