@@ -264,6 +264,13 @@ def test_close_closes_an_open_task_with_the_reason_and_says_so():
     assert replay.writes == [("PATCH", url("/issues/162"), {"state": "closed", "state_reason": "completed"})]
 
 
+def test_close_refuses_a_reason_outside_the_trackers_set_before_any_request():
+    tracker, _, replay = make({("GET", url("/issues/162")): (200, issue(162, []))}, STATUSES)
+    with pytest.raises(TrackerError, match="split into #1"):
+        tracker.close(162, "split into #1, #2")
+    assert not replay.seen
+
+
 def test_close_is_a_no_op_on_a_closed_task():
     tracker, _, replay = make({("GET", url("/issues/162")): (200, issue(162, [], "closed"))}, STATUSES)
     assert tracker.close(162, "completed") is False and not replay.writes

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ...adapters.github.issues_client import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Stats, Transport
+from ...ports.tracker import close_reason
 from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread, host_methods
 
 FAILED = {"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"}
@@ -210,6 +211,7 @@ class GitHubTracker:
         return {row["number"] for row in rows}
 
     def close(self, number, reason):
+        close_reason(reason)
         if self._issue(number)["state"] == "closed":
             return False
         self.http.send("PATCH", f"/repos/{self.repo}/issues/{number}", {"state": "closed", "state_reason": reason})

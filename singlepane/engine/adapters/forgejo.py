@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ...adapters.github.issues_transport import GitHubError
 from ...adapters.github.issues_transport import Transport as BaseTransport
-from ...ports.tracker import TrackerError
+from ...ports.tracker import TrackerError, close_reason
 from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread
 from .github import Listed, by_age, checked, names, statuses_of
 
@@ -168,6 +168,7 @@ class ForgejoTracker:
         return [row["number"] for row in self._list(f"/issues/{number}/blocks") if row.get("state") == "open" and row["number"] != parent]
 
     def close(self, number, reason):
+        close_reason(reason)
         if self._issue(number)["state"] == "closed":
             return False
         self.http.send("PATCH", self._path(f"/issues/{number}"), {"state": "closed"})
