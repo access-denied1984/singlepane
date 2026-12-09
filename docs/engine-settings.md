@@ -64,7 +64,7 @@ environment is built from (the launcher runs that environment's `python`, which 
 whose directory is not a virtual environment's `bin` (a `pyvenv.cfg` beside it, or the active `VIRTUAL_ENV`), so removing the
 environment that ran the install does not break the unit or the hooks. A value with a `/` is a path and is used as given. The
 unit also sets `Environment=PYTHONPATH=<clone>`, which brings the engine's own code but not its dependencies. The QA scenario
-reader (`singlepane/engine/qa_scenarios.py`) needs the third-party package `gherkin-official` (version 43.1 or newer): install
+reader (`singlepane/engine/walk/scenarios.py`) needs the third-party package `gherkin-official` (version 43.1 or newer): install
 it where the unit's interpreter, this one, can import it. An installed version does not install it either: its environment
 sees only the site directories of the Python that ran the install. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
 
@@ -223,6 +223,19 @@ The answer of a listed role is checked against the scenarios it was started with
 that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
+
+## `findings`: how the findings of a repository are found and decided
+
+`repositories.<r>.findings` (also a table of `repository_defaults`):
+
+- `sources` (shipped `["command"]`): where findings come from, keys of the registry `SOURCES` that yield `finding`. An unknown
+  source, or one that yields something else (`mentions` yields `mention`), stops the load; the error names the path, the key and
+  the repository.
+- `role` (shipped `reviewer`): the role that checks a finding and proposes its outcome.
+- `outcomes.allowed` (shipped `["new task", "attach to epic", "dismiss"]`): the outcomes a finding may end in.
+- `outcomes.needs_owner` (shipped `["attach to epic"]`): the allowed outcomes that wait for the owner's yes. One that is not in
+  `allowed` stops the load.
+- `queue_at_once` (shipped `false`): `true` queues an entered finding at once; `false` leaves it waiting for the owner.
 
 ## `questions`: who answers the questions of a task
 

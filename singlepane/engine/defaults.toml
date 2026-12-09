@@ -3366,6 +3366,15 @@ checks_from = "codehost"           # codehost: the code host's checks | command:
 answered_by = "owner"              # owner: every question of a task is the owner's | orchestrator: the `orchestrator` role answers first (see [roles.orchestrator])
 always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
+[repository_defaults.findings]
+sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`)
+role = "reviewer"                  # the role that checks a finding and proposes its outcome
+queue_at_once = false              # true: an entered finding is queued at once | false: it waits for the owner
+
+[repository_defaults.findings.outcomes]
+allowed = ["new task", "attach to epic", "dismiss"]   # the outcomes a finding may end in
+needs_owner = ["attach to epic"]   # the allowed outcomes that wait for the owner's yes
+
 [repository_defaults.live_check]
 instructions = ""                  # the file with the live check's instructions (settings repository or machine folder); "" = none
 roles = []                         # the roles that get them as `{live_check}` of their prompt, and `env` in their environment

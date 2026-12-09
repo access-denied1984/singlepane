@@ -111,6 +111,18 @@ def _declared(spec):
 # One table per result check, named as the check (`[walk]`, `repositories.<r>.walk`): what its registry entry declares (docs/engine-settings.md, "walk").
 CHECK_TABLES = {name: _declared(entry.SETTINGS) for name, entry in CHECKS.items()}
 
+# `repository_defaults.findings` and `repositories.<r>.findings`: how the findings of a repository are found and decided (docs/engine-settings.md, "findings").
+FINDINGS = Table({
+    "sources": Leaf("list", description="The sources the findings are found in: keys of the registry `SOURCES` that yield `finding` (shipped `command`)."),
+    "role": Leaf("str", description="The role that checks a finding and proposes its outcome."),
+    "outcomes": Table({
+        "allowed": Leaf("list", empty=True, description="The outcomes a finding may end in."),
+        "needs_owner": Leaf("list", empty=True, description="The allowed outcomes that wait for the owner's yes."),
+    }),
+    "queue_at_once": Leaf("bool", description="true: a finding that is entered is queued at once; false: it waits for the owner."),
+})
+
+
 # `[agents.<adapter>]`: how an adapter starts a role, as data. A command line is a machine setting (it runs on the machine).
 ADAPTER = Table({
     "command": Leaf("str", machine=True),       # the command that runs one role; the words {model} {effort} {folder} {prompt} {role} {provider} ...
@@ -377,6 +389,7 @@ SPEC = Table({
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
         "questions": QUESTIONS,
+        "findings": FINDINGS,
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
@@ -422,6 +435,7 @@ SPEC = Table({
         "live_check": LIVE_CHECK,
         "questions": QUESTIONS,
         **CHECK_TABLES,
+        "findings": FINDINGS,
         "pr_body": _text(),
         "review_authors": Leaf("authors", description='Whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is taken whoever wrote it.'),
         "review_skip_drafts": Leaf("bool", description="true: a draft PR is not taken for review."),
@@ -852,6 +866,26 @@ class Settings:
                 if clash:
                     self.fail(f"workflows.{workflow}.folder", f"starts like the folder of {clash[0]}: {start!r}")
 
+    def check_findings(self):
+        """`findings.sources` names sources of `SOURCES` that yield `finding`; `findings.outcomes.needs_owner` lists allowed outcomes only."""
+        from .works_on import SOURCES
+        for repository in ["", *self.names("repositories")]:
+            for head in ([f"repositories.{repository}"] if repository else []) + ["repository_defaults"]:
+                if (path := f"{head}.findings.sources") in self.values:
+                    for source in self.values[path][0]:
+                        if source not in SOURCES:
+                            self.fail(path, f"names {source!r}, which is not one of: {', '.join(SOURCES)}", repository or None)
+                        if SOURCES[source].yields != "finding":
+                            self.fail(path, f"names {source!r}, which yields {SOURCES[source].yields!r}, not 'finding'", repository or None)
+                    break
+            allowed = self.repository_value(repository, "findings.outcomes.allowed") or []
+            for head in ([f"repositories.{repository}"] if repository else []) + ["repository_defaults"]:
+                if (path := f"{head}.findings.outcomes.needs_owner") in self.values:
+                    for outcome in self.values[path][0]:
+                        if outcome not in allowed:
+                            self.fail(path, f"names {outcome!r}, which findings.outcomes.allowed ({', '.join(allowed)}) does not allow", repository or None)
+                    break
+
     def check_host(self, repository):
         """Every workflow a repository runs can be served by its code host: a method its flow (steps and the facts it waits on) and its `works_on` call
         is in the host's `supports()`; the error names the host, the workflow and the method."""
@@ -949,6 +983,7 @@ class Settings:
         self.check_check_templates()
         self.check_base_order()
         self.check_works_on()
+        self.check_findings()
         self.check_schedule()
         self.check_web()
         self.check_look()
