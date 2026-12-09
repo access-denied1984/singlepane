@@ -23,14 +23,6 @@ SETTINGS = {
     "feature_paths": ("list", True, "Globs of the feature files, relative to the worktree."),
     "preview_url": ("str", True, "The address of the preview: {pr}, {branch} and {head}; empty: no preview."),
 }
-SHAPE = """The "data" of your result file reports the walk:
-{"scenarios": [{"scenario": str, "steps": [{"step": str, "result": "pass"|"fail"|"not run", "evidence": str}]}], "findings": [{"title": str, "body": str, "scenario": str, "step": str}]}
-It is valid when:
-- every scenario above appears once, under its name;
-- every `Then` step of it has a result and non-empty evidence;
-- the verdict `pass` allows no step with `fail` or `not run`;
-- every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`.
-"""
 
 
 def value(ctx, key):
@@ -99,14 +91,14 @@ def preview_address(ctx):
 
 
 def prompt(ctx, selection, last_checks, tail_lines):
-    """The `{qa}` part: the scenarios, the last checks entry of the head (`last_checks`), the preview and the shape of the report."""
+    """The `{qa}` part: the scenarios, the last checks entry of the head (`last_checks`), the preview; the shape of the report is in the role's text."""
     data = last_checks.get("data") or {}
     checks = f"Checks of this head: {last_checks.get('result') or 'none recorded'}\n"
     if data.get("command"):
         lines = str(data.get("tail") or "").splitlines()
         checks += f"Command: {data['command']}\nLast lines of its output:\n" + "\n".join(lines[-tail_lines:] if tail_lines else lines) + "\n"
     text = "\n\n".join(map(gherkin_text, selection.scenarios))
-    return f"\nScenarios to walk:\n\n{text}\n\n{checks}Preview: {preview_address(ctx)}\n\n{SHAPE}"
+    return f"\nScenarios to walk:\n\n{text}\n\n{checks}Preview: {preview_address(ctx)}\n"
 
 
 def record(selection, mask):
