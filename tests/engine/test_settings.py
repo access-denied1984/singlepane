@@ -417,6 +417,27 @@ def test_a_task_workflow_and_an_epic_workflow_need_the_same_base_from(home, monk
     assert "base_from" in str(error.value)
 
 
+CLOSING = ('[workflows.closing]\nprefix = "closing-"\nid_pattern = "[1-9][0-9]*"\nworks_on = "epic"\nstarts_from = "epics"\nneeds_epic_branch = false\n'
+           'steps = ["take task"]\n[workflows.closing.passes]\n"take task" = ["ok"]\n')
+
+
+@pytest.mark.parametrize("other", ["epic", "epic local"])
+def test_two_epic_workflows_refused_naming_repository(home, other):
+    home.repository_layer(f'[repository_defaults]\nworkflows = ["{other}", "closing"]\n' + CLOSING)
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    text = str(error.value)
+    assert "singlepane.toml" in text and f"{other} and closing" in text and "works_on = 'epic'" in text
+
+
+def test_a_repository_override_making_a_second_epic_workflow_is_refused_naming_the_repository(home):
+    home.machine_layer('[repository_defaults]\nworkflows = ["epic", "mention"]\n'
+                       '[repositories."o/r".workflows.mention]\nworks_on = "epic"\nstarts_from = "epics"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "for o/r" in str(error.value) and "epic and mention" in str(error.value) and error.value.repository == "o/r"
+
+
 # --- key paths, validation of an edit, the settings the UI edits (#279) ---
 
 DOTTED = "o/app.example"

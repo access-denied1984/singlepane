@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import api_json, daemon, inbox, ports, refs, run, settings
+from singlepane.engine import api_json, daemon, epics, inbox, ports, refs, run, settings
 from singlepane.engine.decisions import Wait
 from singlepane.engine.journal import Journal
-from singlepane.engine.works_on import SOURCES, WORKS_ON, Source, WorksOn
+from singlepane.engine.works_on import SOURCES, WORKS_ON, QueueRead, Source, WorksOn
 from tests.engine import test_run as base
 from tests.engine.numbered import read_queue
 from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, TASK, label
@@ -286,3 +286,47 @@ def test_not_read_when_no_expression_names_touched(tmp_path, monkeypatch):
 def test_read_when_flow_reads_touched(tmp_path, monkeypatch):
     world, found = read_with(tmp_path, monkeypatch, ("touched",))
     assert len(world.diffs) == 1 and found.changed_paths == ("a/x.js",)
+
+
+# ---- the source `epics` and the workflow key `needs_epic_branch` (C12)
+
+NO_BRANCH = """
+[workflows.closing]
+prefix = "epic-"
+id_pattern = "[1-9][0-9]*"
+works_on = "epic"
+starts_from = "epics"
+needs_epic_branch = false
+steps = ["take task"]
+
+[workflows.closing.passes]
+"take task" = ["ok"]
+"""
+
+
+def epics_found(tmp_path, monkeypatch, workflow, epic_branch, delivered=()):
+    """What the source `epics` yields for `workflow` from a queue of a task, the open epics 9 and 7 and the closed epic 8."""
+    folder = tmp_path / "machine"
+    folder.mkdir()
+    (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repository_defaults]\nepic_branch = {str(epic_branch).lower()}\n' + NO_BRANCH)
+    world, agent, engine = base.build(tmp_path, SCRIPT)
+    engine.loaded = settings.load(None, machine_file=folder / "machine.toml")
+    monkeypatch.setattr(epics, "epic_delivered", lambda engine, epic, chosen, local: epic in delivered)
+    entries = [ports.QueueEntry("task", task=engine.tracker.task(NUMBER))]
+    entries += [ports.QueueEntry("epic", epic=ports.Epic(number, f"epic {number}", state, None)) for number, state in (("9", "open"), ("8", "closed"), ("7", "open"))]
+    return [ref.text() for ref, _ in SOURCES["epics"].find(engine, workflow, None, QueueRead(None, entries))]
+
+
+@pytest.mark.parametrize("workflow", ["epic", "epic local"])
+def test_branch_epic_workflow_unchanged_when_epic_branch_on(tmp_path, monkeypatch, workflow):
+    assert epics_found(tmp_path, monkeypatch, workflow, True, delivered=("7",)) == [f"{REPOSITORY}#epic-9", f"{REPOSITORY}#epic-8"]
+
+
+@pytest.mark.parametrize("epic_branch", [False, True])
+def test_no_branch_workflow_yields_open_epics(tmp_path, monkeypatch, epic_branch):
+    assert epics_found(tmp_path, monkeypatch, "closing", epic_branch, delivered=("7",)) == [f"{REPOSITORY}#epic-9", f"{REPOSITORY}#epic-7"]
+
+
+@pytest.mark.parametrize("workflow", ["epic", "epic local"])
+def test_epic_branch_off_yields_nothing_for_branch_workflow(tmp_path, monkeypatch, workflow):
+    assert epics_found(tmp_path, monkeypatch, workflow, False) == []
