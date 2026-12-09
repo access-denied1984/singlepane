@@ -370,7 +370,7 @@ def last_output(engine, entries):
     does not: the reviewer after it must not hide what is about to be posted), then the latest result of each code host step of the round
     (whether the checks ran, what was posted)."""
     roles = engine.loaded.names("roles")
-    outputs = [e for e in entries[last_ended(entries) + 1:] if "step" in e and entries_module.role_of(e, roles)]
+    outputs = [e for e in entries[last_ended(entries) + 1:] if "step" in e and entries_module.role_of(e, roles) in roles]
     chosen = next((e for e in reversed(outputs) if "replies" in (e.get("data") or {})), outputs[-1] if outputs else None)
     lines = []
     if chosen:
@@ -683,7 +683,7 @@ def chat_target(engine, ref):
     roles = engine.loaded.names("roles")
     for index in range(len(entries) - 1, -1, -1):
         entry = entries[index]
-        if entries_module.role_of(entry, roles) and entry.get("session"):
+        if entries_module.role_of(entry, roles) in roles and entry.get("session"):
             break
     else:
         raise NoSession(f"no agent session is recorded for {ref.text()}")

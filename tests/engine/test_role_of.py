@@ -71,3 +71,18 @@ def probe_main(tmp_path):
     world, agent, engine = probe(tmp_path, PROBE)
     until(engine, lambda e: e.get("step") == "worker")
     return journal(engine)
+
+
+def test_a_command_start_carries_the_token_of_its_context(tmp_path, monkeypatch):
+    from singlepane.engine import command_node
+    from tests.engine import test_command_node as cn
+    real = command_node.run
+
+    def tokened(ctx, node):
+        ctx.token = "fork/a"
+        return real(ctx, node)
+    monkeypatch.setattr(command_node, "run", tokened)
+    world, engine = cn.command(tmp_path, cn.python("print(1)"))
+    run.step(engine, cn.REF)
+    starts = [e for e in cn.journal(engine) if e.get("started") == cn.NODE and e.get("runs") == "command"]
+    assert starts and all(e.get("token") == "fork/a" for e in starts)

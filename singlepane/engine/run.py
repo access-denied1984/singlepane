@@ -943,7 +943,7 @@ def host_resolve(ctx, step):
 
 def consumed(ctx, field):
     """`field` of `data` of the round's last role entry that has it, else None."""
-    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if entries_module.role_of(e, ctx.loaded.names("roles"))
+    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if entries_module.role_of(e, ctx.loaded.names("roles")) in ctx.loaded.names("roles")
                  and (e.get("data") or {}).get(field)), None)
 
 
