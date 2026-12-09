@@ -214,8 +214,22 @@ class GitHubTracker:
         close_reason(reason)
         if self._issue(number)["state"] == "closed":
             return False
-        self.http.send("PATCH", f"/repos/{self.repo}/issues/{number}", {"state": "closed", "state_reason": reason})
+        row, _ = self.http.send("PATCH", f"/repos/{self.repo}/issues/{number}", {"state": "closed", "state_reason": reason})
+        if (row or {}).get("state") != "closed":
+            raise GitHubError(f"GitHub: #{number} was asked to close but is not closed", reason="invalid")
         return True
+
+    def open_labelled(self, label):
+        """The open issues (no PRs) that carry `label`, all pages."""
+        rows = self.http.pages(f"/repos/{self.repo}/issues", {"state": "open", "labels": label})
+        return [task_of(row, row["number"], self.prefix) for row in rows if "pull_request" not in row]
+
+    def comment(self, number, text):
+        """`text` as a comment of the issue; the id of the comment the answer holds (it must hold the text)."""
+        row, _ = self.http.send("POST", f"/repos/{self.repo}/issues/{number}/comments", {"body": text})
+        if not isinstance(row, dict) or row.get("body") != text or not isinstance(row.get("id"), int):
+            raise GitHubError(f"GitHub: the comment on #{number} was accepted but is not there", reason="invalid")
+        return row["id"]
 
     def closing_reference(self, number):
         return f"Closes #{number}"

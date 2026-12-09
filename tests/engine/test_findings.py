@@ -297,3 +297,148 @@ def test_a_finding_without_a_workflow_is_said_not_lost_silently(tmp_path):
     entry = [e for e in base.journal(tmp_path).read() if e.get("step") == "reviewer" and e.get("source") == "role"][-1]
     assert entry["result"] == "no_go"
     assert any("was not entered" in e.get("note", "") for e in base.journal(tmp_path).read())
+
+
+# ---- the source `tracker label` (an open issue with the label `findings.label`)
+
+import json
+from pathlib import Path
+
+from singlepane.engine import bridge, guard
+from singlepane.engine.adapters import github
+from singlepane.engine.trackers import ReadOnly, TrackerPluginError
+from singlepane.ports.tracker import TrackerError
+
+LABEL_SCHEME = SCHEME.replace("[workflows.finding", "[workflows.labelled").replace('prefix = "finding-"', 'prefix = "labelled-"').replace('starts_from = "command"', 'starts_from = "tracker label"')
+LABELLED = json.loads((Path(__file__).parent / "fixtures" / "github" / "labelled.json").read_text())
+ISSUE = next(call for call in LABELLED["calls"] if call["name"] == "open_labelled")["body"][0]      # the row GitHub answered for the labelled issue
+
+
+class Labelled(base.Tracker):
+    """A tracker whose issues are rows as GitHub answered them; `open_labelled` answers as the real call does: open issues with the label."""
+
+    def __init__(self, world, *rows):
+        super().__init__(world)
+        self.rows, self.asked = list(rows), []
+
+    def open_labelled(self, label):
+        self.asked.append(label)
+        return [github.task_of(row, row["number"], "status/") for row in self.rows if row["state"] == "open" and label in [one["name"] for one in row["labels"]]]
+
+
+def label_world(tmp_path, *rows, extra=""):
+    engine = world_of(tmp_path, extra=LABEL_SCHEME + f'\n[repository_defaults.findings]\nsources = ["tracker label"]\n{extra}', workflows='"task", "labelled"')
+    engine.tracker = Labelled(engine.tracker.w, *rows)
+    return engine
+
+
+def row_of(**changes):
+    return {**ISSUE, **changes}
+
+
+def find_labelled(engine):
+    return SOURCES["tracker label"].find(engine, "labelled", None)
+
+
+def test_an_issue_with_the_label_is_entered_once_and_a_re_read_enters_nothing_again(tmp_path):
+    engine = label_world(tmp_path, ISSUE)
+    assert SOURCES["tracker label"].yields == "finding"
+    first = find_labelled(engine)
+    assert len(first) == 1 and len(Journal.all(engine.state)) == 1 and engine.tracker.asked == ["finding"]
+    entry = Journal(REPOSITORY, first[0][0].name(), engine.state).read()[1]
+    assert (entry["source"], entry["issue"], entry["finding"]["location"]) == ("tracker label", ISSUE["number"], LABELLED["finding"]["location"])
+    again = find_labelled(engine)
+    assert [ref for ref, _ in again] == [ref for ref, _ in first] and len(Journal.all(engine.state)) == 1
+
+
+def test_an_issue_without_the_label_is_not_entered(tmp_path):
+    engine = label_world(tmp_path, row_of(labels=[{"name": "bug"}]))
+    assert find_labelled(engine) == [] and Journal.all(engine.state) == []
+
+
+def test_a_closed_issue_is_not_entered(tmp_path):
+    engine = label_world(tmp_path, row_of(state="closed"))
+    assert find_labelled(engine) == [] and Journal.all(engine.state) == []
+
+
+def test_the_label_is_the_setting(tmp_path):
+    engine = label_world(tmp_path, row_of(labels=[{"name": "suspect"}]), extra='label = "suspect"\n')
+    assert len(find_labelled(engine)) == 1 and engine.tracker.asked == ["suspect"]
+
+
+def test_the_label_is_shipped_as_finding(tmp_path):
+    assert label_world(tmp_path).loaded.repository_value(REPOSITORY, "findings.label") == "finding"
+
+
+def test_an_issue_that_holds_no_finding_is_passed_over(tmp_path):
+    engine = label_world(tmp_path, row_of(title="a thought", body="no fields here"))
+    assert find_labelled(engine) == []
+
+
+def test_the_finding_may_be_the_title_and_two_fields(tmp_path):
+    engine = label_world(tmp_path, row_of(title="a.py:4", body="Seen: a dead branch\nWhy it looks wrong: nothing sets the flag"))
+    found = find_labelled(engine)
+    assert len(found) == 1
+    entry = Journal(REPOSITORY, found[0][0].name(), engine.state).read()[1]
+    assert (entry["finding"]["location"], entry["finding"]["seen"], entry["finding"]["why"]) == ("a.py:4", "a dead branch", "nothing sets the flag")
+
+
+# ---- the calls the source needs, through `guard`, `bridge` and `trackers`
+
+class Written:
+    def __init__(self):
+        self.calls = []
+
+    def comment(self, number, text):
+        self.calls.append(("comment", number, text))
+        return 5
+
+
+def test_a_comment_passes_the_guard_and_a_forbidden_word_is_refused_before_it_is_written():
+    inner = Written()
+    tracker = guard.Tracker(inner, guard.Guard(lambda: ["zebra"]))
+    assert tracker.comment(3, "closed: not a defect") == 5
+    with pytest.raises(guard.Forbidden):
+        tracker.comment(3, "a Zebra here")
+    assert inner.calls == [("comment", 3, "closed: not a defect")]
+
+
+def test_the_close_reason_passes_the_guard_too():
+    class Closer:
+        def close(self, number, reason):
+            return True
+    with pytest.raises(guard.Forbidden):
+        guard.Tracker(Closer(), guard.Guard(lambda: ["zebra"])).close(3, "zebra")
+
+
+def test_the_bridge_forwards_open_labelled_and_comment():
+    asked = []
+    answers = {"open_labelled": [{"number": 4, "title": "t", "state": "open", "status": None, "labels": ["finding"], "body": "b"}], "comment": 9}
+
+    class Process:
+        def call(self, port, method, params):
+            asked.append((port, method, params))
+            return answers[method]
+
+    proxy = bridge.TrackerProxy(Process(), {})
+    found = proxy.open_labelled("finding")
+    assert [(task.number, task.labels, task.body) for task in found] == [(4, ("finding",), "b")]
+    assert proxy.comment(4, "hello") == 9
+    assert asked == [("tracker", "open_labelled", {"label": "finding"}), ("tracker", "comment", {"number": 4, "text": "hello"})]
+
+
+def test_the_read_only_probe_reads_the_labelled_issues_and_refuses_a_comment():
+    class Inner:
+        def open_labelled(self, label):
+            return [label]
+    probe = ReadOnly(Inner())
+    assert probe.open_labelled("finding") == ["finding"]
+    with pytest.raises(TrackerPluginError, match="read-only"):
+        probe.comment(1, "x")
+
+
+def test_a_tracker_that_cannot_list_by_label_is_said_not_crashed_on(tmp_path):
+    engine = label_world(tmp_path)
+    engine.tracker = base.Tracker(engine.tracker.w)
+    with pytest.raises(TrackerError, match="cannot list"):
+        find_labelled(engine)

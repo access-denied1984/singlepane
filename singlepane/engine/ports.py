@@ -206,7 +206,7 @@ class Tracker(Protocol):
     def blockers(self, number: int) -> list[int]: ...                # the numbers of the tasks that still block this one
     def add_blocker(self, number: int, blocker: int) -> bool: ...    # `blocker` blocks `number`; False when the edge is there already (a write is read back)
     def blocking(self, number: int) -> list[int]: ...                # the numbers of the open tasks that `number` blocks
-    def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason); False when already closed
+    def close(self, number: int, reason: str) -> bool: ...           # close the task with `reason` (the setting close_reason), read back; False when already closed
     def closing_reference(self, number: int) -> str: ...             # the words for a PR body that make the tracker close the task on merge ("" when it has none)
     def epic(self, id: str) -> Epic: ...                              # TrackerError when it cannot be read
     def epic_tasks(self, id: str) -> list[int]: ...                  # the numbers of the tasks an epic groups, open or closed; [] for an id that is no epic
@@ -219,6 +219,8 @@ class Tracker(Protocol):
     def attach(self, parent: int | str, child: int) -> bool: ...           # make `child` a sub-task of `parent`; False when it is one already; TrackerError on failure
     def mentions(self, me: str, since: str) -> list[Mention]: ...     # the comments changed since `since` that name `@me`, not mine, not bots'
     def mention(self, id: str) -> Mention | None: ...                 # None when deleted; TrackerError on a failed read
+    def open_labelled(self, label: str) -> list[Task]: ...            # the open issues (no PRs) that carry the label, all pages; TrackerError on a failed read
+    def comment(self, number: int, text: str) -> int: ...             # post `text` on the task and read it back; the id of the comment; TrackerError when it is not there
     def find_marked(self, marker: str) -> list[int]: ...              # the numbers of the open or closed issues whose body holds `marker`, created by the engine's account; TrackerError on a failed read
 
 
