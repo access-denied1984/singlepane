@@ -1,6 +1,8 @@
 """`split task` (singlepane/engine/run.py): the parts enter the queue in order and the work waiting on the task waits on its parts."""
 from types import SimpleNamespace
 
+import pytest
+
 from singlepane.engine import run
 
 
@@ -109,28 +111,56 @@ def test_split_ignores_needs_that_name_no_part():
     assert tracker.edges == set()
 
 
-class GitHubLike(Tracker):
-    """Closes as GitHub does: `state_reason` is `completed`, `not_planned` or `reopened`, any other text is HTTP 422."""
+def github_sandbox():
+    """The real GitHub adapter over a fake HTTP layer. Issue #162 (open) is the recorded answer of api.github.com. The
+    fake answers `PATCH /repos/{repo}/issues/{n}` as GitHub does: HTTP 422 for a `state_reason` other than `completed`
+    or `not_planned`. That 422 body is the documented GitHub answer, NOT recorded: recording it needs a write to the
+    sandbox repository, which this task does not do."""
+    from tests.engine.test_github_adapter import REPO, Replay, url
+    from singlepane.adapters.github.issues_transport import Transport
+    from singlepane.engine.adapters import github
+
+    def patch(body):
+        if body.get("state_reason") not in ("completed", "not_planned"):
+            return 422, {"message": "Validation Failed", "errors": [{"resource": "Issue", "code": "invalid", "field": "state_reason"}],
+                         "status": "422"}
+        return 200, {"number": 162, "state": "closed", "state_reason": body["state_reason"]}
+
+    replay = Replay({("PATCH", url("/issues/162")): (200, patch)})
+    return github.GitHubTracker(REPO, Transport(lambda: "t0ken", replay), {}, "status/"), replay
+
+
+class OnGitHub(Tracker):
+    """The split's other calls come from the in-memory tracker; `close` goes through the real GitHub adapter."""
 
     def __init__(self):
         super().__init__()
-        self.close_calls = 0
+        self.github, self.replay = github_sandbox()
 
     def close(self, number, reason):
-        self.close_calls += 1
-        if reason not in ("completed", "not_planned", "reopened"):
-            raise RuntimeError("HTTP 422: Validation Failed: state_reason is not included in the list")
+        self.github.close(162, reason)
         return super().close(number, reason)
 
 
+def patches(tracker):
+    return [w for w in tracker.replay.writes if w[0] == "PATCH"]       # the call: PATCH /repos/{repo}/issues/162
+
+
 def test_split_closes_with_the_setting_and_says_the_split_in_the_note():
-    tracker = GitHubLike()
+    tracker = OnGitHub()
     done = run.run_split(ctx_for(tracker, tasks(None, [0])), "split task")
-    assert done.result == "ok" and tracker.closed == {9: "completed"} and tracker.close_calls == 1
-    assert "split into #100, #101" in done.note
+    assert done.result == "ok" and "split into #100, #101" in done.note
+    assert [w[2] for w in patches(tracker)] == [{"state": "closed", "state_reason": "completed"}]      # one PATCH, no retry
 
 
 def test_split_closes_with_the_close_reason_of_the_settings():
-    tracker = GitHubLike()
+    tracker = OnGitHub()
     run.run_split(ctx_for(tracker, tasks(None), close_reason="not_planned"), "split task")
-    assert tracker.closed == {9: "not_planned"}
+    assert [w[2]["state_reason"] for w in patches(tracker)] == ["not_planned"]
+
+
+def test_github_refuses_free_text_before_the_request():
+    tracker, replay = github_sandbox()
+    with pytest.raises(Exception):
+        tracker.close(162, "split into #100, #101")
+    assert [w for w in replay.writes if w[0] == "PATCH"] == []
