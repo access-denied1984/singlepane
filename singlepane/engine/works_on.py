@@ -321,17 +321,19 @@ def epic_sync(ctx, folder):
 
 
 def epics_in_queue(engine, workflow, since, queue):
-    """Every epic of the tracker's queue while `epic_branch` is on and the epic is not delivered, ready or not: an unready one has a reference and a row.
-    The epics are those of the poll's read of the queue (`QueueRead`); None (the read failed) finds nothing."""
+    """The epics of the tracker's queue, ready or not: an unready one has a reference and a row. A workflow that `needs_epic_branch` finds those not
+    delivered, while `epic_branch` is on; one that does not finds every open one. The epics are those of the poll's read of the queue (`QueueRead`); None (the read failed) finds nothing."""
     loaded, repository = engine.loaded, engine.repository
     if queue is None:
         return Found()
     prefix = loaded.workflow_value(repository, workflow, "prefix") or ""
     local = loaded.workflow_value(repository, workflow, "base_from", "remote") == "local"
-    if not epics.enabled(engine):
+    needs_branch = loaded.workflow_value(repository, workflow, "needs_epic_branch", True)
+    if needs_branch and not epics.enabled(engine):
         return Found()
-    return Found([(Ref(repository, workflow, entry.epic.id, prefix), "") for entry in queue.entries
-                  if entry.kind == "epic" and not epics.epic_delivered(engine, entry.epic.id, epics.pair(engine, entry.epic.id), local)])
+    wanted = ((lambda epic: not epics.epic_delivered(engine, epic.id, epics.pair(engine, epic.id), local)) if needs_branch
+              else (lambda epic: epic.state == "open"))
+    return Found([(Ref(repository, workflow, entry.epic.id, prefix), "") for entry in queue.entries if entry.kind == "epic" and wanted(entry.epic)])
 
 
 def pr_facts(engine, ref, entries):
