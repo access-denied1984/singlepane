@@ -38,3 +38,13 @@ SCENARIOS = (
         script("reviewer", "no_go", "no_go", "no_go"), TAKE, *ROUND_L, *ROUND_L, *ROUND_L, step(), answer("one more round"), *ROUND_L, CHECK, ASKED, YES, DELIVER)),
     Scenario("base-conflict", LOCAL, (TAKE, *ROUND_L, world(conflict), step(), WORKER, step(2), REVIEWER, CHECK, ASKED)),
 )
+
+
+# The scheme engine's road in `merge-behind`: the target that moved makes the `redo` interrupt merge the base (an excursion), and the edge `merge locally: behind`
+# merges it once more before the worker; the old engine's record has the one merge. One more step is played.
+ON_THE_SCHEME = {"merge-behind": Scenario("merge-behind", LOCAL, (*TO_YES, YES, world(target_moves), step(3), *ROUND_L, CHECK, ASKED, YES, DELIVER))}
+
+
+def on_the_scheme(scenario):
+    """The moves the scheme engine plays for the scenario: the record's, but where the road differs (`ON_THE_SCHEME`)."""
+    return ON_THE_SCHEME.get(scenario.name, scenario)

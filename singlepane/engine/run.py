@@ -1511,7 +1511,7 @@ def setup_run(ctx, step):
     keep_result_out_of_git(folder)
     handle = uuid.uuid4().hex
     ctx.journal.append({"started": step, "handle": handle, "runs": "command", "folder": folder, "head": ctx.facts.head, "branch": ctx.branch,
-                        "digest": setup_digest(command), "source": "engine", **marks_token(ctx)})
+                        "digest": setup_digest(command), "source": "engine", **marks(ctx, step)})
     command_check(ctx).start(handle, folder, command)
     return Pending(f"command {handle}", started=True)
 
@@ -1550,7 +1550,7 @@ def setup_recover(ctx, step, started):
 
 
 def command_node_of(ctx, step):
-    """The `command` node of a scheme `step` names, else None (the kind `command` is also that of the step `setup` of an old workflow)."""
+    """The `command` node of a scheme `step` names, else None (the kind `command` is also that of `setup`)."""
     found = ctx.flow.scheme.nodes.get(step) if isinstance(ctx.flow, SchemeFlow) else None
     return found if found is not None and found.kind == "command" else None
 
@@ -1637,6 +1637,7 @@ ACTIONS = {      # the actions a node's `do` names; `results` are the literals o
     "set status": action("tracker", run_set_status, "set status", "ok"),
     "close task": action("tracker", run_close, CLOSE, "ok"),
     "split task": action("tracker", run_split, "split task", "ok"),
+    SETUP: action("command", setup_run, SETUP, "ok", "failed", recover=setup_recover),
     "members": action("tracker", run_members, "members", "ok", "partial"),
     "add tasks": action("tracker", run_add_tasks, "add tasks", "ok", "partial", "none"),
     "branch": git_action("branch", "ok", "no target"),
@@ -1872,8 +1873,8 @@ def read(engine, ref, entries=None):
     works = works_on_of(engine, ref)
     facts = works.facts(engine, ref, entries or [])
     flow = workflow_of(engine, ref)
-    listed = flow.scheme.nodes if isinstance(flow, SchemeFlow) else flow.steps
-    if SETUP not in listed or not setup_command(engine):
+    used = flow.reads("no_setup") if isinstance(flow, SchemeFlow) else SETUP in flow.steps
+    if not used or not setup_command(engine):
         return facts
     return replace(facts, no_setup=False, setup_mark=setup_mark(engine, works, facts))
 
