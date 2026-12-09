@@ -83,6 +83,8 @@ class Host:
         self.w.prs[branch] = Pr(len(self.w.prs) + 10, "open", self.w.remote[branch], base, branch, "https://pr")
         return self.w.prs[branch]
 
+    def edit_pr(self, pr, body): return True
+
     def retarget(self, pr, base):
         for branch, found in self.w.prs.items():
             if found.number == pr:
