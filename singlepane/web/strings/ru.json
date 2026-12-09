@@ -53,6 +53,7 @@
   "report.ended": "Завершено",
   "report.rounds": "Раунды",
   "report.owner_answers": "Ответов владельца: {count}",
+  "report.orchestrator_answers": "Ответов оркестратора: {count}",
   "report.gave_up": "Отказались",
   "report.none": "нет",
   "report.failed": "Не удалось прочитать отчёт",

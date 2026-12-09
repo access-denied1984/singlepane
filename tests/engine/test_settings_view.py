@@ -79,7 +79,7 @@ def test_an_env_value_that_is_not_a_reference_is_masked_and_a_reference_is_shown
 def test_a_below_holding_a_secret_is_masked(tmp_path, monkeypatch):
     repo = tmp_path / "cfg"
     (repo / "engine" / "o").mkdir(parents=True)
-    (repo / "engine" / "o" / "r.toml").write_text('[workflows.task.on]\nx = "y"\n')
+    (repo / "engine" / "o" / "r.toml").write_text('[workflows.task.edges.x]\nfrom = "merge"\nto = "done"\n')
     monkeypatch.setenv("SINGLEPANE_CONFIG", str(repo))
     loaded = settings.load(None, tmp_path / "machine.toml")
     # a secret in a lower layer: the machine layer sets a plain reference above a (hypothetical) lower secret
@@ -130,17 +130,19 @@ def test_settings_edit_without_public_makes_the_public_view_not_editable(tmp_pat
 
 
 def test_matches():
-    assert settings_view.matches("workflows.*.on", 'workflows.task.on."worker: stuck"')
-    assert settings_view.matches("workflows.*.on", "workflows.task.on.x: y")
+    assert settings_view.matches("workflows.*.edges", 'workflows.task.edges."worker: stuck"')
+    assert settings_view.matches("workflows.*.nodes", "workflows.task.nodes.x")
+    assert settings_view.matches("workflows.*.interrupts", "workflows.task.interrupts.redo.disabled")
+    assert not settings_view.matches("workflows.*.edges", "workflows.task.nodes.x")
     assert not settings_view.matches("api", "apis.x")
     assert settings_view.matches("api", "api.port") and settings_view.matches("api", ("api",))
-    assert not settings_view.matches("workflows.*.on", "workflows.task")
+    assert not settings_view.matches("workflows.*.edges", "workflows.task")
 
 
 def test_tables_list_every_each(tmp_path):
     found = make(tmp_path, '[agents.claude.env]\nA = "{x}"\n')
     by_path = {t["path"]: t for t in found["tables"]}
-    assert {"providers", "workflows.task.on", "agents.claude.env"} <= set(by_path)
+    assert {"providers", "workflows.task.nodes", "workflows.task.edges", "workflows.task.interrupts", "agents.claude.env"} <= set(by_path)
     assert "claude" in by_path["providers"]["names"] and by_path["providers"]["entry"]["properties"]["kind"]
     assert by_path["agents.claude.env"]["names"][-1] == "A"
 
