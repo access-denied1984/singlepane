@@ -1258,8 +1258,8 @@ class Daemon:
         begun = list(run.unfinished(journal.read()))
         self.log(f"engine: {reference}: the step raised: {error!r}")
         if begun:
-            journal.append({"error": begun[-1], "reason": repr(error), "source": "daemon"})
-            self.fail(reference, begun[-1], repr(error))
+            journal.append({"error": begun[-1][0], "reason": repr(error), "source": "daemon"})
+            self.fail(reference, begun[-1][0], repr(error))
         else:
             known.retry = True      # before any step began (a read failed): tried again at the next poll
 

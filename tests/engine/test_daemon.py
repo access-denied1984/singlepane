@@ -180,8 +180,8 @@ class Machine:
         journal = Journal(engine.repository, number, engine.state)
         entries = journal.read()
         begun = run.unfinished(entries)
-        if "worker" in begun:
-            handle = begun["worker"][-1]["handle"]
+        if ("worker", "") in begun:
+            handle = begun[("worker", "")][-1]["handle"]
             if self.agent.poll(handle) == RUNNING:
                 return Outcome(Wait("worker"), None, f"agent {handle} is running")
             journal.append({"step": "worker", "result": "done", "head": "h1", "source": "role"})
