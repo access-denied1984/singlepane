@@ -222,6 +222,7 @@ effort = "medium"
 writes_code = false
 verdicts = ["answer", "escalate"]
 skills = []
+inputs = ["open_cards"]
 passes = ["answer"]
 rounds = 5                       # answers a task takes before the owner is asked
 

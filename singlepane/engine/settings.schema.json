@@ -1122,6 +1122,14 @@
             "type": "integer",
             "minimum": 1
           },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The input blocks the role is told at its start: keys of the registry `INPUTS` (inputs.py), in this order."
+          },
           "skills": {
             "type": "array",
             "items": {

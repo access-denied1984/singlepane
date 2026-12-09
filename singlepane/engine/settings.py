@@ -19,6 +19,7 @@ from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS
 from .checks import CHECKS
+from .inputs import INPUTS
 from .skills import SKILL_SETS
 from .vocabulary import MERGE_METHODS, MERGE_VIA
 
@@ -310,6 +311,7 @@ SPEC = Table({
         "verdicts": Leaf("list"),
         "passes": Leaf("list"),
         "rounds": Leaf("int", minimum=1),
+        "inputs": Leaf("list", empty=True, description="The input blocks the role is told at its start: keys of the registry `INPUTS` (inputs.py), in this order."),
         "skills": Leaf("list", empty=True),             # the practices the role is told to load (names in the skill set)
         "check": Leaf("str", description="The result check of the role: a key of the registry `CHECKS` (checks.py); unset: none."),
         "tail_lines": Leaf("int", minimum=1, description="A role with a check that shows a command's output: how many of its last lines the prompt holds."),
@@ -819,6 +821,9 @@ class Settings:
             name = self.value(f"roles.{role}.check")
             if name and name not in CHECKS:
                 self.fail(f"roles.{role}.check", f"names {name!r}, which is no result check (known: {', '.join(CHECKS)})")
+            for name in self.value(f"roles.{role}.inputs", []):
+                if name not in INPUTS:
+                    self.fail(f"roles.{role}.inputs", f"names {name!r}, which is no input (known: {', '.join(INPUTS)})")
 
     def check_fields(self, path, allowed):
         """The names of the placeholders of the template at `path`, all of them in `allowed`."""
