@@ -49,13 +49,14 @@ def playbook():
 TIER_MODELS = {"strong": "opus", "standard": "sonnet", "cheap": "haiku"}
 # event, matcher, `singlepane hook` name and arguments; {client} is "claude" or "codex".
 HOOKS = [
-    ("PreToolUse", "Bash", "command-gate git-add wait"),
+    ("PreToolUse", "Bash", "command-gate git-add wait test-run"),
     ("PreToolUse", "Read", "output-gate {client}"),
     ("PostToolUse", "Bash", "output-gate {client}"),
     ("UserPromptSubmit", None, "question-first"),
     ("SessionStart", None, "rebuild-agents-md"),
 ]
 HOOK_VERB = " hook "
+REPLACED_HOOK_LINES = ["command-gate git-add wait"]   # shipped before; a connect replaces them
 LEGACY_HOOKS = "playbook/hooks/"   # the scripts these lines ran before they became `singlepane hook`
 
 find_agents_dir = build_agents_md.find_agents_dir
@@ -219,7 +220,8 @@ def playbook_hooks(client, name=None):
 
 # Every line a connect writes, for either client: only these (and the scripts they replaced) are connect's to replace.
 # A line under the command's old name counts as connect's own too, so a connect replaces it.
-GENERATED = {name + HOOK_VERB + command.format(client=client) for name in (*names.COMMANDS, *names.REPLACED_COMMANDS) for _, _, command in HOOKS
+GENERATED = {name + HOOK_VERB + command.format(client=client) for name in (*names.COMMANDS, *names.REPLACED_COMMANDS)
+             for command in (*(line for _, _, line in HOOKS), *REPLACED_HOOK_LINES)
              for client in ("claude", "codex")}
 
 
