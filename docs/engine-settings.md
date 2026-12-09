@@ -270,6 +270,9 @@ none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epi
 - `fail` asks (`qa: fail`): `create tasks` (node `add tasks`: one queued sub-task per finding; the epic stays open, waits until they are
   closed and is walked again), `close anyway` (closes the epic; the failure stays in the journal for that member set) or `stop` (the
   epic stays open). To skip the question set the edge: `[workflows."epic close".edges."qa: fail"]` `to = "add tasks"`.
+- The args of `add tasks`: `from` (the role), `status` (the event, default `queue`), `body_fields` (the fields of a finding that make the body, default
+  `["body"]`; the shipped nodes list `scenario` and `step` too), `parent` (`subject`, default: the task is a sub-task of the epic and holds its gate;
+  `none`: it stands alone) and `labels` (names put on each new task, default none; Forgejo takes only labels that exist).
 - `add tasks` with no finding asks (`add tasks: none`: `retry qa`, `close anyway`, `stop`); a write that failed for some findings
   (`partial`) is a question for the owner, whose retry writes the rest.
 - The third failed visit of `qa` asks (`qa: round limit`: one more round, close anyway, stop), as do `no scenario` (`qa: no scenario`)

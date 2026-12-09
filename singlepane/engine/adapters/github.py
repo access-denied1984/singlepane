@@ -258,8 +258,8 @@ class GitHubTracker:
             made.append(have[task["title"]])
         return made
 
-    def create_task(self, title, body):
-        row, _ = self.http.send("POST", f"/repos/{self.repo}/issues", {"title": title, "body": body})
+    def create_task(self, title, body, labels=()):
+        row, _ = self.http.send("POST", f"/repos/{self.repo}/issues", {"title": title, "body": body, **({"labels": list(labels)} if labels else {})})
         return row["number"]
 
     def attach(self, parent, child):

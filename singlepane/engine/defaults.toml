@@ -1605,7 +1605,7 @@ next = "owner yes on merge"
 [workflows.epic.nodes."add tasks"]
 kind = "action"
 do = "add tasks"
-args = { from = "qa" }
+args = { from = "qa", body_fields = ["body", "scenario", "step"] }
 passes = ["ok"]
 max_visits = 3
 on_limit = "add tasks: round limit"
@@ -2183,7 +2183,7 @@ next = "owner yes on merge"
 [workflows."epic local".nodes."add tasks"]
 kind = "action"
 do = "add tasks"
-args = { from = "qa" }
+args = { from = "qa", body_fields = ["body", "scenario", "step"] }
 passes = ["ok"]
 max_visits = 3
 on_limit = "add tasks: round limit"
@@ -2637,7 +2637,7 @@ next = "done"
 [workflows."epic close".nodes."add tasks"]
 kind = "action"
 do = "add tasks"
-args = { from = "qa" }
+args = { from = "qa", body_fields = ["body", "scenario", "step"] }
 passes = ["ok"]
 next = "members gate"
 
