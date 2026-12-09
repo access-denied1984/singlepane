@@ -663,14 +663,68 @@ def test_a_file_changed_during_the_command_is_changed_not_passed(tmp_path, monke
     assert ("checks", "passed") not in seen
 
 
+# ---- the shipped scheme of `task local`: `merge locally` is settled after a crash from its recorded `{old, new}`, and the busy notice clears itself
+
+def approved(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = local(tmp_path, monkeypatch, world)
+    to_the_yes(tmp_path, engine)
+    yes(tmp_path, engine)
+    return repo, git, outside, engine
+
+
+def test_the_scheme_settles_a_merge_killed_between_the_ref_update_and_read_tree_from_the_recorded_pair(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = approved(tmp_path, monkeypatch, world)
+    real = crash_at(monkeypatch, "read-tree")
+    with pytest.raises(Crash):
+        lstep(engine)
+    monkeypatch.setattr(git_module, "run_git", real)
+    begun = [e for e in entries(tmp_path) if e.get("started") == "merge locally" and "new" in e]
+    assert len(begun) == 1 and begun[0]["old"] != begun[0]["new"] and sh(repo, "rev-parse", "master") == begun[0]["new"]      # the ref is ahead of the files
+    assert not (repo / "work0.txt").exists() and len(merges(repo)) == 1
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert (repo / "work0.txt").exists() and sh(repo, "status", "--porcelain") == "" and len(merges(repo)) == 1
+    assert [e for e in entries(tmp_path) if e.get("started") == "merge locally" and "new" in e] == begun      # settled, not planned again
+
+
+def test_the_scheme_runs_a_merge_killed_before_the_ref_moved_once(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = approved(tmp_path, monkeypatch, world)
+    real = crash_at(monkeypatch, "update-ref")
+    with pytest.raises(Crash):
+        lstep(engine)
+    monkeypatch.setattr(git_module, "run_git", real)
+    assert merges(repo) == []
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert len(merges(repo)) == 1 and (repo / "work0.txt").exists()
+
+
+def test_a_busy_main_checkout_holds_the_scheme_with_one_notice_which_clears_itself(tmp_path, monkeypatch, world):
+    repo, git, outside, engine = approved(tmp_path, monkeypatch, world)
+    (repo / "a.txt").write_text("my own work\n")
+    before = sh(repo, "rev-parse", "master")
+    assert lstep(engine).decision == Wait("checkout gate")
+    assert lstep(engine).decision == Wait("checkout gate")
+    assert [e["notice"] for e in entries(tmp_path) if "notice" in e] == ["checkout gate"]
+    assert sh(repo, "rev-parse", "master") == before and (repo / "a.txt").read_text() == "my own work\n"
+    assert [(i.reference, i.step, i.options) for i in inbox.listing(tmp_path / "state", lambda repository: engine)] == [("demo#7", "checkout gate", [])]
+    sh(repo, "checkout", "--", "a.txt")
+    assert base.label(lstep(engine)) == ("merge locally", "ok")
+    assert inbox.listing(tmp_path / "state", lambda repository: engine) == []
+
+
 # ---- `push target`: the target is published only after its own yes
 
-PUSHING = LOCAL + (
-    '[repositories.demo.workflows."task local"]\n'
-    'steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally", "owner yes on push target", "push target", "task status: done", "close task"]\n'
-    '[repositories.demo.workflows."task local".passes]\n"owner yes on push target" = ["yes"]\n"push target" = ["ok"]\n'
-    '[repositories.demo.workflows."task local".on]\n"push target: moved" = "push target"\n"push target: changed" = "owner yes on push target"\n'
-    '[repositories.demo.workflows."task local".limits]\n"push target" = 3\n')
+TASK_LOCAL = 'repositories.demo.workflows."task local"'
+PUSHING = LOCAL + (      # the nodes of the publishing, as a repository's layer adds them to the shipped scheme (see the comment above the shipped `task local`)
+    f'[{TASK_LOCAL}.nodes."merge locally"]\nnext = "owner yes on push target"\n'
+    f'[{TASK_LOCAL}.nodes."owner yes on push target"]\nkind = "ask"\noptions = ["yes", "no"]\npasses = ["yes"]\napproves = "target"\nnext = "push target"\n'
+    f'[{TASK_LOCAL}.nodes."push target"]\nkind = "action"\ndo = "push target"\npasses = ["ok"]\nmax_visits = 3\non_limit = "push target: round limit"\nnext = "task status: done"\n'
+    f'[{TASK_LOCAL}.edges."push target: moved"]\nfrom = "push target"\nto = "push target"\nwhen = "result == \'moved\'"\norder = 1\n'
+    f'[{TASK_LOCAL}.edges."push target: changed"]\nfrom = "push target"\nto = "owner yes on push target"\nwhen = "result == \'changed\'"\norder = 2\n'
+    f'[{TASK_LOCAL}.nodes."push target: round limit"]\nkind = "ask"\noptions = ["one more round", "stop"]\n'
+    f'[{TASK_LOCAL}.edges."push target: round limit: one more round"]\nfrom = "push target: round limit"\nto = "push target"\nwhen = "result == \'one more round\'"\norder = 1\n'
+    f'[{TASK_LOCAL}.edges."push target: round limit: stop"]\nfrom = "push target: round limit"\nto = "stop"\nwhen = "result == \'stop\'"\norder = 2\n'
+    f'[{TASK_LOCAL}.edges."push target: round limit: owner"]\nfrom = "push target: round limit"\nto = "@owner"\n'
+    f'[{TASK_LOCAL}.edges."owner yes on push target: no"]\nfrom = "owner yes on push target"\nto = "stop"\nwhen = "result == \'no\'"\norder = 1\n')
 
 
 def merged_and_asked(tmp_path, monkeypatch, world):

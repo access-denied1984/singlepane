@@ -145,25 +145,46 @@ holds the tables that change one workflow, as below.)
 Both share the empty prefix: a journal begun by one is continued by the other. A journal of a workflow that is no longer enabled
 is not stepped; the inbox shows `workflow <name> is not enabled` until you enable it again or answer `stop`.
 
-To publish the target afterwards, list `owner yes on push target` and `push target` after `merge locally` and add the routes
-(the shipped tables cannot route to a step they do not list):
+`task local` is a scheme (nodes and edges, as `pr review` is): the layers change it leaf by leaf. To publish the target afterwards,
+add the nodes after `merge locally` and the edges that route to them:
 
 ```toml
-[repositories."owner/name".workflows."task local"]
-steps = ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge locally",
-         "owner yes on push target", "push target", "task status: done", "close task"]
+[repositories."owner/name".workflows."task local".nodes."merge locally"]
+next = "owner yes on push target"
 
-[repositories."owner/name".workflows."task local".on]
-"push target: moved" = "push target"
-"push target: changed" = "owner yes on push target"
+[repositories."owner/name".workflows."task local".nodes."owner yes on push target"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+approves = "target"
+next = "push target"
 
-[repositories."owner/name".workflows."task local".limits]
-"push target" = 3
+[repositories."owner/name".workflows."task local".nodes."push target"]
+kind = "action"
+do = "push target"
+passes = ["ok"]
+max_visits = 3
+on_limit = "push target: round limit"      # an ask node of your own, with its edges, that the third visit goes to
+next = "task status: done"
+
+[repositories."owner/name".workflows."task local".edges."push target: moved"]
+from = "push target"
+to = "push target"
+when = "result == 'moved'"
+order = 1
+
+[repositories."owner/name".workflows."task local".edges."push target: changed"]
+from = "push target"
+to = "owner yes on push target"
+when = "result == 'changed'"
+order = 2
 ```
 
-(Copy the rest of the table's `passes`, `on` and `per` along: a table you set replaces the shipped value. `push target` needs
-`passes."push target" = ["ok"]` and `passes."owner yes on push target" = ["yes"]`.) The push sends the exact commit the yes was
-for, with a lease on the remote head it read; a remote that is not an ancestor of it is `diverged`, a question.
+(Add the node `push target: round limit` with its edges, as the shipped `worker: round limit` has, and an edge `owner yes on push
+target: no` to `stop`.) The push sends the exact commit the yes was for, with a lease on the remote head it read; a remote that is not an
+ancestor of it is `diverged`, a question. A `merge locally` that is `behind` or `changed` merges the base again (the shipped interrupt
+`redo` does it when the base is ahead, the edges `merge locally: behind` and `merge locally: changed` when the facts did not show it yet);
+a crash inside `merge locally` is settled from the `{old, new}` pair its `started` entry recorded, under the integration lock.
 
 **Epic branches.** With `epic_branch = true` (shipped `false`), a task whose epic is in the queue is started from and delivered
 into the epic's branch (`epic_branch_name`, shipped `epic/{number}-{slug}`, rendered once and journalled in the epic's journal

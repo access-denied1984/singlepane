@@ -381,8 +381,15 @@ def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_
     assert loaded.workflow_value("o/r", "task local", "prefix") == "" == loaded.workflow_value("o/r", "task", "prefix")
     assert loaded.workflow_value("o/r", "task local", "base_from") == "local"
     assert loaded.workflow_value("o/r", "task local", "fetch") is False
-    assert "merge locally" in loaded.workflow_value("o/r", "task local", "steps")
-    assert "push target" not in loaded.workflow_value("o/r", "task local", "steps")
+    assert loaded.is_scheme("o/r", "task local") and loaded.workflow_value("o/r", "task local", "steps") is None
+    scheme = loaded.scheme("o/r", "task local")
+    assert scheme.nodes["merge locally"].do == "merge locally" and "push target" not in scheme.nodes and "owner yes on push target" not in scheme.nodes
+    walked, node = [], scheme.start
+    while scheme.nodes[node].kind != "end":      # the road of the usual run, node by node
+        walked.append(node)
+        node = next(e.to for e in scheme.edges_from(node) if e.id == f"{node}: next")
+    assert walked == ["take task", "branch", "merge base", "worker", "reviewer", "checks", "owner yes on merge", "merge gate", "checkout gate",
+                      "merge locally", "task status: done", "close task"] and node == "done"
 
 
 def test_task_local_can_replace_task(home):
