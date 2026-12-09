@@ -3,10 +3,12 @@ from types import SimpleNamespace
 
 from singlepane.engine import flow as flow_module
 from singlepane.engine import run, scheme_check, tags, works_on
+from singlepane.engine.decide import Workflow
+from tests.engine.golden import oracle
 from tests.engine.test_run import LOADED
 
 UNTAGGED = SimpleNamespace(tags=lambda node: frozenset())
-TASK = run.flow_of_settings(LOADED, "task")
+TASK = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
 
 
 def entry(step, result, **data):

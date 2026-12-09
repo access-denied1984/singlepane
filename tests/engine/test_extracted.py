@@ -72,4 +72,3 @@ def test_no_test_takes_a_decision_type_from_decide():
             if isinstance(node, ast.ImportFrom) and node.module == "singlepane.engine.decide":
                 found += [f"{path.name}: {a.name}" for a in node.names if a.name in types]
     assert found == []
-
