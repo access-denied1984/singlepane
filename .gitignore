@@ -2,3 +2,6 @@ __pycache__/
 build/
 *.egg-info/
 .venv
+stories/node_modules
+stories/storybook-static
+stories/public

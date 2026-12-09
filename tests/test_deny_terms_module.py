@@ -23,6 +23,18 @@ def write(root, rel, text):
     p.write_text(text, encoding="utf-8")
 
 
+class LockfileChecksumTest(unittest.TestCase):
+    def test_a_checksum_line_of_a_lockfile_is_not_a_hit_but_other_lines_are(self):
+        with tempfile.TemporaryDirectory() as repo:
+            git(repo, "init", "-q")
+            write(repo, "stories/package-lock.json",
+                  '{\n  "integrity": "sha512-xxAbCxx==",\n  "name": "abc"\n}\n')
+            write(repo, "notes.txt", '"integrity": "sha512-abc=="\n')
+            git(repo, "add", ".")
+            self.assertEqual(deny_terms.find_lines(repo, ["abc"]),
+                             ["notes.txt:1", "stories/package-lock.json:3"])
+
+
 class PathTest(unittest.TestCase):
     def test_env_names_the_file(self):
         self.assertEqual(deny_terms.path({"SINGLEPANE_DENY_TERMS": "/x/list.txt"}, home="/h"), Path("/x/list.txt"))
