@@ -432,6 +432,57 @@ def test_a_repository_override_making_a_second_epic_workflow_is_refused_naming_t
     assert "for o/r" in str(error.value) and "epic and mention" in str(error.value) and error.value.repository == "o/r"
 
 
+# --- findings (#657) ---
+
+def test_the_findings_settings_are_shipped(home):
+    loaded = home.load()
+    assert loaded.value("repository_defaults.findings.sources") == ["command"]
+    assert loaded.value("repository_defaults.findings.queue_at_once") is False
+    assert loaded.value("repository_defaults.findings.role")
+    assert loaded.value("repository_defaults.findings.outcomes.needs_owner") == ["attach to epic"]
+    assert "attach to epic" in loaded.value("repository_defaults.findings.outcomes.allowed")
+    assert loaded.repository_value("o/r", "findings.sources") == ["command"]
+
+
+def test_a_repository_overrides_the_findings_settings(home):
+    home.machine_layer('[repositories."o/r"]\nfindings.queue_at_once = true\nfindings.role = "qa"\n'
+                       'findings.outcomes.needs_owner = []\nfindings.outcomes.allowed = ["drop"]\n')
+    loaded = home.load()
+    assert loaded.repository_value("o/r", "findings.queue_at_once") is True
+    assert loaded.repository_value("o/r", "findings.role") == "qa"
+    assert loaded.repository_value("o/r", "findings.outcomes.allowed") == ["drop"]
+    assert loaded.repository_value("other", "findings.queue_at_once") is False
+
+
+def test_an_unknown_findings_source_stops_the_load_naming_path_key_and_repository(home):
+    home.machine_layer('[repositories."o/r"]\nfindings.sources = ["command", "nowhere"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    err = error.value
+    assert err.path == "repositories.o/r.findings.sources" and err.repository == "o/r"
+    assert "nowhere" in str(err) and "findings.sources" in err.key and "o/r" in err.key
+
+
+def test_a_findings_source_that_does_not_yield_a_finding_stops_the_load(home):
+    home.repository_layer('[repository_defaults]\nfindings.sources = ["mentions"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert error.value.path == "repository_defaults.findings.sources" and "mention" in str(error.value) and "finding" in str(error.value)
+
+
+def test_findings_outcomes_that_need_the_owner_must_be_allowed(home):
+    home.repository_layer('[repository_defaults]\nfindings.outcomes.needs_owner = ["bogus"]\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    assert "bogus" in str(error.value) and "needs_owner" in error.value.path
+
+
+def test_findings_queue_at_once_is_a_boolean(home):
+    home.repository_layer('[repository_defaults]\nfindings.queue_at_once = "yes"\n')
+    with pytest.raises(settings.SettingsError):
+        home.load()
+
+
 # --- key paths, validation of an edit, the settings the UI edits (#279) ---
 
 DOTTED = "o/app.example"
