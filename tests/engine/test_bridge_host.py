@@ -143,6 +143,13 @@ def test_a_host_without_post_review_refuses_the_workflow_that_posts_it_naming_bo
     assert "post_review" in str(caught.value) and "pr review" in str(caught.value)
 
 
+def test_a_host_without_post_review_does_not_refuse_a_workflow_the_repository_does_not_list(hosted):
+    # the shipped scheme of `pr review` is checked against the host's methods only where the repository runs it (task 32 moved it to a scheme)
+    setup, _ = hosted
+    setup.wrapper(methods="delete methods.host.post_review;")
+    setup.load()
+
+
 def test_a_host_without_threads_refuses_a_workflow_that_waits_on_needs_work(hosted):
     setup, _ = hosted
     setup.wrapper(methods="delete methods.host.threads;")

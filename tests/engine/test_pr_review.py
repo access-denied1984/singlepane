@@ -3,7 +3,6 @@ import subprocess
 from pathlib import Path
 
 from singlepane.engine import ports, refs, run, settings
-from singlepane.engine.decide import Workflow, decide
 from singlepane.engine.decisions import End, Step
 from singlepane.engine.works_on import SOURCES, WORKS_ON
 
@@ -105,17 +104,16 @@ def test_describe_names_the_fork(tmp_path):
     assert "fork" not in WORKS_ON["pr"].describe(plain, facts_of(plain))
 
 
-def workflow_of(engine):
-    return Workflow.from_settings(engine.loaded, "pr review", run.STEPS, REPOSITORY)
+def decide(engine, facts, entries):
+    return run.workflow_of(engine, refs.parse(engine.loaded, f"{REPOSITORY}#review-8")).decisions(facts, list(entries))
 
 
 def test_a_reviewed_head_starts_no_round_with_starts_when_unreviewed(tmp_path):
     host = Host([pr(8)], [{"id": "1", "commit": HEAD, "body": "", "state": "COMMENTED"}])
-    steps = '[workflows."pr review"]\nsteps = ["worker"]\n'
-    engine = engine_of(tmp_path, host, steps + 'starts_when = "unreviewed"\n')
-    assert isinstance(decide(workflow_of(engine), facts_of(engine), []), End)
-    off = engine_of(tmp_path / "off", host, steps + 'starts_when = ""\n')
-    assert decide(workflow_of(off), facts_of(off), []) == Step("worker")
+    engine = engine_of(tmp_path, host, '[workflows."pr review"]\nstarts_when = "unreviewed"\n')
+    assert decide(engine, facts_of(engine), []) == [End("nothing to do")]
+    off = engine_of(tmp_path / "off", host, '[workflows."pr review"]\nstarts_when = ""\n')
+    assert decide(off, facts_of(off), []) == [Step("review checkout")]
 
 
 # ---- the workflow: review checkout -> pr reviewer -> owner yes on review -> post review
@@ -334,7 +332,9 @@ def test_a_new_head_after_post_review_and_before_ended_starts_the_next_round(tmp
     assert [e["again"] for e in entries(engine) if "ended" in e] == [HEAD] and len(agent.started) == 2
 
 
-NO_ASK = '[workflows."pr review"]\nsteps = ["review checkout", "pr reviewer", "post review"]\n'
+# The ask node and its edge are disabled and the reviewer goes on to the post (a layer changes one leaf, `disabled` removes a lower layer's entry).
+NO_ASK = ('[workflows."pr review".nodes."owner yes on review"]\ndisabled = true\n[workflows."pr review".edges."owner yes on review: no"]\n'
+          'disabled = true\n[workflows."pr review".nodes."pr reviewer"]\nnext = "post review"\n')
 
 
 def test_without_the_ask_the_review_is_posted_without_asking(tmp_path):
@@ -373,8 +373,9 @@ def test_a_closed_pr_is_not_reviewed_and_nothing_is_posted(tmp_path):
 
 def test_the_shipped_workflow_and_role_are_in_the_settings():
     loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"))
-    assert loaded.value("workflows.pr review.steps") == ["review checkout", "pr reviewer", "owner yes on review", "post review"]
-    assert loaded.table("workflows.pr review.per") == {"head": ["review checkout", "pr reviewer", "owner yes on review", "post review"]}
+    assert loaded.is_scheme(None, "pr review") and loaded.value("workflows.pr review.start") == "review checkout"
+    scheme = loaded.scheme(None, "pr review")
+    assert sorted(n for n, node in scheme.nodes.items() if list(node.per) == ["head"]) == sorted(["review checkout", "pr reviewer", "owner yes on review", "post review"])
     assert (loaded.value("workflows.pr review.again_when"), loaded.value("workflows.pr review.starts_when")) == ("head", "unreviewed")
     assert loaded.value("roles.pr reviewer.verdicts") == ["draft", "skip"] and loaded.value("roles.pr reviewer.writes_code") is False
     assert "pr review" in loaded.repository_value("o/r", "workflows")
