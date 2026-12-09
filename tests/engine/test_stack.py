@@ -5,7 +5,7 @@ Outside is fakes: one world holds several tasks, their branches and PRs; the jou
 import pytest
 
 from tests.engine.numbered import read_queue
-from singlepane.engine import daemon, decide, queue_tree, run, settings, works_on
+from singlepane.engine import daemon, queue_tree, run, settings, works_on
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.refs import Ref
