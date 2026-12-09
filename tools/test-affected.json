@@ -249,7 +249,7 @@
       "cmd": ["sh", "-c", "npm --prefix stories ci && npm --prefix stories run test-storybook"],
       "partial": {
         "files": ["stories/*.stories.js"],
-        "cmd": ["sh", "-c", "npm --prefix stories ci && npm --prefix stories run test-storybook -- \"$@\"", "sh", "{files}"],
+        "cmd": ["sh", "-c", "npm --prefix stories ci && STORY_FILES=\"$*\" npm --prefix stories run test-storybook", "sh", "{files}"],
         "relative_to": "stories"
       }
     },

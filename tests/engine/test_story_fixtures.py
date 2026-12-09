@@ -18,9 +18,25 @@ def fixtures():
     return {path: json.loads(path.read_text()) for path in sorted(FIXTURES.rglob("*.json"))}
 
 
+def used_defs(node, defs):
+    """The definitions the node reaches through $ref, transitively."""
+    names, todo = set(), [node]
+    while todo:
+        one = todo.pop()
+        if isinstance(one, dict):
+            ref = one.get("$ref")
+            if ref and ref.rsplit("/", 1)[1] not in names:
+                names.add(ref.rsplit("/", 1)[1])
+                todo.append(defs[ref.rsplit("/", 1)[1]])
+            todo.extend(one.values())
+        elif isinstance(one, list):
+            todo.extend(one)
+    return {name: defs[name] for name in sorted(names)}
+
+
 def schema_hash(route, status, document):
     """The sha256 of the route's answer schema with the shared definitions, as canonical JSON."""
-    found = {**document["routes"][route][str(status)], "$defs": document["$defs"]}
+    found = {**document["routes"][route][str(status)], "$defs": used_defs(document["routes"][route][str(status)], document["$defs"])}
     return hashlib.sha256(json.dumps(found, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -46,11 +62,19 @@ def test_every_state_has_story_and_fixture():
     assert "UnhandledRoute" in re.findall(r"^export const (\w+)", (STORIES / "tasks.stories.js").read_text(), re.M)
 
 
+def test_story_loads_the_fixtures_states_lists():
+    for screen, listed in states().items():
+        text = (STORIES / f"{screen}.stories.js").read_text()
+        for state, files in listed.items():
+            loaded = re.search(rf'^export const {state} = story\("([^"]+)"', text, re.M)
+            assert loaded and [loaded.group(1)] == files, (screen, state)
+
+
 def properties(node, defs, seen=()):
     """Every property path the schema defines, nested included; branches of anyOf are all taken."""
     if "$ref" in node:
         name = node["$ref"].rsplit("/", 1)[1]
-        return properties(defs[name], defs, seen) if name not in seen else set()
+        return properties(defs[name], defs, seen + (name,)) if name not in seen else set()
     found = set()
     for branch in node.get("anyOf", []):
         found |= properties(branch, defs, seen)

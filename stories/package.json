@@ -8,7 +8,7 @@
     "postinstall": "npm run worker --silent",
     "storybook": "npm run worker --silent && storybook dev -p 6006",
     "build-storybook": "npm run worker --silent && storybook build",
-    "test-storybook": "npm run worker --silent && storybook build --quiet && concurrently -k -s first -n SERVER,TEST \"http-server storybook-static --port 6007 --silent\" \"wait-on tcp:127.0.0.1:6007 && test-storybook --url http://127.0.0.1:6007\""
+    "test-storybook": "npm run worker --silent && storybook build --quiet && concurrently -k -s first -n SERVER,TEST \"http-server storybook-static --port 6007 --silent\" \"wait-on tcp:127.0.0.1:6007 && test-storybook --url http://127.0.0.1:6007 $STORY_FILES\""
   },
   "devDependencies": {
     "@storybook/html-vite": "10.6.10",
