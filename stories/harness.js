@@ -2,8 +2,10 @@
 import "../singlepane/web/api.js";
 import * as frame from "../singlepane/web/frame.js";
 import * as tasks from "../singlepane/web/screens/tasks.js";
+import * as inbox from "../singlepane/web/screens/inbox.js";
+import * as report from "../singlepane/web/screens/report.js";
 
-const SCREENS = { tasks };
+const SCREENS = { tasks, inbox, report };
 
 // The frame keeps its notice and footer in the page; a story has none, so the elements are made once.
 for (const id of ["notice", "footer"]) {
@@ -13,12 +15,14 @@ for (const id of ["notice", "footer"]) {
 // render(screen, page, arg) -> the page's <main>; it fills when the screen's reads answer, and `ready` settles then.
 // A failed read is shown as the frame shows it, as a `.err` line.
 export function render(screen, page, arg) {
+  frame.footer(null);   // the footer and the notice are outside the story's canvas: what the last story left there goes
+  frame.notice("");
   const pages = frame.makePages();
   const main = document.createElement("main");
   main.id = "page";
   const root = { fresh: true, live: () => true, replaceChildren: (...children) => main.replaceChildren(...children) };
   const again = () => pages[page].render(root, arg);
-  SCREENS[screen].register(pages, { ...frame, refresh: again, show: () => {}, state: { pending: null, messages: {} } });
+  SCREENS[screen].register(pages, { ...frame, refresh: again, show: () => {}, back: () => {}, count: () => {}, state: { pending: null, messages: {} } });
   main.ready = again().catch((error) => {
     main.replaceChildren(frame.el("p", { class: "err" }, error.message));
     main.dataset.failed = "";

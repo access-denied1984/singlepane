@@ -1,0 +1,137 @@
+{
+  "route": "GET /api/inbox",
+  "status": 200,
+  "schema": "5901c729063ce993722076c94c4fa4862c9a8bc365cb494b9ea4a774041fd95c",
+  "body": [
+    {
+      "qid": "q-21-1",
+      "kind": "question",
+      "choices": [
+        {
+          "key": "a:csv",
+          "label": "CSV",
+          "recommended": true
+        },
+        {
+          "key": "a:json",
+          "label": "JSON",
+          "recommended": false
+        }
+      ],
+      "ref": "demo/app#21",
+      "title": "Pick the export format",
+      "step": "architect",
+      "options": [
+        "accept",
+        "retry"
+      ],
+      "pr": null,
+      "output": "Both formats fit; CSV opens in any sheet.",
+      "head": null,
+      "workflow": "task",
+      "id": "21",
+      "number": 21,
+      "question": {
+        "text": "Which format should the export use?",
+        "done": [
+          "The export button is in place"
+        ],
+        "not_done": [
+          "The file format"
+        ],
+        "options": [
+          {
+            "id": "csv",
+            "label": "CSV",
+            "detail": "Opens in any spreadsheet.",
+            "recommended": true
+          },
+          {
+            "id": "json",
+            "label": "JSON",
+            "detail": "Keeps nested values.",
+            "recommended": false
+          }
+        ]
+      },
+      "recommended": "a:csv",
+      "reason": null,
+      "epic": {
+        "ref": "demo/app#e-3",
+        "title": "Export",
+        "done": 1,
+        "all": 4,
+        "read": true
+      },
+      "position": 2
+    },
+    {
+      "qid": "q-22-1",
+      "kind": "merge",
+      "choices": [
+        {
+          "key": "e:yes",
+          "label": "yes",
+          "recommended": true
+        },
+        {
+          "key": "e:no",
+          "label": "no",
+          "recommended": false
+        }
+      ],
+      "ref": "demo/app#22",
+      "title": "Add the import dialog",
+      "step": "merge",
+      "options": [
+        "yes",
+        "no"
+      ],
+      "pr": "https://example.test/demo/app/pull/22",
+      "output": null,
+      "head": "0a1b2c3",
+      "workflow": "task",
+      "id": "22",
+      "number": 22,
+      "question": null,
+      "recommended": "e:yes",
+      "reason": null,
+      "epic": {
+        "ref": "demo/app#e-4",
+        "read": false
+      },
+      "position": null
+    },
+    {
+      "qid": "q-23-1",
+      "kind": "question",
+      "choices": [
+        {
+          "key": "c:0",
+          "label": "Split it",
+          "detail": "Two pages, one topic each.",
+          "recommended": false,
+          "action": "retry",
+          "text": "Split the page in two."
+        }
+      ],
+      "ref": "demo/app#23",
+      "title": "Tidy the settings page",
+      "step": "worker",
+      "options": [
+        "retry"
+      ],
+      "pr": null,
+      "output": null,
+      "head": null,
+      "workflow": "task",
+      "id": "23",
+      "number": 23,
+      "question": null,
+      "recommended": null,
+      "reason": "the answer file was empty",
+      "epic": null,
+      "position": null
+    }
+  ]
+}

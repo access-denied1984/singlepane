@@ -9,9 +9,13 @@ export const fixtureOf = (name) => {
   return found;
 };
 
-export function handlerOf(fixture) {
+// `seen` is given the JSON body of each request the handler answers.
+export function handlerOf(fixture, seen) {
   const [method, path] = fixture.route.split(" ");
-  return http[method.toLowerCase()](path.replace(/\{(\w+)\}/g, ":$1"), () => HttpResponse.json(fixture.body, { status: fixture.status }));
+  return http[method.toLowerCase()](path.replace(/\{(\w+)\}/g, ":$1"), async ({ request }) => {
+    if (seen) seen(await request.json());
+    return HttpResponse.json(fixture.body, { status: fixture.status });
+  });
 }
 
 export const handlersFor = (...names) => names.map((name) => handlerOf(fixtureOf(name)));
