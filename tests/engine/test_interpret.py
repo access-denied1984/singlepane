@@ -242,3 +242,49 @@ def test_touched_glob_double_star():
     assert cel.evaluate(cel.parse("touched('b/**')"), env) is False
     assert cel.evaluate(cel.parse("touched('*.md')"), env) is True
     assert cel.evaluate(cel.parse("touched('a/**') && !touched('b/**')"), env) is True
+
+
+def test_a_commit_that_moved_sends_the_token_back_to_the_first_stale_visit_under_per_commit():
+    s = scheme()
+    s.nodes["push"] = replace(s.nodes["push"], per=("commit",))
+    journal = [e("take", "ok"), e("work", "ok"), e("push", "ok", per={"commit": "c1"})]
+    assert go(journal, facts(commit="c1"), s) == [Step("review")]
+    assert go(journal, facts(commit="c2"), s) == [Step("push")]
+
+
+def test_cleanup_entries_after_an_ended_are_no_round():
+    s = scheme(again_when="head")
+    ended = [e("take", "ok"), e("review", "go", "h1"), {"ended": "done", "again": "h1"},
+             {"started": "cleanup"}, e("cleanup", "ok", "h1")]
+    assert go(ended, facts(head="h1"), s) == [End("done")]
+    assert go(ended, facts(head="h2"), s) == [Step("take")]
+
+
+def setup_scheme():
+    return parse("task", {"start": "take", "nodes": {
+        "take": {"kind": "action", "do": "take", "passes": ["ok"], "next": "setup"},
+        "setup": {"kind": "action", "do": "setup", "passes": ["ok"], "per": ["setup"], "next": "work"},
+        "work": {"kind": "role", "role": "worker", "passes": ["ok", "split"], "next": "done"},
+        "ask": {"kind": "ask", "options": ["yes", "no"]},
+        "done": {"kind": "end", "reason": "done"}},
+        "edges": {"split": {"from": "work", "to": "ask", "when": "result == 'split'", "order": 1},
+                  "no": {"from": "ask", "to": "work", "when": "result == 'no'", "order": 1, "return": True}}})
+
+
+def test_a_stale_setup_does_not_take_back_an_open_question_and_runs_first_after_the_answer():
+    s, mark = setup_scheme(), "a" * 64
+    entries = [e("take", "ok"), e("setup", "ok", "h1", per={"setup": mark}), e("work", "split", "h1")]
+    stale = facts(no_setup=False, setup_mark="")
+    assert [type(d) for d in go(entries, stale, s)] == [Ask]                       # the open question is not taken back
+    answered = entries + [e("ask", "no", "h1", source="owner")]
+    assert go(answered, stale, s) == [Step("setup")]                               # setup runs first, then the worker
+
+
+def test_work_the_snapshot_has_seen_is_not_new_and_work_it_has_not_is():
+    from singlepane.engine.per import new_work
+    work = (("t1", "c1", "u1"), ("t2", "c2", "u2"))
+    assert new_work(work, [{"started": "a", "snapshot": {"t1": {"c1": "u1"}}}]) == (("t2", "c2", "u2"),)
+    assert new_work(work, []) == work
+    assert work_digest(()) == ""
+    assert work_digest(work) == work_digest(tuple(reversed(work))) != ""
+    assert len(work_digest(work)) == 16
