@@ -51,6 +51,7 @@ from ..adapters.github.git_tools import git as run_git
 from . import agents, epics, guard, probe, processes, providers, qa_scenarios, qa_verdict, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
+from . import entries as entries_module
 from . import flow as flow_module
 from . import pin
 from .pin import PinnedJournal
@@ -176,6 +177,7 @@ class Ctx:
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
         self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
         self.via = ""       # the interrupt the step being run is an excursion for
+        self.token = ""     # the token the step being run is for ("" = main): its entries carry it
 
     def source(self):
         """`(base_from, fetch)` of this reference's workflow: passed to every git call that reads the base."""
@@ -311,6 +313,70 @@ def run_split(ctx, node):
     reason = "split into " + ", ".join(f"#{part}" for part in parts)
     attempt("the split task closed", lambda: ctx.tracker.close(ctx.task.number, reason), lambda: ctx.tracker.task(ctx.task.number).state == "closed")
     return Done("partial", {"tasks": parts, "failed": failed}, note="the split task was not closed") if failed else Done("ok", {"tasks": parts})
+
+
+ADD_MARKER = "<!-- singlepane add-tasks {subject} {generation} {index} -->"      # in the body of the task of one finding: how a retry finds it
+
+
+def role_findings(ctx, role):
+    """`(g, findings)` of the last verdict of `role`: `g` is the journal index of its entry; `(None, [])` when it gave none."""
+    for index in range(len(ctx.entries) - 1, -1, -1):
+        entry = ctx.entries[index]
+        if entry.get("source") == "role" and ctx.flow.role_of_node(entry.get("step")) == role:
+            found = (entry.get("data") or {}).get("findings")
+            return index, found if isinstance(found, list) else []
+    return None, []
+
+
+def finding_task(finding, number):
+    """`(title, body)` of the task of one finding. One without a title is not dropped: its first line of text names it."""
+    finding = finding if isinstance(finding, dict) else {"title": str(finding)}
+    text = str(finding.get("body") or "")
+    title = str(finding.get("title") or "").strip() or next((line.strip() for line in text.splitlines() if line.strip()), f"Finding {number}")
+    where = "\n".join(f"{name.title()}: {finding[name]}" for name in ("scenario", "step") if finding.get(name))
+    return title, "\n\n".join(part for part in (text, where) if part)
+
+
+def run_add_tasks(ctx, node):
+    """Each finding of the last verdict of the role `args.from` becomes a sub-task of the subject, with the status of the event `args.status`; the subject
+    stays open. The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one; a new verdict has new
+    markers. Attachment and status are read back; what failed makes the result `partial`. A retry sets no status on a task that is closed, taken or done."""
+    role, event = ctx.args.get("from"), ctx.args.get("status", PART_QUEUED)
+    if not role:
+        return Aborted("add tasks: the node's args name no role in `from`")
+    generation, findings = role_findings(ctx, role)
+    if not findings:
+        return Done("none")
+    subject = subject_id(ctx.subject)
+    if not subject.isdigit():
+        return Aborted(f"add tasks: {subject!r} is no task number, so nothing can be made its sub-task")
+    parent = int(subject)
+    tasks, failed = [], []
+    for index, finding in enumerate(findings):
+        marker = ADD_MARKER.format(subject=subject, generation=generation, index=index)
+        title, body = finding_task(finding, index + 1)
+        what = f"finding {index + 1}"
+        try:
+            found = ctx.tracker.find_marked(marker)
+            number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}")
+            tasks.append(number)
+            what = f"#{number}"
+            ctx.tracker.attach(parent, number)
+            if ctx.tracker.epic_of(number) != subject:
+                raise RuntimeError(f"the attachment to #{parent} was not read back")
+            current = ctx.tracker.task(number)
+            moved_on = current.state == "closed" or current.status in {ctx.tracker.statuses.get(e) for e in ("taken", "done")} - {None}
+            if not (found and moved_on):
+                ctx.tracker.set_status(number, event)
+                if ctx.tracker.task(number).status != ctx.tracker.statuses[event]:
+                    raise RuntimeError("the status was not read back")
+        except guard.Forbidden:
+            raise
+        except Exception as error:      # a tracker write or read failed: the others still go, this one is tried again
+            failed.append({"task": what, "reason": str(error)})
+    if failed:
+        return Done("partial", {"tasks": tasks, "failed": failed}, note=f"{len(failed)} of the findings' tasks were not written")
+    return Done("ok", {"tasks": tasks})
 
 
 def run_close(ctx, node):      # a task the code host closed with the merge is left as it is
@@ -572,7 +638,7 @@ def merge_under_lock(ctx, step, target, head):
     if plan.outcome == "conflict":
         return Aborted(f"{head[:12]} conflicts with {target}: nothing was merged")
     ctx.journal.append({"started": step, "target": target, "old": plan.old, "new": plan.new, "checkout": checkout, "head": head,
-                        "branch": ctx.branch, "source": "engine"})
+                        "branch": ctx.branch, "source": "engine", **marks_token(ctx)})
     return settled_merge(ctx, target, head, plan.old, plan.new, git.apply_merge(target, plan.old, plan.new, checkout))
 
 
@@ -688,7 +754,7 @@ def host_checks(ctx, step):
         return Done("changed", {"reason": why, "commit": commit}, head=head)
     handle = uuid.uuid4().hex
     ctx.journal.append({"started": step, "handle": handle, "runs": "command", "folder": folder, "head": head, "commit": commit,
-                        "branch": ctx.branch, "source": "engine"})   # known before the process exists
+                        "branch": ctx.branch, "source": "engine", **marks_token(ctx)})   # known before the process exists
     command_check(ctx).start(handle, folder, command)
     return Pending(f"command {handle}", started=True)
 
@@ -793,7 +859,7 @@ def merge_one(ctx, step):
     old = ctx.host.branch_head(target)
     if repository_value(ctx, "require_up_to_date") and old and not ctx.git.contains(old, head, fetch):
         return Done("behind", {"target": target, "old": old}, head=head)
-    ctx.journal.append({"started": step, "via": "host", "old": old, "target": target, "head": head, "branch": ctx.branch, "source": "engine"})
+    ctx.journal.append({"started": step, "via": "host", "old": old, "target": target, "head": head, "branch": ctx.branch, "source": "engine", **marks_token(ctx)})
     try:
         ctx.host.merge(ctx.facts.pr, ctx.facts.head)
     except StaleHead as error:                          # the head moved: the owner's yes no longer counts
@@ -833,7 +899,7 @@ def host_push_merge(ctx, step, pull, target, head, fetch):
         return Done("closed", head=now.head)
     if now.head != head or now.base != target:
         return Done("changed", {"approved": head, "head": now.head, "base": now.base}, head=head)
-    ctx.journal.append({"started": step, "via": "push", "base": base, "new": new, "approved": head, "target": target, "branch": ctx.branch, "source": "engine"})
+    ctx.journal.append({"started": step, "via": "push", "base": base, "new": new, "approved": head, "target": target, "branch": ctx.branch, "source": "engine", **marks_token(ctx)})
     try:
         ctx.git.push_merge(target, base, new)
     except RemoteMoved as error:
@@ -864,7 +930,7 @@ def generation(ctx, field):
     roles, start = ctx.loaded.names("roles"), last_ended(ctx.entries) + 1
     for index in range(len(ctx.entries) - 1, start - 1, -1):
         entry = ctx.entries[index]
-        if role_of_entry(entry) in roles and field in (entry.get("data") or {}):
+        if entries_module.role_of(entry, roles) in roles and field in (entry.get("data") or {}):
             started = next((e for e in reversed(ctx.entries[:index]) if e.get("started") == entry["step"]), {})
             return index, entry, started.get("snapshot") or {}
     return None
@@ -941,7 +1007,7 @@ def host_resolve(ctx, step):
 
 def consumed(ctx, field):
     """`field` of `data` of the round's last role entry that has it, else None."""
-    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if role_of_entry(e) in ctx.loaded.names("roles")
+    return next(((e.get("data") or {})[field] for e in reversed(ctx.round) if entries_module.role_of(e, ctx.loaded.names("roles")) in ctx.loaded.names("roles")
                  and (e.get("data") or {}).get(field)), None)
 
 
@@ -1074,24 +1140,26 @@ REPLIES_NOTE = (' The data also holds "summary" (what you changed and why, for t
                 "for each thread listed above; a reply to another thread is dropped.")
 
 
-def role_of_entry(entry):
-    """The role of a journal entry: its `role` (a scheme's role node), else its step (an old workflow's step is named as its role)."""
-    return entry.get("role") or entry.get("step")
+def marks_token(ctx):
+    """`{"token": ...}` when the step is for a branch's token; nothing for the main token."""
+    token = getattr(ctx, "token", "")
+    return {"token": token} if token else {}
 
 
 def marks(ctx, step):
     """What the entries of a scheme's step say besides its node: the `role` of a role node, the `via` of an excursion."""
+    token = marks_token(ctx)
     if not isinstance(ctx.flow, SchemeFlow):
-        return {}
+        return token
     role = ctx.flow.role_of_node(step)
-    return {**({"role": role} if role else {}), **({"via": ctx.via} if ctx.via else {})}
+    return {**({"role": role} if role else {}), **({"via": ctx.via} if ctx.via else {}), **token}
 
 
-def history(entries, role):
+def history(journal, role):
     """What was recorded since this role last ran (its last entry of `source: role`): the other steps' findings and
     reasons, and the owner's answers, with their text, to this role's own questions."""
-    mine = [i for i, e in enumerate(entries) if role_of_entry(e) == role and e.get("source") == "role"]
-    seen = entries[mine[-1] + 1:] if mine else entries
+    mine = [i for i, e in enumerate(journal) if entries_module.role_of(e, [role]) == role and e.get("source") == "role"]
+    seen = journal[mine[-1] + 1:] if mine else journal
     lines = [f"- {e['step']}: {e.get('result') or e.get('answer')}" + (f" {json.dumps(e['data'], ensure_ascii=False)}" if e.get("data") else "")
              for e in seen if e.get("step") and (e.get("data") or e.get("source") == "owner")]
     return "Recorded since you last ran:\n" + "\n".join(lines) + "\n" if lines else ""
@@ -1440,7 +1508,7 @@ def setup_run(ctx, step):
     keep_result_out_of_git(folder)
     handle = uuid.uuid4().hex
     ctx.journal.append({"started": step, "handle": handle, "runs": "command", "folder": folder, "head": ctx.facts.head, "branch": ctx.branch,
-                        "digest": setup_digest(command), "source": "engine"})
+                        "digest": setup_digest(command), "source": "engine", **marks_token(ctx)})
     command_check(ctx).start(handle, folder, command)
     return Pending(f"command {handle}", started=True)
 
@@ -1567,6 +1635,7 @@ ACTIONS = {      # the actions a node's `do` names; `results` are the literals o
     "close task": action("tracker", run_close, CLOSE, "ok"),
     "split task": action("tracker", run_split, "split task", "ok"),
     "members": action("tracker", run_members, "members", "ok", "partial"),
+    "add tasks": action("tracker", run_add_tasks, "add tasks", "ok", "partial", "none"),
     "branch": git_action("branch", "ok", "no target"),
     "pr branch": git_action("pr branch", "ok", "no target"),
     "review checkout": git_action(REVIEW_CHECKOUT, "ok"),
@@ -1681,6 +1750,8 @@ def record(ctx, step, done):
     begun = unfinished(ctx.journal.read()).get(step, ())
     last = next((e for e in reversed(begun) if "target" not in e), {})      # a merge's own entries (with `target`) say `via` of another thing
     entry.update({key: last[key] for key in ("role", "via") if key in last})
+    if token := next((entries_module.token_of(e) for e in reversed(begun) if entries_module.token_of(e)), getattr(ctx, "token", "")):     # a recovered step: its start says
+        entry["token"] = token
     bound = {fact: value for started in begun for fact, value in started.get("per", {}).items()}
     if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
         entry["per"] = per
@@ -1918,7 +1989,7 @@ def step(engine, ref):
                 return busy
             if kind_of(ctx, decision.name) == "role":
                 wait_for_chat(engine, ref)
-            ctx.via = decision.via
+            ctx.via, ctx.token = decision.via, getattr(decision, "token", "")
             return run_step(ctx, decision.name)
         if isinstance(decision, Wait) and (auto := workflow.auto_yes(decision.step)) \
                 and engine.loaded.repository_value(engine.repository, auto):
