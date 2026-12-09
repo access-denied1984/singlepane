@@ -577,8 +577,8 @@ def test_an_epic_closed_after_a_merge_nobody_vouched_for_still_asks(remote, monk
 # ---- the shipped tables
 
 ROAD = {"epic": ["epic branch", "merge base", "push", "checks gate", "host checks gate", "checks", "open PR start", "open PR gate", "open PR",
-                 "owner yes on merge", "merge gate", "merge", "tasks status: done", "close tasks", "task status: done", "close task"],
-        "epic local": ["epic branch", "merge base", "checks gate", "checks", "owner yes on merge", "merge gate", "checkout gate", "merge locally",
+                 "qa gate", "owner yes on merge", "merge gate", "merge", "tasks status: done", "close tasks", "task status: done", "close task"],
+        "epic local": ["epic branch", "merge base", "checks gate", "checks", "qa gate", "owner yes on merge", "merge gate", "checkout gate", "merge locally",
                        "tasks status: done", "close tasks", "task status: done", "close task"]}
 
 
@@ -597,7 +597,7 @@ def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_ch
             node = next((e.to for e in edges if e.id == f"{node}: next"), None) or next(e.to for e in edges if not e.when)
         assert walked == ROAD[name] and node == "done"
         assert scheme.start == "epic start" and [e.to for e in scheme.edges_from("epic start")] == ["merge base", "epic branch"]
-        assert {id: n.max_visits for id, n in scheme.nodes.items() if n.max_visits} == {"merge base": 3, "tasks status: done": 3, "close tasks": 3}
+        assert {id: n.max_visits for id, n in scheme.nodes.items() if n.max_visits} == {"merge base": 3, "tasks status: done": 3, "close tasks": 3, "qa": 3, "qa again": 1, "add tasks": 3}
         routes = {e.id: e.to for e in scheme.edges}
         assert routes["checks: changed"] == "merge base" and routes["tasks status: done: partial"] == "tasks status: done"
         assert [scheme.nodes[gate].until for gate in ("checks gate", "merge gate")] == ["!members_not_ready"] * 2
