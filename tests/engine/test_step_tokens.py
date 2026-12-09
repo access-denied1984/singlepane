@@ -1,4 +1,6 @@
 """Unfinished starts by (node, token), `run.recover` over every one of them, `run.step` with several decisions (singlepane/engine/run.py)."""
+from dataclasses import replace
+
 import pytest
 
 from singlepane.engine import run
@@ -138,3 +140,31 @@ def test_a_settled_recovery_reports_the_tokens_still_active(tmp_path):
     agent.waiting = dict.fromkeys(agent.waiting, 0) | {list(agent.waiting)[-1]: 9}      # a has finished without passing, b still runs
     settled = run.step(engine, TASK)
     assert settled.decision.name == "review a" and settled.result == "no_go" and settled.tokens == 2
+
+
+def test_a_held_engine_launches_no_other_branch(tmp_path):
+    world, agent, engine = make(tmp_path, {"reviewer": [("go", {}), ("go", {})]})
+    agent.running = 99
+    run.step(engine, TASK)
+    out = run.step(replace(engine, hold=True), TASK)
+    assert out.decision == Wait("review a") and out.result is None and out.tokens == 2
+    assert list(run.unfinished(task_journal(tmp_path).read())) == [("review a", A)]
+
+
+def test_a_held_engine_with_nothing_begun_waits(tmp_path):
+    world, agent, engine = make(tmp_path)
+    out = run.step(replace(engine, hold=True), TASK)
+    assert isinstance(out.decision, Wait) and out.result is None and out.note and out.tokens == 2
+    assert not [e for e in task_journal(tmp_path).read() if "started" in e]
+
+
+def test_a_busy_reference_counts_no_tokens(tmp_path):
+    world, agent, engine = make(tmp_path)
+    with run.locked(task_journal(tmp_path).path.with_suffix(".lock")):
+        assert run.step(engine, TASK).tokens == 0
+
+
+def test_a_busy_branch_reports_the_active_tokens(tmp_path, monkeypatch):
+    world, agent, engine = make(tmp_path)
+    monkeypatch.setattr(run, "take_branch", lambda ctx: run.Outcome(Wait("branch busy"), None, "used elsewhere"))
+    assert run.step(engine, TASK).tokens == 2

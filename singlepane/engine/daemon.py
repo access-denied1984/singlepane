@@ -26,7 +26,7 @@ A woken task is stepped one step at a time: a step that did something wakes the 
 a started agent holds its slot until the process exits. A slot is one of `queue.parallel`: a reference holds one per running
 agent (a fork's branches count each), at least one while a step runs, unless its workflow has `takes_slot = false`. Begun references go first, then by `queue.workflow_order`. Tasks already begun go before queued ones; each group goes in `queue.order`, then as listed by the
 tracker. `queue.mode`: `always`; `pause` (nothing new starts: a running task finishes the step it is in, i.e. its agent's
-result is recorded, and the next step waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
+result is recorded, and the next step or branch of a fork waits); `schedule` (`always` inside the windows of `queue.schedule`, else `pause`).
 
 An epic in the tracker's queue (a queue entry of kind `epic`: `Tracker.queue`) is its open tasks, in dependency order (`Tracker.blockers`,
 ties by number); the epic itself is no task of the queue, and `queue.order` naming it places its tasks. A task waits while a blocker
@@ -193,6 +193,11 @@ def agents_running(engine, handles):
 def agent_running(engine, entries):
     """Whether the agent of a started and unfinished role step still runs, by its handle."""
     return bool(agents_running(engine, handles_of(entries)))
+
+
+def to_finish(engine, entries):
+    """Whether a started step has no running agent: there is a result to record, or a step to run again."""
+    return len(run.unfinished(entries)) > agents_running(engine, handles_of(entries))
 
 
 # ---- the daemon's own code
@@ -1122,14 +1127,16 @@ class Daemon:
             needs_slot = self.takes_slot(reference)
             if known.ended or gave_up(entries[reference]):
                 del self.woken[reference]
-            elif reference not in self.busy and (slots > 0 or not needs_slot) and (allowed or run.unfinished(entries[reference])):
+            elif reference not in self.busy and (slots > 0 or not needs_slot) \
+                    and (allowed or to_finish(self.engine(known.repository), entries[reference])):     # else it stays woken
                 if not entries[reference] and self.passed_over(known):
                     continue                        # stays woken: a later pick may take it
                 if not entries[reference] and self.blocked(known):
                     del self.woken[reference]       # held back by its blockers: no slot; the poll wakes it when they change
                     continue
                 self.log(f"{reference}: step ({self.woken.pop(reference)})")
-                future = self.pool.submit(self.step, self.cache[known.repository], known.ref)
+                engine = self.cache[known.repository]
+                future = self.pool.submit(self.step, engine if allowed else replace(engine, hold=True), known.ref)
                 future.add_done_callback(lambda _: self.kick.set())
                 self.busy[reference] = future
                 slots -= needs_slot
@@ -1254,7 +1261,7 @@ class Daemon:
         if isinstance(decision, End):
             known.ended = True
             return
-        known.tokens = outcome.tokens
+        known.tokens = outcome.tokens or known.tokens
         running = agents_running(engine, handles_of(self.journal(engine, known.ref).read()))
         # another branch to go on with: one stays launchable, or this one recorded a result; a wait or a refusal does not repeat itself
         if outcome.result is not None and (outcome.more or outcome.result != "started" and outcome.tokens > 1):

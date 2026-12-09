@@ -161,6 +161,7 @@ class Machine:
         self.clock_now = datetime(2026, 12, 4, 12, 0)
         self.behaviour = self.script
         self.refs, self.by_ref = [], None       # the references stepped; a behaviour of the whole reference, when a test has one
+        self.engines = []                       # the engine each step was given
 
     def set(self, text):
         self.engine_file.write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:acme/demo"\n' + text)
@@ -174,6 +175,7 @@ class Machine:
         number = int(ref.id)
         self.calls.append(number)
         self.refs.append(ref.text())
+        self.engines.append(engine)
         return self.by_ref(engine, ref) if self.by_ref else self.behaviour(engine, number)
 
     def script(self, engine, number):
@@ -2079,6 +2081,7 @@ def test_with_one_slot_the_second_branch_waits_for_the_first(machine):
     found.tick()
     found.tick()
     assert fork.started() == ["a"] and machine.calls == [1]
+    assert list(found.woken) == [f"{REPOSITORY}#1"]         # the other branch waits for a slot, it is not forgotten
     machine.agent.state["a"] = FINISHED
     found.tick()
     assert fork.started() == ["a", "b"]
@@ -2157,3 +2160,63 @@ def test_takes_slot_false_references_run_whatever_the_slots_say(machine, prs):
     prs.found = [(3, "v1")]
     poll_again(machine, found)
     assert f"{REPOSITORY}#pr-3" in machine.refs
+
+
+SCHEDULED = '[queue]\nmode = "schedule"\nschedule = ["09:00-17:00"]\nparallel = 3\n[daemon]\nsafety_interval = 100000000\n'
+
+
+def held_after_the_first_branch(machine, hold, **options):
+    """A fork whose branch `a` is started, while `hold` stops new starts during that very step."""
+    fork, found = forked(machine, 3, **options)
+    machine.set(SCHEDULED)
+    found = machine.daemon()
+    fork.during = lambda: hold(machine, found) if not fork.started() else None
+    found.tick()
+    found.tick()
+    found.tick()
+    return fork, found
+
+
+def close_window(machine, found):
+    machine.clock_now = datetime(2026, 12, 4, 20, 0)
+
+
+def pause(machine, found):
+    machine.set('[queue]\nmode = "pause"\nparallel = 3\n')
+    found.reload()          # as the next tick does before it harvests the step
+
+
+def drain(machine, found):
+    found.moved_to = "c2"
+
+
+@pytest.mark.parametrize("hold", [pause, close_window, drain])
+def test_a_fork_starts_no_further_branch_while_nothing_new_may_start(machine, hold):
+    fork, found = held_after_the_first_branch(machine, hold)
+    found.wake(f"{REPOSITORY}#1", "inbox answer")
+    found.tick()
+    assert fork.started() == ["a"] and machine.calls == [1]
+
+
+def test_the_held_branch_starts_when_the_window_opens(machine):
+    fork, found = held_after_the_first_branch(machine, close_window)
+    machine.clock_now = datetime(2026, 12, 4, 12, 0)
+    found.tick()
+    assert fork.started() == ["a", "b"]
+
+
+def test_a_finished_branch_is_recorded_under_a_hold_and_nothing_is_launched(machine):
+    fork, found = held_after_the_first_branch(machine, close_window, longer=("a",))
+    machine.agent.state["a"] = FINISHED
+    found.tick()
+    found.tick()
+    assert [e["step"] for e in machine.journal(1).read() if "step" in e] == ["a"]
+    assert fork.started() == ["a"] and machine.calls == [1, 1]
+    assert [engine.hold for engine in machine.engines] == [False, True]
+
+
+def test_an_outcome_that_counted_no_tokens_keeps_the_last_count(machine):
+    fork, found = forked(machine, 3)
+    found.tick()
+    found.settle(f"{REPOSITORY}#1", Outcome(Wait("busy"), None, "another step of this reference is running", tokens=0))
+    assert found.known[f"{REPOSITORY}#1"].tokens == 2
