@@ -31,10 +31,6 @@ when = "result == 'no_go'"
 from = "reviewer"
 to = "@owner"
 '''
-OLD = '''[workflows.oldflow]
-works_on = "task"
-steps = ["worker", "reviewer"]
-'''
 
 
 def loaded_for(home_):
@@ -76,10 +72,3 @@ def test_show_prints_the_layer_of_an_edge(home):
     assert "reviewer: go: reviewer -> done [when result == 'go' && !needs_work] order 0 (repository)" in lines
     assert "reviewer: no_go: reviewer -> @owner [when result == 'no_go'] order 7 (machine)" in lines
     assert any(line.startswith("node worker") and "kind=role" in line for line in lines)
-
-
-def test_the_old_format_workflow_is_named_not_a_scheme_yet(home):
-    home.repository_layer(SCHEME + OLD + '[repository_defaults]\nworkflows = ["flowx", "oldflow"]\n')
-    code, out = text_of(home, "check")
-    assert code == 0
-    assert "workflow oldflow: not a scheme yet" in out.splitlines()
