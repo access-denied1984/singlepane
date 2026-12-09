@@ -3,21 +3,14 @@ from types import SimpleNamespace
 
 from singlepane.engine import flow as flow_module
 from singlepane.engine import run, scheme_check, tags, works_on
-from singlepane.engine.decide import Workflow
-from tests.engine.golden import oracle
 from tests.engine.test_run import LOADED
 
 UNTAGGED = SimpleNamespace(tags=lambda node: frozenset())
-TASK = Workflow.from_settings(oracle.settings(), "task", run.STEPS)
+TASK = run.flow_of_settings(LOADED, "task")
 
 
 def entry(step, result, **data):
     return {"step": step, "result": result, "data": data, "source": "engine"}
-
-
-def test_the_registry_lists_the_tags_the_old_table_gives():
-    used = {tag for table in tags.OLD_TAGS.values() for tag in table}
-    assert used <= set(tags.TAGS)
 
 
 def test_tagged_finds_entries_by_the_tag_of_their_node():

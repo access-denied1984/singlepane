@@ -1,26 +1,11 @@
-"""The action registry `ACTIONS` beside `STEPS` (singlepane/engine/run.py): every action points at the function the old tables call."""
+"""The action registry `ACTIONS` (singlepane/engine/run.py)."""
 import ast
 from pathlib import Path
 from types import SimpleNamespace
 
 from singlepane.engine import run
-from singlepane.engine.decide import RETARGET_STEP
 
-RENAMED = {"take task": "set status", "task status: done": "set status", "tasks status: done": "members", "close tasks": "members"}
-OLD_KINDS = ("git", "codehost", "tracker")
 ASK_ONLY = {"yes"}      # `pass_owner_yes` records an ask step's yes by setting: an ask is no action of the registry
-
-
-def old_action_steps():
-    return {name for name, spec in run.STEPS.items() if spec.kind in OLD_KINDS}
-
-
-def test_every_old_action_step_is_an_action_or_renamed():
-    missing = {name for name in old_action_steps() if name not in run.ACTIONS}
-    assert missing == set(RENAMED)
-    assert all(target in run.ACTIONS for target in RENAMED.values())
-    assert "pr branch" in run.ACTIONS
-    assert {name: a.kind for name, a in run.ACTIONS.items() if a.kind not in OLD_KINDS} == {"setup": "command"}      # the one action that runs a process
 
 
 def test_every_done_literal_is_a_declared_result():
@@ -31,23 +16,6 @@ def test_every_done_literal_is_a_declared_result():
     declared = set().union(*(action.results for action in run.ACTIONS.values())) | ASK_ONLY
     assert literals - declared == set()
     assert run.KEPT in run.ACTIONS["cleanup"].results
-
-
-def test_each_action_calls_the_function_the_old_table_calls():
-    for name, function in run.GIT.items():
-        assert run.ACTIONS[name].run is function and run.ACTIONS[name].kind == "git"
-        assert run.ACTIONS[name].recover is run.git_recover
-    for name, function in run.HOST.items():
-        key = "retarget" if name == RETARGET_STEP else name
-        assert run.ACTIONS[key].run is function and run.ACTIONS[key].kind == "codehost"
-        assert run.ACTIONS[key].recover is run.host_recover
-    assert run.ACTIONS["set status"].run is run.run_set_status
-    assert run.ACTIONS["close task"].run is run.run_close
-    assert run.ACTIONS["split task"].run is run.run_split
-    assert run.ACTIONS["members"].run is run.run_members
-    for name in old_action_steps() & set(run.ACTIONS):
-        spec, action = run.STEPS[name], run.ACTIONS[name]
-        assert (action.needs_host, action.approved_by, action.consumes) == (spec.needs_host, spec.approved_by, spec.consumes)
 
 
 class Works:

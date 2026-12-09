@@ -3,14 +3,11 @@ import copy
 from types import SimpleNamespace
 
 from singlepane.engine import daemon, flow as flow_module, pin, run, scheme_check
-from singlepane.engine.decide import Workflow
 from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.ports import Facts, Task
-from singlepane.engine.refs import Ref
 from singlepane.engine.scheme import parse
 from singlepane.engine.scheme_flow import SchemeFlow
-from tests.engine.golden import oracle
 from tests.engine.test_run import REPOSITORY, TASK, build, journal as task_journal
 
 TABLE = {
@@ -77,9 +74,7 @@ def test_the_facade_methods_of_schemeflow():
     assert FLOW.active_tokens(facts(), []) == [""]
 
 
-def test_flow_of_returns_a_workflow_for_the_old_format_and_a_schemeflow_for_a_scheme():
-    old = SimpleNamespace(workflow=Workflow.from_settings(oracle.settings(), "task", run.STEPS), loaded=Loaded(None), repository=REPOSITORY)
-    assert isinstance(run.flow_of(old, Ref(REPOSITORY, "task", "7", ""), []), Workflow)
+def test_flow_of_returns_a_schemeflow():
     new = engine_of(scheme())
     found = run.flow_of(new, TASK, [])
     assert isinstance(found, SchemeFlow) and found.name == "task" and found.pinned is False

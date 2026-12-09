@@ -4,14 +4,9 @@ from types import SimpleNamespace
 import pytest
 
 from singlepane.engine import daemon, inbox, run, settings as settings_module, works_on
-from singlepane.engine.decide import Workflow
 from singlepane.engine.ports import Facts, IncompleteRead, Pr, Task
 from singlepane.engine.refs import Ref
 from tests.engine.golden import oracle
-
-
-def build(name):
-    return Workflow.from_settings(oracle.settings(), name, run.STEPS)
 
 
 class StubFlow:
@@ -71,19 +66,10 @@ def stub_reads(monkeypatch):
     monkeypatch.setattr(works_on, "journalled_target", lambda flow, entries: "master")
 
 
-@pytest.mark.parametrize("workflow, calls", [("task local", 0), ("task", 1)])
-def test_a_live_fact_is_read_only_when_the_flow_names_it(monkeypatch, workflow, calls):
-    stub_reads(monkeypatch)
-    counted = []
-    engine = engine_for(build(workflow), lambda number: counted.append(number) or [])
-    works_on.task_facts(engine, task_ref(workflow), [])
-    assert len(counted) == calls
-
-
 def test_a_flow_that_does_not_read_a_fact_is_not_asked_for_it(monkeypatch):
     stub_reads(monkeypatch)
     counted = []
-    engine = engine_for(build("task"), lambda number: counted.append(number) or [])
+    engine = engine_for(StubFlow(), lambda number: counted.append(number) or [])
     monkeypatch.setattr(run, "workflow_of", lambda engine, ref: StubFlow(read=()))
     works_on.task_facts(engine, task_ref("task"), [])
     assert counted == []
