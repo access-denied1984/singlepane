@@ -153,7 +153,9 @@ The time budget in milliseconds of the reads the first screen of the Settings ta
 
 ## `web.budget_kb.<page>`
 
-What a page of the owner interface may take: the KB (1024 bytes) of the answers of its reads, the inbox count included. The pages are `inbox`, `tasks`, `queue`, `report`, `settings` and `providers`. Shipped `100`; `tests/test_page_budget.py` holds the engine to them on a state with hundreds of tasks and journals.
+What a page of the owner interface may take: the KB (1024 bytes) of the answers of its reads, the inbox count
+included. The pages are `inbox`, `tasks`, `queue`, `report`, `settings` and `providers`. Shipped `100`;
+`tests/test_page_budget.py` holds the engine to them on a state with hundreds of tasks and journals.
 
 ## `web.row_output_chars`
 
