@@ -402,6 +402,18 @@ def actions_of(engine, workflow, asked, entries=None):
     return found
 
 
+def task_actions(engine, ref, entries):
+    """`(differs, actions)` of the task's page: whether the settings hold another structure than the pin, and the owner's actions (asking
+    or not: `repin` whenever the pin differs; `retry` only under a question, where its node is known)."""
+    workflow = workflow_of(engine, ref)
+    differs = bool(workflow.repinnable() and pin.differs(pin.pin_of(entries), workflow.scheme))
+    asks = open_asks(entries)
+    if asks:
+        return differs, actions_of(engine, workflow, asks[0], entries)
+    found = [a for a in engine.loaded.value("inbox.actions", []) if a in OWNER_ACTIONS and a != RETRY]
+    return differs, found + [REPIN] * differs
+
+
 def options_of(engine, ref, asked, entries=None):
     """The options of `asked`; `entries` (the journal's, read here when None) decide whether `repin` is offered."""
     workflow = workflow_of(engine, ref)
