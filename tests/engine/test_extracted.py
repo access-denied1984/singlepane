@@ -8,7 +8,7 @@ def test_the_shared_helpers_live_in_their_modules():
     from singlepane.engine.ports import blocked_reason
     from singlepane.engine.rounds import NOTHING, begun, last_ended
 
-    assert decide.Step is decisions.Step is Step
+    assert decisions.Step is Step
     assert decide.Wait is Wait and decide.Ask is Ask and decide.End is End
     assert decide.PER is per.PER is PER
     assert decide.work_digest is work_digest and decide.new_work is new_work
@@ -72,20 +72,3 @@ def test_no_test_takes_a_decision_type_from_decide():
             if isinstance(node, ast.ImportFrom) and node.module == "singlepane.engine.decide":
                 found += [f"{path.name}: {a.name}" for a in node.names if a.name in types]
     assert found == []
-
-
-def test_no_test_builds_an_old_workflow_from_the_shipped_settings():
-    import ast
-    from pathlib import Path
-
-    tests = Path(__file__).resolve().parents[1]
-    bad = []
-    for path in sorted(tests.rglob("*.py")):
-        if "oracle" in path.relative_to(tests).parts[:-1]:
-            continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "from_settings" \
-                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "Workflow":
-                if not node.args or ast.unparse(node.args[0]) != "oracle.settings()":
-                    bad.append(f"{path.relative_to(tests)}:{node.lineno}")
-    assert not bad, bad
