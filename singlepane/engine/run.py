@@ -1841,7 +1841,7 @@ def run_step(ctx, step):
 class Recovery:
     settled: Outcome | None = None      # the outcome of the first unfinished start the facts settled (recorded), else None
     pending: Pending | None = None      # an agent that still runs was noted and skipped
-    running: frozenset = frozenset()    # the `(node, token)` of those; a start recovered as None is run again
+    running: tuple = ()                 # the `(node, token)` of those, oldest first (`pending` is the first's); None is run again
 
 
 def recover(ctx):
@@ -1849,22 +1849,22 @@ def recover(ctx):
     the facts settle (`Done`, `Aborted`) is recorded and returned in `settled`."""
     if stopping_of(ctx.entries):
         return Recovery(Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped"))
-    pending, running = None, set()
+    pending, running = None, []
     for (node, token), started in unfinished(ctx.entries).items():
         ctx.token = token
         kind = executor(ctx, node)
         try:
             found = kind.recover(ctx, node, started) if kind and kind.recover else None
         except guard.Forbidden as error:
-            return Recovery(refuse(ctx, node, error), pending, frozenset(running))
+            return Recovery(refuse(ctx, node, error), pending, tuple(running))
         if isinstance(found, Pending):
             journal_waiting(ctx, node, found.note)
             pending = pending or found
-            running.add((node, token))
+            running.append((node, token))
         elif found is not None:
-            return Recovery(settle(ctx, node, found), pending, frozenset(running))
+            return Recovery(settle(ctx, node, found), pending, tuple(running))
     ctx.token = ""
-    return Recovery(None, pending, frozenset(running))
+    return Recovery(None, pending, tuple(running))
 
 
 def read(engine, ref, entries=None):
@@ -2001,11 +2001,13 @@ def step(engine, ref):
         found = recover(ctx)
         if found.settled is not None:
             return found.settled
+        busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
+        if "" in busy_tokens:       # no fork: nothing is decided, written or ended under the live agent
+            return Outcome(Wait(found.running[0][0]), None, found.pending.note)
         if ctx.works.before and (refused := ctx.works.before(ctx)) is not None:
             return refused
         decisions = workflow.decisions(facts, entries)
         tokens = len(workflow.active_tokens(facts, entries))
-        busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
         launchable = [d for d in decisions if isinstance(d, Step) and d.token not in busy_tokens]
         for ask in decisions:       # a question of one branch is recorded while another branch launches
             if isinstance(ask, Ask) and launchable:
@@ -2030,8 +2032,7 @@ def step(engine, ref):
                 outcomes.append(idle(ctx, decision))
         ctx.token = ""
         if found.pending is not None:
-            node = next(iter(found.running))[0]
-            return Outcome(Wait(node), None, found.pending.note, tokens=tokens)
+            return Outcome(Wait(found.running[0][0]), None, found.pending.note, tokens=tokens)
         return replace(outcomes[0], tokens=tokens) if outcomes else Outcome(decisions[0], tokens=tokens)
 
 

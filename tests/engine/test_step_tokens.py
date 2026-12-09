@@ -1,10 +1,12 @@
 """Unfinished starts by (node, token), `run.recover` over every one of them, `run.step` with several decisions (singlepane/engine/run.py)."""
+import pytest
+
 from singlepane.engine import run
 from singlepane.engine.agent import FINISHED
 from singlepane.engine.decisions import Ask, Step, Wait
 from singlepane.engine.scheme import parse
 from singlepane.engine.scheme_flow import SchemeFlow
-from tests.engine.test_run import TASK, build, journal as task_journal
+from tests.engine.test_run import SCRIPT, TASK, build, drive, journal as task_journal
 
 A, B = "fork/a", "fork/b"
 
@@ -88,7 +90,8 @@ def test_step_with_all_branches_running_returns_a_wait_with_the_pending_note(tmp
     assert first.decision.name == "review a" and first.more is True
     assert second.decision.name == "review b" and second.more is False
     third = run.step(engine, TASK)
-    assert isinstance(third.decision, Wait) and third.result is None and third.note
+    handle = run.unfinished(task_journal(tmp_path).read())["review a", A][-1]["handle"]
+    assert third.decision == Wait("review a") and third.result is None and handle in third.note     # the node and its own note
     assert list(run.unfinished(task_journal(tmp_path).read())) == [("review a", A), ("review b", B)]
 
 
@@ -107,3 +110,20 @@ def test_a_question_in_one_branch_is_recorded_with_its_token_and_the_other_branc
     entries = task_journal(tmp_path).read()
     assert ("review b", "go") in [(e.get("step"), e.get("result")) for e in entries]
     assert [(e["asked"], e["token"]) for e in entries if "asked" in e] == [("review a", A)]
+
+
+def merged_pr(world):
+    world.pr_number, world.merged, world.remote[world.branch] = 12, True, world.local
+
+
+@pytest.mark.parametrize("outside", [lambda world: setattr(world, "closed", True), merged_pr], ids=["task closed", "pr merged"])
+def test_one_token_with_a_running_agent_only_waits(tmp_path, outside):
+    world, agent, engine = build(tmp_path, SCRIPT, running=99)
+    drive(engine, 4)                    # the worker is started and runs on
+    before = task_journal(tmp_path).read()
+    outside(world)
+    out = run.step(engine, TASK)
+    assert out.decision == Wait("worker") and out.result is None and "is running" in out.note
+    assert [e for e in task_journal(tmp_path).read()[len(before):] if "waiting" not in e] == []     # no `ended`, release, step or body
+    assert world.cleanups == 0
+    assert [node for node, _token in run.unfinished(task_journal(tmp_path).read())] == ["worker"]
