@@ -1,0 +1,683 @@
+{
+  "routes": {
+    "GET /health": {
+      "200": {"$ref": "#/$defs/health"}, "403": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/session": {
+      "200": {"$ref": "#/$defs/session"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/tasks": {
+      "200": {"type": "array", "items": {"$ref": "#/$defs/task"}}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"},
+      "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/task": {
+      "200": {"$ref": "#/$defs/detail"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/task/stop": {
+      "200": {"$ref": "#/$defs/ok"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/inbox": {
+      "200": {"type": "array", "items": {"$ref": "#/$defs/item"}}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"},
+      "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/answer": {
+      "200": {"$ref": "#/$defs/ok"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"},
+      "409": {
+        "type": "object", "additionalProperties": false, "required": ["error"],
+        "properties": {"error": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}
+      },
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/answer-tap": {
+      "200": {"type": "object", "additionalProperties": false, "required": ["text"], "properties": {"text": {"type": "string"}}},
+      "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"},
+      "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/chat": {
+      "200": {"$ref": "#/$defs/chat"}, "202": {"$ref": "#/$defs/chat"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/chat": {
+      "200": {"$ref": "#/$defs/chat"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"},
+      "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/queue": {
+      "200": {"anyOf": [{"$ref": "#/$defs/queue"}, {"$ref": "#/$defs/queue_page"}]}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"},
+      "503": {"$ref": "#/$defs/error"}
+    },
+    "PUT /api/queue": {
+      "200": {"$ref": "#/$defs/queue"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/queue/tasks": {
+      "200": {"$ref": "#/$defs/queue"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "DELETE /api/queue/tasks": {
+      "200": {"$ref": "#/$defs/queue"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/report": {
+      "200": {"$ref": "#/$defs/report"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/look": {
+      "200": {"$ref": "#/$defs/look"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/providers": {
+      "200": {"type": "array", "items": {"$ref": "#/$defs/provider"}}, "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/settings": {
+      "200": {
+        "anyOf": [
+          {"$ref": "#/$defs/settings_index"}, {"$ref": "#/$defs/settings"}, {"$ref": "#/$defs/settings_section"},
+          {"$ref": "#/$defs/settings_section_providers"}, {"$ref": "#/$defs/settings_section_roles"}
+        ]
+      },
+      "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "PUT /api/settings": {
+      "200": {"$ref": "#/$defs/settings"}, "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/refused"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/refused"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "GET /api/roles/{name}/instruction": {
+      "200": {"$ref": "#/$defs/instruction"}, "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/refused"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/refused"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "PUT /api/roles/{name}/instruction": {
+      "200": {"$ref": "#/$defs/instruction"}, "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/refused"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/refused"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "DELETE /api/roles/{name}/instruction": {
+      "200": {"$ref": "#/$defs/instruction"}, "400": {"$ref": "#/$defs/refused"}, "401": {"$ref": "#/$defs/error"},
+      "403": {"$ref": "#/$defs/refused"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/refused"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    }
+  },
+  "events": {
+    "journal": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "kind", "ref", "index", "entry"],
+      "properties": {
+        "seq": {"type": "integer"}, "kind": {"const": "journal"}, "ref": {"type": "string"}, "index": {"type": "integer"},
+        "entry": {"$ref": "#/$defs/entry"}
+      }
+    },
+    "queue": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "kind", "queue"],
+      "properties": {"seq": {"type": "integer"}, "kind": {"const": "queue"}, "queue": {"$ref": "#/$defs/queue"}}
+    },
+    "chat": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "kind", "chat"],
+      "properties": {"seq": {"type": "integer"}, "kind": {"const": "chat"}, "chat": {"$ref": "#/$defs/chat"}}
+    },
+    "settings": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "kind", "version"],
+      "properties": {"seq": {"type": "integer"}, "kind": {"const": "settings"}, "version": {"type": "string"}}
+    },
+    "webhook": {
+      "type": "object", "additionalProperties": false, "required": ["seq", "kind", "repository", "ref", "event", "delivery", "what"],
+      "properties": {
+        "seq": {"type": "integer"}, "kind": {"const": "webhook"}, "repository": {"type": "string"}, "ref": {"type": ["string", "null"]},
+        "event": {"type": "string"}, "delivery": {"type": ["string", "null"]}, "what": {"type": "string"}
+      }
+    },
+    "reset": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
+  },
+  "$defs": {
+    "error": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"type": "string"}}},
+    "ok": {"type": "object", "additionalProperties": false, "required": ["ok"], "properties": {"ok": {"const": true}}},
+    "refused": {
+      "type": "object", "additionalProperties": false, "required": ["error"],
+      "properties": {
+        "error": {"type": "string"}, "path": {"type": ["string", "null"]}, "repository": {"type": ["string", "null"]},
+        "version": {"type": "string"}
+      }
+    },
+    "epic": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "anyOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["ref", "read"],
+              "properties": {"ref": {"type": "string"}, "read": {"const": false}}
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["ref", "title", "done", "all", "read"],
+              "properties": {
+                "ref": {"type": "string"}, "title": {"type": "string"}, "done": {"type": "integer"}, "all": {"type": "integer"},
+                "read": {"const": true}
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "task": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ref", "title", "step", "state", "since", "last_output", "pr", "workflow", "id", "number", "epic", "position", "kind"],
+      "properties": {
+        "ref": {"type": "string"}, "title": {"type": "string"}, "step": {"type": "string"}, "state": {"type": "string"},
+        "since": {"type": ["string", "null"]}, "last_output": {"type": ["string", "null"]}, "pr": {"type": ["string", "null"]},
+        "workflow": {"type": "string"}, "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
+        "epic": {"$ref": "#/$defs/epic"},
+        "position": {"type": ["integer", "null"]}, "kind": {"enum": ["now", "queued", "done"]}
+      }
+    },
+    "entry": {"description": "A journal entry, a map by design: its keys differ from step to step.", "type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+    "question": {
+      "type": "object", "additionalProperties": false, "required": ["text", "done", "not_done", "options"],
+      "properties": {
+        "text": {"type": "string"}, "done": {"type": "array", "items": {"type": "string"}},
+        "not_done": {"type": "array", "items": {"type": "string"}},
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "label", "detail", "recommended"],
+            "properties": {
+              "id": {"type": "string"}, "label": {"type": "string"}, "detail": {"type": "string"}, "recommended": {"type": "boolean"}
+            }
+          }
+        }
+      }
+    },
+    "item": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "qid", "kind", "choices", "ref", "title", "step", "options", "pr", "output", "head", "workflow", "id", "number", "question",
+        "recommended", "reason", "epic", "position"
+      ],
+      "properties": {
+        "qid": {"type": "string"}, "kind": {"enum": ["question", "merge", "notice"]},
+        "choices": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object", "additionalProperties": false, "required": ["key", "label", "recommended"],
+                "properties": {"key": {"type": "string", "pattern": "^[ae]:"}, "label": {"type": "string"}, "recommended": {"type": "boolean"}}
+              },
+              {
+                "type": "object", "additionalProperties": false, "required": ["key", "label", "detail", "recommended", "action", "text"],
+                "properties": {
+                  "key": {"type": "string", "pattern": "^c:[0-9]+$"}, "label": {"type": "string"}, "detail": {"type": "string"},
+                  "recommended": {"type": "boolean"}, "action": {"type": "string"}, "text": {"type": "string"}
+                }
+              }
+            ]
+          }
+        },
+        "ref": {"type": "string"}, "title": {"type": "string"}, "step": {"type": "string"},
+        "options": {"type": "array", "items": {"type": "string"}}, "pr": {"type": ["string", "null"]},
+        "output": {"type": ["string", "null"]}, "head": {"type": ["string", "null"]}, "workflow": {"type": "string"},
+        "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
+        "question": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/question"}]}, "recommended": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]}, "epic": {"$ref": "#/$defs/epic"}, "position": {"type": ["integer", "null"]}
+      }
+    },
+    "detail": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ref", "workflow", "id", "number", "title", "closed", "pr", "step", "history", "row"],
+      "properties": {
+        "ref": {"type": "string"}, "workflow": {"type": "string"}, "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
+        "title": {"type": "string"}, "closed": {"type": "boolean"}, "pr": {"type": ["string", "null"]},
+        "step": {"type": ["string", "null"]},
+        "history": {
+          "type": "array",
+          "items": {"description": "A journal entry (see $defs.entry) with its index.", "type": "object", "additionalProperties": false, "patternProperties": {"^": {}}, "required": ["index"]}
+        },
+        "row": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/task"}]}
+      }
+    },
+    "queue": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "parallel", "order", "tasks", "take", "not_in_order", "unresolved"],
+      "properties": {
+        "mode": {"type": "string"}, "parallel": {"type": "integer"}, "order": {"type": "array", "items": {"type": "string"}},
+        "tasks": {"type": "array", "items": {"$ref": "#/$defs/task"}},
+        "take": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}},
+        "not_in_order": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "title"],
+            "properties": {"ref": {"type": "string"}, "title": {"type": "string"}}
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "reason"],
+            "properties": {"ref": {"type": "string"}, "reason": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "queue_page": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "parallel", "order", "take", "not_in_order", "unresolved"],
+      "properties": {
+        "mode": {"type": "string"}, "parallel": {"type": "integer"}, "order": {"type": "array", "items": {"type": "string"}},
+        "take": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}},
+        "not_in_order": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "title"],
+            "properties": {"ref": {"type": "string"}, "title": {"type": "string"}}
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "reason"],
+            "properties": {"ref": {"type": "string"}, "reason": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "chat": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "ref", "workflow", "number", "text", "state", "reply", "session", "error"],
+      "properties": {
+        "id": {"type": "string"}, "ref": {"type": "string"}, "workflow": {"type": "string"}, "number": {"type": ["integer", "null"]},
+        "text": {"type": "string"}, "state": {"enum": ["queued", "sent", "replied", "failed"]}, "reply": {"type": ["string", "null"]},
+        "session": {"type": ["string", "null"]}, "error": {"type": ["string", "null"]}
+      }
+    },
+    "look": {
+      "type": "object", "additionalProperties": false,
+      "required": ["theme", "appearance", "font", "language", "language_setting", "mode", "languages", "fonts", "strings"],
+      "properties": {
+        "theme": {
+          "type": "object", "additionalProperties": false, "required": ["name", "light", "dark"],
+          "properties": {
+            "name": {"type": "string"},
+            "light": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}},
+            "dark": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}}
+          }
+        },
+        "appearance": {"type": "string"}, "font": {"type": "string"}, "language": {"type": "string"},
+        "language_setting": {"type": "string"}, "mode": {"type": "string"}, "languages": {"type": "array", "items": {"type": "string"}},
+        "fonts": {"type": "array", "items": {"type": "string"}},
+        "strings": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}}
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "sections", "tables", "providers", "roles"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"},
+        "providers": {"$ref": "#/$defs/settings_providers"},
+        "roles": {"$ref": "#/$defs/settings_roles"}
+      }
+    },
+    "settings_index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sections"],
+      "properties": {
+        "version": {"type": "string"},
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "title"],
+            "properties": {"path": {"type": "string"}, "title": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "settings_section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "section", "sections", "tables"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "section": {"type": "string", "not": {"enum": ["providers", "roles"]}},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"}
+      }
+    },
+    "settings_section_providers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "section", "sections", "tables", "providers"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "section": {"const": "providers"},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"},
+        "providers": {"$ref": "#/$defs/settings_providers"}
+      }
+    },
+    "settings_section_roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "repository", "listener", "editable", "section", "sections", "tables", "providers", "roles"],
+      "properties": {
+        "version": {"type": "string"},
+        "repository": {"type": ["string", "null"]},
+        "listener": {"enum": ["local", "public"]},
+        "editable": {"type": "boolean"},
+        "section": {"const": "roles"},
+        "sections": {"$ref": "#/$defs/settings_sections"},
+        "tables": {"$ref": "#/$defs/settings_tables"},
+        "providers": {"$ref": "#/$defs/settings_providers"},
+        "roles": {"$ref": "#/$defs/settings_roles"}
+      }
+    },
+    "settings_sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "segments", "value", "layer", "below", "schema", "machine_only", "secret", "readonly"],
+        "properties": {
+          "path": {"type": "string"},
+          "segments": {"type": "array", "items": {"type": "string"}},
+          "value": {},
+          "layer": {"type": ["string", "null"]},
+          "below": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["value", "layer"],
+                "properties": {"value": {}, "layer": {"type": "string"}}
+              }
+            ]
+          },
+          "schema": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+          "machine_only": {"type": "boolean"},
+          "secret": {"type": "boolean"},
+          "readonly": {"type": "boolean"}
+        }
+      }
+    },
+    "settings_tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "entry", "names"],
+        "properties": {
+          "path": {"type": "string"},
+          "entry": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+          "names": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "settings_providers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind", "models", "layers", "state", "reason", "reopens", "used_by", "removable"],
+        "properties": {
+          "name": {"type": "string"},
+          "kind": {"type": "string"},
+          "models": {"type": "array", "items": {"type": "string"}},
+          "layers": {"type": "array", "items": {"type": "string"}},
+          "state": {"enum": ["open", "closed"]},
+          "reason": {"type": ["string", "null"]},
+          "reopens": {"type": ["string", "null"]},
+          "used_by": {"type": "array", "items": {"type": "string"}},
+          "removable": {"type": "boolean"}
+        }
+      }
+    },
+    "settings_roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "models", "picks", "waits_until", "error"],
+        "properties": {
+          "name": {"type": "string"},
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["model", "open", "reason"],
+              "properties": {"model": {"type": "string"}, "open": {"type": "boolean"}, "reason": {"type": "string"}}
+            }
+          },
+          "picks": {"type": ["string", "null"]},
+          "waits_until": {"type": ["string", "null"]},
+          "error": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "provider": {
+      "type": "object", "additionalProperties": false, "required": ["name", "kind", "state", "reason", "reopens", "reading"],
+      "properties": {
+        "name": {"type": "string"}, "kind": {"type": "string"}, "state": {"enum": ["open", "closed"]},
+        "reason": {"type": ["string", "null"]}, "reopens": {"type": ["string", "null"]},
+        "reading": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["at", "stale", "five_hour", "week", "five_hour_resets", "week_resets"],
+              "properties": {
+                "at": {"type": "string"}, "stale": {"type": "boolean"}, "five_hour": {"type": ["number", "null"]},
+                "week": {"type": ["number", "null"]}, "five_hour_resets": {"type": ["string", "null"]},
+                "week_resets": {"type": ["string", "null"]}
+              }
+            }
+          ]
+        }
+      }
+    },
+    "instruction": {
+      "type": "object", "additionalProperties": false, "required": ["role", "instruction", "layer", "text", "version"],
+      "properties": {
+        "role": {"type": "string"}, "instruction": {"type": ["string", "null"]}, "layer": {"type": ["string", "null"]},
+        "text": {"type": ["string", "null"]}, "version": {"type": "string"}
+      }
+    },
+    "rate": {
+      "type": "object", "additionalProperties": false, "required": ["input", "output", "cache_read", "cache_write"],
+      "properties": {
+        "input": {"type": "number"}, "output": {"type": "number"}, "cache_read": {"type": "number"}, "cache_write": {"type": "number"}
+      }
+    },
+    "report": {
+      "type": "object", "additionalProperties": false,
+      "required": ["week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up", "done", "limits", "stuck"],
+      "properties": {
+        "week": {"type": ["string", "null"]}, "from": {"type": "string"}, "to": {"type": "string"},
+        "merged": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "pr", "at"],
+            "properties": {"ref": {"type": "string"}, "pr": {"type": ["string", "null"]}, "at": {"type": "string"}}
+          }
+        },
+        "ended": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "reason", "at"],
+            "properties": {"ref": {"type": "string"}, "reason": {"type": "string"}, "at": {"type": "string"}}
+          }
+        },
+        "rounds": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "integer"}}},
+        "owner_answers": {"type": "integer"}, "gave_up": {"type": "array", "items": {"type": "string"}},
+        "done": {
+          "type": "object", "additionalProperties": false, "required": ["merged", "median_minutes", "longest", "epics"],
+          "properties": {
+            "merged": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["ref", "title", "pr", "at", "took_minutes"],
+                "properties": {
+                  "ref": {"type": "string"}, "title": {"type": "string"}, "pr": {"type": ["string", "null"]}, "at": {"type": "string"},
+                  "took_minutes": {"type": ["integer", "null"]}
+                }
+              }
+            },
+            "median_minutes": {"type": ["integer", "null"]},
+            "longest": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object", "additionalProperties": false, "required": ["ref", "minutes"],
+                  "properties": {"ref": {"type": "string"}, "minutes": {"type": "integer"}}
+                }
+              ]
+            },
+            "epics": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["ref", "title", "done", "all", "added", "added_known"],
+                "properties": {
+                  "ref": {"type": "string"}, "title": {"type": "string"}, "done": {"type": "integer"}, "all": {"type": "integer"},
+                  "added": {"type": "integer"}, "added_known": {"type": "boolean"}
+                }
+              }
+            }
+          }
+        },
+        "limits": {
+          "type": "object", "additionalProperties": false,
+          "required": ["state", "providers", "by_task", "by_role", "rates", "not_recorded"],
+          "properties": {
+            "state": {"enum": ["none", "no_readings", "measured", "partial"]},
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["name", "at", "five_hour", "week", "five_hour_resets", "week_resets"],
+                "properties": {
+                  "name": {"type": ["string", "null"]}, "at": {"type": ["string", "null"]}, "five_hour": {"type": ["number", "null"]},
+                  "week": {"type": ["number", "null"]}, "five_hour_resets": {"type": ["string", "null"]},
+                  "week_resets": {"type": ["string", "null"]}
+                }
+              }
+            },
+            "by_task": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["ref", "title", "tokens", "percent_week", "measured_runs", "unmeasured_runs", "rate"],
+                "properties": {
+                  "ref": {"type": "string"}, "title": {"type": "string"},
+                  "tokens": {
+                    "type": "object", "additionalProperties": false, "required": ["input", "output", "cache_read", "cache_write"],
+                    "properties": {
+                      "input": {"type": "integer"}, "output": {"type": "integer"}, "cache_read": {"type": "integer"},
+                      "cache_write": {"type": "integer"}
+                    }
+                  },
+                  "percent_week": {"type": ["number", "null"]}, "measured_runs": {"type": "integer"},
+                  "unmeasured_runs": {"type": "integer"}, "rate": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rate"}]}
+                }
+              }
+            },
+            "by_role": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["role", "tokens", "percent_week", "measured_runs", "unmeasured_runs", "rate"],
+                "properties": {
+                  "role": {"type": "string"},
+                  "tokens": {
+                    "type": "object", "additionalProperties": false, "required": ["input", "output", "cache_read", "cache_write"],
+                    "properties": {
+                      "input": {"type": "integer"}, "output": {"type": "integer"}, "cache_read": {"type": "integer"},
+                      "cache_write": {"type": "integer"}
+                    }
+                  },
+                  "percent_week": {"type": ["number", "null"]}, "measured_runs": {"type": "integer"},
+                  "unmeasured_runs": {"type": "integer"}, "rate": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rate"}]}
+                }
+              }
+            },
+            "rates": {
+              "type": "array",
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["provider", "model", "rate"],
+                "properties": {
+                  "provider": {"type": ["string", "null"]}, "model": {"type": "string"},
+                  "rate": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/rate"}]}
+                }
+              }
+            },
+            "not_recorded": {"type": "boolean"}
+          }
+        },
+        "stuck": {
+          "type": "object", "additionalProperties": false,
+          "required": ["first_review", "asked", "waited_minutes", "round_limit", "gave_up", "fixes", "fixes_since", "causes"],
+          "properties": {
+            "first_review": {
+              "type": "object", "additionalProperties": false, "required": ["accepted", "reviewed"],
+              "properties": {"accepted": {"type": "integer"}, "reviewed": {"type": "integer"}}
+            },
+            "asked": {"type": "integer"}, "waited_minutes": {"type": ["integer", "null"]},
+            "round_limit": {"type": "array", "items": {"type": "string"}}, "gave_up": {"type": "array", "items": {"type": "string"}},
+            "fixes": {"type": "array", "items": {"type": "string"}}, "fixes_since": {"type": ["string", "null"]},
+            "causes": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "integer"}}}
+          }
+        }
+      }
+    },
+    "health": {
+      "type": "object", "additionalProperties": false, "required": ["ok", "version", "at", "telegram", "github", "list_refresh"],
+      "properties": {
+        "ok": {"const": true}, "version": {"type": "string"}, "at": {"type": "string"}, "telegram": {"type": "string"},
+        "github": {
+          "type": "object", "additionalProperties": false, "required": ["requests_last_hour", "not_modified_last_hour", "remaining"],
+          "properties": {
+            "requests_last_hour": {"type": "integer"}, "not_modified_last_hour": {"type": "integer"},
+            "remaining": {"type": ["integer", "null"]}
+          }
+        },
+        "list_refresh": {"type": "integer"}
+      }
+    },
+    "session": {
+      "type": "object", "additionalProperties": false, "required": ["session", "expires"],
+      "properties": {"session": {"type": "string"}, "expires": {"type": "number"}}
+    }
+  }
+}
