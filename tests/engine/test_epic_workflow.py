@@ -518,6 +518,44 @@ def test_setup_runs_in_the_epic_worktree_before_the_base_is_merged(tmp_path, mon
     assert (folder.parent / "setup-runs.txt").read_text().split() == ["x"]
 
 
+# ---- a pull request on another base, a closed epic over an unanswered merge
+
+@pytest.mark.parametrize("when", ("by hand", "after the PR is open", "after the yes"))
+def test_a_pr_of_the_epic_on_another_base_is_retargeted_before_it_is_merged(remote, when):
+    remote.all_members()
+    sh(remote.origin, "branch", "other", "refs/heads/master")
+    if when == "by hand":
+        remote.euntil(("checks", "passed"))
+        remote.host.open_pr(EPIC_BRANCH, "other", "by hand", "")
+    else:
+        remote.euntil(("open PR", "ok"))
+        if when == "after the yes":
+            assert remote.e() == ("owner yes on merge", None)
+            remote.yes()
+        remote.w.prs[EPIC_BRANCH]["base"] = "other"
+    other = sh(remote.origin, "rev-parse", "refs/heads/other")
+    assert remote.e() == ("retarget", "ok")
+    assert remote.w.prs[EPIC_BRANCH]["base"] == "master"
+    remote.euntil(("merge", "ok"))
+    assert [e for e in remote.entries() if e.get("step") == "merge"][-1]["data"]["target"] == "master"
+    assert sh(remote.origin, "rev-parse", "refs/heads/other") == other
+
+
+@pytest.mark.parametrize("result", ("unchecked", "closed", "refused"))
+def test_an_epic_closed_after_a_merge_nobody_vouched_for_still_asks(remote, monkeypatch, result):
+    remote.all_members()
+    remote.euntil(("open PR", "ok"))
+    remote.e()
+    remote.yes()
+    monkeypatch.setattr(run, "merge_one", lambda ctx, step: run.Done(result, head=ctx.facts.head))
+    assert remote.e() == ("merge", result)
+    remote.w.states[10] = "closed"
+    for _ in range(2):
+        decision = remote.estep()[1].decision
+        assert isinstance(decision, Ask) and decision.step == "merge"
+    assert not [e for e in remote.entries() if "ended" in e]
+
+
 # ---- the shipped tables
 
 ROAD = {"epic": ["epic branch", "merge base", "push", "checks gate", "host checks gate", "checks", "open PR start", "open PR gate", "open PR",
@@ -546,6 +584,7 @@ def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_ch
         assert routes["checks: changed"] == "merge base" and routes["tasks status: done: partial"] == "tasks status: done"
         assert [scheme.nodes[gate].until for gate in ("checks gate", "merge gate")] == ["!members_not_ready"] * 2
         assert scheme.nodes["setup"].do == "setup"
+        assert {n.recommended for id, n in scheme.nodes.items() if id.endswith(": round limit")} == {"one more round"}
     assert loaded.scheme("demo", "epic").nodes["open PR gate"].until == "!members_not_ready"
     assert loaded.repository_value("demo", "workflows") == ["task", "pr comments", "pr review", "mention"]
     assert loaded.workflow_value("demo", "epic local", "checks_from") == "command"

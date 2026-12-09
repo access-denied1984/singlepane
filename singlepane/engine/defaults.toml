@@ -757,6 +757,13 @@ do = "close task"
 passes = ["ok"]
 next = "done"
 
+# Run only for the interrupt `retarget`, which returns: its edge is never taken.
+[workflows.epic.nodes.retarget]
+kind = "action"
+do = "retarget"
+passes = ["ok"]
+next = "stopped"
+
 [workflows.epic.nodes.done]
 kind = "end"
 reason = "done"
@@ -779,14 +786,17 @@ options = ["retry", "stop"]
 [workflows.epic.nodes."merge base: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows.epic.nodes."tasks status: done: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows.epic.nodes."close tasks: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows.epic.edges."epic start: ready"]
 from = "epic start"
@@ -928,8 +938,17 @@ to = "@owner"
 
 [workflows.epic.interrupts.closed]
 phase = "first"
-when = "closed && !passed_any('final')"
+when = "closed && !passed_any('final') && result('merge') != 'unchecked' && result('merge') != 'closed' && result('merge') != 'refused'"
 to = "task closed"
+
+# A pull request on another base than the epic's target (opened by hand, or edited on the code host) is retargeted before anything else is done.
+[workflows.epic.interrupts.retarget]
+phase = "before"
+when = "pr != null && wanted != '' && base != wanted && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "retarget"
+order = 0
+return = true
+via = "retarget"
 
 # The repository's `setup` command, once the epic branch exists and while the marker of its worktree is not that of the command: before the
 # merge of the base and a question about its conflict, and again after a failure, until the daemon gives up.
@@ -1107,14 +1126,17 @@ options = ["retry", "stop"]
 [workflows."epic local".nodes."merge base: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows."epic local".nodes."tasks status: done: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows."epic local".nodes."close tasks: round limit"]
 kind = "ask"
 options = ["one more round", "stop"]
+recommended = "one more round"
 
 [workflows."epic local".edges."epic start: ready"]
 from = "epic start"
