@@ -221,7 +221,7 @@ def _role_ask(loaded, entries, asked):
         return None
     start = last_ended(entries) + 1
     entry = next((e for e in reversed(entries[start:at]) if e.get("step") == step), None)
-    if entry is None or entry.get("source") != "role" or entry.get("result") in (FAILED, *loaded.value(f"roles.{step}.passes", [])):
+    if entry is None or entry.get("source") != "role" or entry.get("result") in (FAILED, *loaded.value(f"roles.{run.role_of_entry(entry)}.passes", [])):
         return None
     return entry
 
@@ -329,6 +329,25 @@ def step_of(asked):
     return asked["asked"].partition(": ")[0]
 
 
+def node_of(workflow, asked):
+    """The step an owner's action on the question `asked` is written for: a scheme's node by its whole id (`replay.retry_target` finds what
+    a limit ask retries), also under a daemon's or guard's `<node>: <why>`; an old workflow's by `step_of`."""
+    if not isinstance(workflow, SchemeFlow):
+        return step_of(asked)
+    name = asked["asked"]
+    about = name.rpartition(": ")[0]
+    return about if name not in workflow.scheme.nodes and about in workflow.scheme.nodes else name
+
+
+def asking_flow(engine, ref, entries):
+    """The flow a question was asked by: a scheme's, the round's pinned one (a pin this engine cannot serve: the current one)."""
+    workflow = workflow_of(engine, ref)
+    if not isinstance(workflow, SchemeFlow):
+        return workflow
+    pinned = run.flow_of(engine, ref, entries)
+    return workflow if isinstance(pinned, run.Outcome) else pinned
+
+
 def own_options(workflow, asked):
     """What the question itself offers: the recorded ask's options, else the step's passes and routes of the settings."""
     return workflow.own_options(asked["asked"], asked)
@@ -337,7 +356,7 @@ def own_options(workflow, asked):
 def actions_of(engine, workflow, asked):
     """The settings' `inbox.actions` that apply to this question (a retry needs a step of the workflow)."""
     wanted = [a for a in engine.loaded.value("inbox.actions", []) if a in OWNER_ACTIONS]
-    return [a for a in wanted if a != RETRY or workflow.retryable(step_of(asked))]
+    return [a for a in wanted if a != RETRY or workflow.retryable(node_of(workflow, asked))]
 
 
 def options_of(engine, ref, asked):
@@ -350,7 +369,7 @@ def last_output(engine, entries):
     does not: the reviewer after it must not hide what is about to be posted), then the latest result of each code host step of the round
     (whether the checks ran, what was posted)."""
     roles = engine.loaded.names("roles")
-    outputs = [e for e in entries[last_ended(entries) + 1:] if e.get("step") in roles]
+    outputs = [e for e in entries[last_ended(entries) + 1:] if "step" in e and run.role_of_entry(e) in roles]
     chosen = next((e for e in reversed(outputs) if "replies" in (e.get("data") or {})), outputs[-1] if outputs else None)
     lines = []
     if chosen:
@@ -378,7 +397,9 @@ def recommended_of(workflow, asked, question):
     """What the owner is pointed to: the option a role's question recommends, else the `recommended` of the settings' ask."""
     if question is not None:
         return next((o.id for o in question.options if o.recommended), None)
-    route = workflow.on.get(asked["asked"])
+    if isinstance(asked.get("options"), list):          # a scheme's ask node recorded it
+        return asked.get("recommended") or None
+    route = getattr(workflow, "on", {}).get(asked["asked"])
     return route.get("recommended") if isinstance(route, dict) else None
 
 
@@ -492,10 +513,7 @@ def stale_fact(engine, ref, asked, entries):
     else None. A question that recorded no `commit` is of an older engine: nothing is compared."""
     if "commit" not in asked:
         return None
-    facts, workflow = run.read(engine, ref, entries), workflow_of(engine, ref)
-    if isinstance(workflow, SchemeFlow):        # the question was asked by the round's pinned scheme; a pin this engine cannot serve: the current one
-        pinned = run.flow_of(engine, ref, entries)
-        workflow = workflow if isinstance(pinned, run.Outcome) else pinned
+    facts, workflow = run.read(engine, ref, entries), asking_flow(engine, ref, entries)
     now = {"head": facts.head, "commit": run.approved_commit(workflow, engine, facts, asked["asked"])}
     now.update({fact: PER[fact](facts, workflow.round_of(facts, entries)[0]) for fact in (asked.get("per") or {})
                 if fact not in now and fact in workflow.per_facts() and PER[fact].answers_stale})    # `commit` of `per` is not the approved one
@@ -575,7 +593,7 @@ def record_choice(engine, qid, option_id, text):
         if chosen is None and not text:
             raise AnswerError("an answer needs an option or a text")
         data = {**({"option": chosen.id, "label": chosen.label} if chosen else {}), **({"text": text} if text else {})}
-        step = step_of(asked)
+        step = node_of(asking_flow(engine, ref, entries), asked)
         journal_of(engine, ref).append({"step": step, "result": RETRY, "action": RETRY, "head": asked.get("head"), "source": "owner", "data": data})
     under_question(engine, qid, write)
 
@@ -635,13 +653,14 @@ def record(engine, ref, option, text=None):
         raise BadOption(f"{option!r} is not an option of {asked['asked']!r} (options: {', '.join(options) or 'none'})", options)
     data = {"text": text} if text else None
     if option not in own_options(workflow_of(engine, ref), asked):       # an action of the settings
-        entry = {"step": step_of(asked), "result": option, "action": option, "head": asked.get("head"), "source": "owner"}
-    elif asked["options"]:                                    # an ask of the settings: `<step>: <result>`, or a bare event
+        step = node_of(asking_flow(engine, ref, journal.read()), asked)
+        entry = {"step": step, "result": option, "action": option, "head": asked.get("head"), "source": "owner"}
+    elif isinstance(asked["options"], dict) and asked["options"]:      # an ask of the settings: `<step>: <result>`, or a bare event
         step, _, result = asked["asked"].partition(": ")
         entry = {"step": step, "answer": option, "head": asked.get("head"), "source": "owner"}
         if result:
             entry["result"] = result
-    else:                                                   # the step's own result is the answer
+    else:                                                   # the step's (or the ask node's) own result is the answer
         entry = {"step": asked["asked"], "result": option, "head": asked.get("head"), "source": "owner"}
     if asked.get("commit") is not None:                      # the answer counts for that local commit only
         entry["commit"] = asked["commit"]
@@ -663,7 +682,7 @@ def chat_target(engine, ref):
     roles = engine.loaded.names("roles")
     for index in range(len(entries) - 1, -1, -1):
         entry = entries[index]
-        if entry.get("step") in roles and entry.get("session"):
+        if run.role_of_entry(entry) in roles and entry.get("session"):
             break
     else:
         raise NoSession(f"no agent session is recorded for {ref.text()}")
