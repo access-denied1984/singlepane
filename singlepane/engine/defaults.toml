@@ -1817,35 +1817,6 @@ phase = "after"
 when = "conflict"
 to = "base conflict"
 
-# The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
-[workflows.task.passes]
-"setup" = ["ok"]
-"take task" = ["ok"]
-"branch" = ["ok"]
-"merge base" = ["ok"]
-"push" = ["ok"]
-"checks" = ["passed"]
-"open PR" = ["ok"]
-"owner yes on merge" = ["yes"]
-"merge" = ["ok"]
-"task status: done" = ["ok"]
-"close task" = ["ok"]
-
-[workflows.task.on]
-"reviewer: no_go" = "worker"
-"checks: failed" = "worker"
-"push: moved" = "worker"                    # the remote branch moved on: the worker sees what is there
-"push: changed" = "worker"                  # the worktree moved on after the owner's yes for the push
-"merge: behind" = "merge base"              # the target has what the PR's head has not: merged in again, then checked again
-"merge: changed" = "merge base"             # the epic of the task was delivered or its branch moved meanwhile: the new target is merged in, then checked again
-"base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
-"base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "one more round" }
-"reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" }, recommended = "one more round" }
-"owner yes on merge: no" = "worker"          # the owner's text reaches the worker with what the journal holds since it last ran
-"owner yes on merge: stop" = "end"
-"worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
-"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "one more round" }
-
 # The workflow "PR with comments -> every thread answered": its references are `pr-<PR number>`. A scheme (see `pr review`). Every write on the
 # user's behalf stands behind its own ask node (`owner yes on push` before `push`, `owner yes on reply` before `reply in threads`): to write
 # without asking, disable the node and its edge `...: no`, and point the node before it at the write. The first node under `per = ["threads"]`

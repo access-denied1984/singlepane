@@ -259,16 +259,16 @@ Every write the new workflows make on your behalf stands behind its own ask step
 commit it was asked about: if the branch moved, the answer is refused as stale and the workflow asks again for the new one.
 Remove an ask step from `steps` and the write goes without asking; that is the whole setting. A reply, a review or a push is
 never made for another commit than the one approved, and a PR closed or merged meanwhile ends the round with nothing posted.
-The `task` workflow keeps its shipped steps: it pushes only the branch and PR it created itself and asks before `merge`.
+The `task` scheme keeps its shipped nodes: it pushes only the branch and PR it created itself and asks before `merge`.
 
 ### Rounds
 
 `again_when` names what a finished round worked on (`threads` for `pr comments`, `head` for `pr review`); another round starts
 only when that value changed and `starts_when` (`needs_work`, `unreviewed`) is true. A thread needs work when someone else's
 comment in it is new or edited since the engine last handled it; bots and your own comments, including the engine's replies,
-never count. `per.<fact>` lists the steps whose result counts only for the value the fact had then: `head` (PR head),
-`commit` (local HEAD), `threads`. `waits = {merge = "needs_work"}` keeps the task's merge back while threads need work
-(`merge_waits_for_threads`). `on` maps `"<step>: <result>"` (or `base conflict`, `round limit`; `base conflict: round limit` asks after `conflict_rounds` base conflicts in a row, which use up no role's rounds) to a step, `end`, or an ask.
+never count. A node's `per` lists the facts whose value its result counts for: `head` (PR head),
+`commit` (local HEAD), `threads`. The `task` scheme's merge waits while threads need work (`merge_waits_for_threads`). Its edges route `"<node>: <result>"`
+(or `base conflict`, `round limit`) to a node, `end`, or an ask; the interrupt `conflict: limit` asks (`base conflict: round limit`) after 5 base conflicts in a row, which use up no role's rounds.
 Two references on one branch take turns: a reference waits (`branch busy`) while another runs on it, and the worktree is
 removed only when the last reference that keeps it ends its round.
 
