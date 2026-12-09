@@ -451,7 +451,7 @@ def test_a_worktree_that_is_not_at_the_head_the_command_checks_are_for_is_change
 def test_a_successor_waits_for_a_blocker_merged_by_squash_or_rebase_and_starts_after_it(tmp_path, monkeypatch, world, method):  # noqa: F811
     h = EpicHarness(tmp_path, monkeypatch, world, REMOTE, PR_FLOW, host=Squash, text_replace=(("{more}", f'merge_method = "{method}"\n{{more}}'),))
     h.deliver(11, ("open PR", "ok"))
-    assert h.step(12)[0] == "blocked by #11"
+    assert h.step(12)[0] == "blocked"
     assert h.until(11, ("merge", "ok"))[-1] == ("merge", "ok")
     assert h.step(12) == ("branch", "ok")
 

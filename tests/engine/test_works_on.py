@@ -13,26 +13,23 @@ from singlepane.engine import api_json, daemon, epics, inbox, ports, refs, run, 
 from singlepane.engine.decisions import Wait
 from singlepane.engine.journal import Journal
 from singlepane.engine.works_on import SOURCES, WORKS_ON, QueueRead, Source, WorksOn
-from tests.engine import test_run as base
+from tests.engine import schemes, test_run as base
 from tests.engine.numbered import read_queue
 from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, TASK, label
 
-PROBE = """
-[skills]
-adapter = "none"
+PROBE = '[skills]\nadapter = "none"\n[repository_defaults]\nworkflows = ["task", "x"]\n' + schemes.minimal(
+    "x", prefix="x-", id_pattern="[0-9]+", works_on="probe", starts_from="probe list", start="worker", on_end="cleanup") + """
+[workflows.x.nodes.worker]
+kind = "role"
+role = "worker"
+passes = ["done"]
+next = "owner yes on merge"
 
-[repository_defaults]
-workflows = ["task", "x"]
-
-[workflows.x]
-prefix = "x-"
-id_pattern = "[0-9]+"
-works_on = "probe"
-starts_from = "probe list"
-steps = ["worker", "owner yes on merge"]
-
-[workflows.x.passes]
-"owner yes on merge" = ["yes"]
+[workflows.x.nodes."owner yes on merge"]
+kind = "ask"
+options = ["yes"]
+passes = ["yes"]
+next = "done"
 """
 
 
@@ -290,18 +287,7 @@ def test_read_when_flow_reads_touched(tmp_path, monkeypatch):
 
 # ---- the source `epics` and the workflow key `needs_epic_branch` (C12)
 
-NO_BRANCH = """
-[workflows.closing]
-prefix = "epic-"
-id_pattern = "[1-9][0-9]*"
-works_on = "epic"
-starts_from = "epics"
-needs_epic_branch = false
-steps = ["take task"]
-
-[workflows.closing.passes]
-"take task" = ["ok"]
-"""
+NO_BRANCH = schemes.minimal("closing", prefix="epic-", id_pattern="[1-9][0-9]*", works_on="epic", starts_from="epics", needs_epic_branch=False)
 
 
 def epics_found(tmp_path, monkeypatch, workflow, epic_branch, delivered=()):
