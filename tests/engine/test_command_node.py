@@ -1,5 +1,7 @@
 """The `command` node (singlepane/engine/command_node.py): real `python -c` processes on the fakes of test_run.py."""
+import ast
 import json
+import os
 import sys
 import time
 
@@ -94,7 +96,10 @@ def test_the_tail_is_redacted_and_the_environment_is_empty(tmp_path, monkeypatch
     code = "print(sorted(x.split('=')[0] for x in open('/proc/self/environ').read().split(chr(0)) if x))"
     world, engine = command(tmp_path, python(code), extra='env = ["PLAIN"]\n')
     entry = finish(engine)
-    assert entry["data"]["tail"].strip() == str(["PLAIN", "RUN_DIR"])
+    names = set(ast.literal_eval(entry["data"]["tail"].strip()))
+    if "TEST_AFFECTED_COVERAGE" in os.environ:       # the collector of tools/test-affected adds its variables to every child
+        names -= {"PYTHONPATH", *(name for name in names if name.startswith("TEST_AFFECTED_"))}
+    assert names == {"PLAIN", "RUN_DIR"}
     assert "ambient-token-value" not in json.dumps(journal(engine))
 
 
