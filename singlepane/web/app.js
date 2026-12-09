@@ -138,17 +138,18 @@ function failed(error) {
   footer(null);
 }
 
+// The page's reads and the inbox count (which the inbox page reads itself) go out together.
 async function refresh() {
   listAt = Date.now();
-  await render();
   if (top().name !== "inbox") background(counts);
+  await render();
 }
 
 // The lists (tasks, inbox, queue, report, the inbox count) are re-read on an event at most once per `api.list_refresh` seconds.
 async function refreshLists() {
   listAt = Date.now();
-  if (PAGES[top().name].lists) await render();
   if (top().name !== "inbox") background(counts);
+  if (PAGES[top().name].lists) await render();
 }
 function lists() {
   const wait = listAt + listSeconds * 1000 - Date.now();
@@ -162,12 +163,16 @@ function shown() {
   flight = render().finally(() => { flight = null; if (again) { again = false; shown(); } });
 }
 
+let counting = 0;        // the badge's writes and the reads for it begun: a read that is not the latest of them writes nothing
 function count(items) {
+  counting++;
   $("#inbox-count").textContent = items.length ? String(items.length) : "";
   show_($("#inbox-badge"), items.length > 0);
 }
 async function counts() {
-  count(await SP.get("/api/inbox"));
+  const mine = ++counting;
+  const items = await SP.get("/api/inbox");
+  if (mine === counting) count(items);
 }
 
 const telegram = window.Telegram && window.Telegram.WebApp;
