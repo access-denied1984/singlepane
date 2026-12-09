@@ -321,7 +321,7 @@ def test_per_names_a_fact_of_per_and_a_role_first_under_threads(home):
     with pytest.raises(settings.SettingsError, match="per: 'push' is no fact"):
         home.load()
     home.machine_layer('[workflows.own.nodes.worker]\nper = ["head", "commit"]\n')
-    assert home.load().scheme(None, "own").nodes["worker"].per == ("head", "commit")
+    assert getattr(home.load().scheme(None, "own").nodes["worker"], "per") == ("head", "commit")
 
 
 def test_again_when_starts_when_and_waits_name_what_exists(home):
@@ -341,8 +341,8 @@ def test_again_when_starts_when_and_waits_name_what_exists(home):
 
 def test_the_shipped_task_workflow_has_per_head_and_per_commit_and_the_push_node(home):
     scheme = home.load().scheme(None, "task")
-    assert {n for n, node in scheme.nodes.items() if "head" in node.per} == {"reviewer", "checks", "owner yes on merge"}
-    assert {n for n, node in scheme.nodes.items() if "commit" in node.per} == {"push"}
+    assert {n for n, node in scheme.nodes.items() if "head" in getattr(node, "per")} == {"reviewer", "checks", "owner yes on merge"}
+    assert {n for n, node in scheme.nodes.items() if "commit" in getattr(node, "per")} == {"push"}
     assert [e.to for e in scheme.edges_from("push") if e.when == "result == 'moved'"] == ["worker"]
 
 
@@ -350,7 +350,7 @@ def test_passes_and_limits_are_settings(home):
     found = home.load()
     assert found.table("roles.reviewer")["passes"] == ["go"]
     scheme = found.scheme(None, "task")
-    assert scheme.nodes["checks"].passes == ("passed",)
+    assert getattr(scheme.nodes["checks"], "passes") == ("passed",)
     assert found.value("roles.worker.rounds") == 3
     assert {e.to for e in scheme.edges_from("base conflict: round limit")} >= {"worker"}       # the agent that resolves a conflict is a setting
     assert scheme.nodes["worker: round limit"].options == ("one more round", "stop")
