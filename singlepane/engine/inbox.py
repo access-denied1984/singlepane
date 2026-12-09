@@ -402,9 +402,11 @@ def actions_of(engine, workflow, asked, entries=None):
     return found
 
 
-def options_of(engine, ref, asked):
+def options_of(engine, ref, asked, entries=None):
+    """The options of `asked`; `entries` (the journal's, read here when None) decide whether `repin` is offered."""
     workflow = workflow_of(engine, ref)
-    return list(dict.fromkeys(own_options(workflow, asked) + actions_of(engine, workflow, asked, journal_of(engine, ref).read())))
+    entries = journal_of(engine, ref).read() if entries is None else entries
+    return list(dict.fromkeys(own_options(workflow, asked) + actions_of(engine, workflow, asked, entries)))
 
 
 def last_output(engine, entries):
@@ -465,7 +467,7 @@ def items_of(engine, ref, entries, read=None):
     mention = (facts.mention.author, facts.mention.body, facts.mention.url) if facts is not None and facts.mention else ()
     items = []
     for index, asked in found:
-        token, options = entries_module.token_of(asked), options_of(engine, ref, asked)
+        token, options = entries_module.token_of(asked), options_of(engine, ref, asked, entries)
         own = [e for e in entries if entries_module.closing_token(e) in ("", token)] if token else entries     # a branch does not show another's
         question = asked_question(engine.loaded, entries, asked)
         reason, custom = unreadable_of(engine.loaded, entries, asked, options)
