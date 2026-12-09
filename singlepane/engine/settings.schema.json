@@ -1719,6 +1719,21 @@
             }
           }
         },
+        "cards": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "type": "string",
+              "minLength": 1,
+              "enum": [
+                "owner",
+                "none"
+              ],
+              "description": "`owner`: the owner confirms the cards a role proposes before they are filed. `none`: they are filed without asking. Schemes read it as `setting('cards.confirm')`."
+            }
+          }
+        },
         "stack_on_blockers": {
           "type": "boolean"
         },
@@ -1992,6 +2007,45 @@
               }
             }
           },
+          "walk": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "subject_tags": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "task": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The tag of a task's scenarios in the feature files: {number} is the task's."
+                  },
+                  "epic": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The tag of an epic's scenarios in the feature files: {number} is the epic's."
+                  }
+                }
+              },
+              "live_tag": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The tag a scenario of a feature file has besides the subject's to be walked."
+              },
+              "feature_paths": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "Globs of the feature files, relative to the worktree."
+              },
+              "preview_url": {
+                "type": "string",
+                "description": "The address of the preview: {pr}, {branch} and {head}; empty: no preview."
+              }
+            }
+          },
           "findings": {
             "type": "object",
             "additionalProperties": false,
@@ -2047,42 +2101,18 @@
               }
             }
           },
-          "walk": {
+          "cards": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "subject_tags": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "task": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The tag of a task's scenarios in the feature files: {number} is the task's."
-                  },
-                  "epic": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "The tag of an epic's scenarios in the feature files: {number} is the epic's."
-                  }
-                }
-              },
-              "live_tag": {
+              "confirm": {
                 "type": "string",
                 "minLength": 1,
-                "description": "The tag a scenario of a feature file has besides the subject's to be walked."
-              },
-              "feature_paths": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "description": "Globs of the feature files, relative to the worktree."
-              },
-              "preview_url": {
-                "type": "string",
-                "description": "The address of the preview: {pr}, {branch} and {head}; empty: no preview."
+                "enum": [
+                  "owner",
+                  "none"
+                ],
+                "description": "`owner`: the owner confirms the cards a role proposes before they are filed. `none`: they are filed without asking. Schemes read it as `setting('cards.confirm')`."
               }
             }
           },

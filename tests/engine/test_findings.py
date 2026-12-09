@@ -442,3 +442,29 @@ def test_a_tracker_that_cannot_list_by_label_is_said_not_crashed_on(tmp_path):
     engine.tracker = base.Tracker(engine.tracker.w)
     with pytest.raises(TrackerError, match="cannot list"):
         find_labelled(engine)
+
+
+# ---- the task a finding came from
+
+def test_a_finding_from_a_role_records_its_task_and_its_facts_carry_it_as_origin(tmp_path):
+    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD]})] * 2)
+    drive_to_review(engine)
+    ref = refs.of_name(engine.loaded, REPOSITORY, f"finding-{findings.marker(record())}")
+    entries = Journal(REPOSITORY, ref.name(), engine.state).read()
+    assert entries[1]["task"] == int(base.TASK.id) == WORKS_ON["finding"].facts(engine, ref, entries).origin
+
+
+def test_the_same_finding_from_two_tasks_is_one_finding(tmp_path):
+    engine = world_of(tmp_path)
+    first, _ = findings.enter_all(engine, [RECORD], task=4)
+    again, _ = findings.enter_all(engine, [RECORD], task=5)
+    assert len(first) == 1 and again == [] and len(entered(engine)) == 1
+    entries = Journal(REPOSITORY, first[0].name(), engine.state).read()
+    assert entries[1]["task"] == 4 and WORKS_ON["finding"].facts(engine, first[0], entries).origin == 4
+
+
+def test_a_finding_of_the_command_has_no_origin(tmp_path):
+    engine = world_of(tmp_path)
+    ref, _ = findings.enter(engine, record())
+    entries = Journal(REPOSITORY, ref.name(), engine.state).read()
+    assert "task" not in entries[1] and WORKS_ON["finding"].facts(engine, ref, entries).origin is None

@@ -316,12 +316,12 @@ def run_split(ctx, node):
 ADD_MARKER = "<!-- singlepane add-tasks {subject} {generation} {index} -->"      # in the body of the task of one finding: how a retry finds it
 
 
-def role_findings(ctx, role):
-    """`(g, findings)` of the last verdict of `role`: `g` is the journal index of its entry; `(None, [])` when it gave none."""
+def role_findings(ctx, role, field="findings"):
+    """`(g, items)` of the last verdict of `role`: `g` is the journal index of its entry, `items` the list its `data[field]` holds; `(None, [])` when it gave none."""
     for index in range(len(ctx.entries) - 1, -1, -1):
         entry = ctx.entries[index]
         if entries_module.is_role_source(entry) and ctx.flow.role_of_node(entry.get("step")) == role:
-            found = (entry.get("data") or {}).get("findings")
+            found = (entry.get("data") or {}).get(field)
             return index, found if isinstance(found, list) else []
     return None, []
 
@@ -337,28 +337,68 @@ def finding_task(finding, number, body_fields=("body",)):
     return title, "\n\n".join(part for part in parts if part)
 
 
+def origin_epic(ctx, origin):
+    """The id of the epic of the origin task: the one the facts recorded, else the tracker's; None when it is in none."""
+    return getattr(ctx.facts, "origin_epic", None) or ctx.tracker.epic_of(origin)
+
+
+def tracker_id(value):
+    return int(value) if str(value).isdigit() else value      # an adapter takes the id as the tracker names it
+
+
 def run_add_tasks(ctx, node):
-    """Each finding of the last verdict of the role `args.from` becomes a task, with the status of the event `args.status`; the subject stays open.
-    By default the task is a sub-task of the subject; `args.parent = "none"` leaves it standing alone.
-    `args.body_fields` (default `["body"]`) names the fields of a finding that make the body; `args.labels` (default none) go on the new task.
-    The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one;
-    a new verdict has new markers. Attachment and status are read back; what failed makes the result `partial`.
-    A retry sets no status on a task that is closed, taken or done."""
+    """Each item of the list `args.field` (default `findings`) of the last verdict of the role `args.from` becomes a task, with the status of the event
+    `args.status`; the subject stays open. `args.parent`: `subject` (default; a sub-task of the subject), `none` (standing alone) or `epic` (a sub-task of the
+    epic of the origin task, standing alone when it is in none or its epic is closed). `args.blocked_by`: `none` (default), `source` (the origin task blocks the
+    new one) or `epic` (the origin task's epic does); a blocker already closed counts as written. The origin is the task of the reference, else `facts.origin`.
+    `args.body_fields` (default `["body"]`) names the fields of an item that make the body; `args.labels` (default none) go on the new task.
+    The task of an item is found by its marker before it is created, so a retry after a lost answer makes no second one (nor a second blocker edge);
+    a new verdict has new markers. A reference without a subject is marked by its own name. Attachment, blocker and status are read back; what failed
+    makes the result `partial`. A retry sets no status on a task that is closed, taken or done."""
     role, event = ctx.args.get("from"), ctx.args.get("status", PART_QUEUED)
     if not role:
         return Aborted("add tasks: the node's args name no role in `from`")
-    generation, findings = role_findings(ctx, role)
+    parent_of, blocked_by = ctx.args.get("parent", "subject"), ctx.args.get("blocked_by", "none")
+    if parent_of not in ("subject", "none", "epic"):
+        return Aborted(f"add tasks: `parent` is {parent_of!r}, not subject, none or epic")
+    if blocked_by not in ("none", "source", "epic"):
+        return Aborted(f"add tasks: `blocked_by` is {blocked_by!r}, not none, source or epic")
+    if parent_of == "subject" and ctx.subject is None:
+        return Aborted("add tasks: parent = subject needs a reference with a task or an epic")
+    origin = None
+    if parent_of == "epic" or blocked_by != "none":
+        origin = ctx.facts.task.number if getattr(ctx.facts, "task", None) is not None else ctx.facts.origin
+        if origin is None and blocked_by != "none":
+            return Aborted(f"add tasks: blocked_by = {blocked_by} needs a reference with an origin task")
+    generation, findings = role_findings(ctx, role, ctx.args.get("field", "findings"))
     if not findings:
         return Done("none")
-    parent_of, labels, body_fields = ctx.args.get("parent", "subject"), ctx.args.get("labels") or [], ctx.args.get("body_fields") or ["body"]
+    labels, body_fields = ctx.args.get("labels") or [], ctx.args.get("body_fields") or ["body"]
     for name, value in (("labels", labels), ("body_fields", body_fields)):
         if not isinstance(value, list) or not all(isinstance(one, str) for one in value):
             return Aborted(f"add tasks: `{name}` must be a list of strings")
     labels, body_fields = tuple(labels), tuple(body_fields)
-    if parent_of not in ("subject", "none"):
-        return Aborted(f"add tasks: `parent` is {parent_of!r}, not subject or none")
-    subject = subject_id(ctx.subject)
-    parent = int(subject) if subject.isdigit() else subject      # an adapter takes the epic's id as the tracker names it
+    subject = subject_id(ctx.subject) if ctx.subject is not None else ctx.ref.name()
+    parent = tracker_id(subject) if parent_of == "subject" else None      # an adapter takes the epic's id as the tracker names it
+    blocker, blocker_written = None, False
+    if parent_of == "epic" or blocked_by == "epic":
+        epic = origin_epic(ctx, origin)
+        if blocked_by == "epic" and epic is None:
+            return Aborted("add tasks: blocked_by = epic needs an origin task that is in an epic")
+        open_epic = epic is not None and ctx.tracker.epic(epic).state != "closed"
+        if parent_of == "epic" and open_epic:
+            parent = tracker_id(epic)
+        if blocked_by == "epic":
+            blocker, blocker_written = tracker_id(epic), not open_epic        # a closed epic blocks nothing
+    if blocked_by == "source":
+        try:
+            closed = ctx.tracker.task(origin).state == "closed"
+        except guard.Forbidden:
+            raise
+        except Exception:      # unread: write the blocker and read it back below
+            closed = False
+        blocker, blocker_written = origin, closed
+    attached = None if parent is None else str(parent)
     tasks, failed = [], []
     for index, finding in enumerate(findings):
         marker = ADD_MARKER.format(subject=subject, generation=generation, index=index)
@@ -369,10 +409,14 @@ def run_add_tasks(ctx, node):
             number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}", labels)
             tasks.append(number)
             what = f"#{number}"
-            if parent_of == "subject":
+            if parent is not None:
                 ctx.tracker.attach(parent, number)
-                if ctx.tracker.epic_of(number) != subject:
+                if str(ctx.tracker.epic_of(number)) != attached:
                     raise RuntimeError(f"the attachment to #{parent} was not read back")
+            if blocker is not None and not blocker_written and str(blocker) not in map(str, ctx.tracker.blockers(number)):
+                ctx.tracker.add_blocker(number, blocker)
+                if str(blocker) not in map(str, ctx.tracker.blockers(number)):
+                    raise RuntimeError(f"the blocker #{blocker} was not read back")
             current = ctx.tracker.task(number)
             moved_on = current.state == "closed" or current.status in {ctx.tracker.statuses.get(e) for e in ("taken", "done")} - {None}
             if not (found and moved_on):
@@ -400,6 +444,10 @@ def run_set_status(ctx, node):
 
 # ---- git actions
 
+def has_mention(ctx):
+    return getattr(ctx.facts, "mention", None) is not None
+
+
 def workspace(ctx, base=None):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
     if checked := epics.checkout_entry(ctx.entries):        # the run checked its target out: later steps work in that worktree
@@ -413,7 +461,9 @@ def workspace(ctx, base=None):
     if ctx.branch is None and ctx.facts.pr is not None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
         return ctx.git.checkout_commit(f"pull/{ctx.facts.pr}/head", ctx.facts.head, ctx.folder_name())
     base_from, fetch = ctx.source()
-    start = targets.ref_of(ctx.loaded.repository_value(ctx.engine.repository, "remote"), base or ctx.facts.base, base_from)
+    if ctx.branch is None and not has_mention(ctx):      # no task, no branch, no PR (a remainder): a detached worktree at the base
+        return ctx.git.checkout_detached(targets.ref_of(repository_value(ctx, "remote"), base or ctx.facts.base, base_from), ctx.folder_name(), fetch)[0]
+    start = targets.ref_of(repository_value(ctx, "remote"), base or ctx.facts.base, base_from)
     return ctx.git.worktree(ctx.branch, ctx.folder_name(), start, fetch=fetch)
 
 
@@ -565,7 +615,7 @@ def git_cleanup(ctx, step):
         ctx.git.remove(ctx.branch, ctx.works.folder(ctx.engine, ctx.facts))
     elif ctx.subject is not None:
         ctx.git.cleanup(ctx.task)
-    elif ctx.branch or ctx.facts.pr is not None:
+    elif ctx.branch or ctx.facts.pr is not None or not has_mention(ctx):      # a reference with neither has its detached worktree at the base; a mention has no worktree
         ctx.git.remove(ctx.branch, ctx.folder_name())
     return Done("ok")
 
@@ -1416,7 +1466,7 @@ def role_recover(ctx, step, started):
     if check and not moved and verdict != processes.FAILED and (wrong := check.problems(verdict, data, info["check"])):
         verdict, data = check.INVALID, {"problems": wrong}
     if verdict != processes.FAILED and isinstance(data, dict) and data.get("findings"):
-        _, problems = findings_module.enter_all(ctx.engine, data["findings"])      # once: a finding already entered is not entered again
+        _, problems = findings_module.enter_all(ctx.engine, data["findings"], task=ctx.task.number if ctx.task is not None else ctx.facts.origin)      # once: a finding already entered is not entered again
         for problem in problems:
             ctx.journal.append({"note": f"a finding of {role} was not entered: {problem}", "source": "engine"})
     return Done(verdict, data, head, entries_module.source_of(role, answering_role(ctx)), found.get("session"), found.get("usage"), info.get("model"))

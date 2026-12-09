@@ -224,6 +224,13 @@ that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
 
+## `cards`: how the cards a role proposes are filed
+
+`repositories.<r>.cards` (also a table of `repository_defaults`):
+
+- `confirm` (shipped `owner`): `owner` means the owner confirms the cards a role proposes before they are filed; `none` means they are filed
+  without asking. Any other value stops the load, naming the key. A scheme reads it as `setting('cards.confirm')`.
+
 ## `findings`: how the findings of a repository are found and decided
 
 `repositories.<r>.findings` (also a table of `repository_defaults`):
@@ -296,8 +303,8 @@ none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epi
   closed and is walked again), `close anyway` (closes the epic; the failure stays in the journal for that member set) or `stop` (the
   epic stays open). To skip the question set the edge: `[workflows."epic close".edges."qa: fail"]` `to = "add tasks"`.
 - The args of `add tasks`: `from` (the role), `status` (the event, default `queue`), `body_fields` (the fields of a finding that make the body, default
-  `["body"]`; the shipped nodes list `scenario` and `step` too), `parent` (`subject`, default: the task is a sub-task of the epic and holds its gate;
-  `none`: it stands alone) and `labels` (names put on each new task, default none; Forgejo takes only labels that exist among the repository's labels, not the organisation's).
+  `["body"]`; the shipped nodes list `scenario` and `step` too), `field` (the key of the verdict's data that holds the list, default `findings`), `parent` (`subject`, default: the task is a sub-task of the epic and holds its gate;
+  `none`: it stands alone; `epic`: the epic of the origin task, standalone when it has none or it is closed; a reference with no task needs `epic` or `none`), `blocked_by` (`none`, default; `source`: the origin task blocks each new card; `epic`: the origin task's epic does; no origin aborts) and `labels` (names put on each new task, default none; Forgejo takes only labels that exist among the repository's labels, not the organisation's).
 - `add tasks` with no finding asks (`add tasks: none`: `retry qa`, `close anyway`, `stop`); a write that failed for some findings
   (`partial`) is a question for the owner, whose retry writes the rest.
 - The third failed visit of `qa` asks (`qa: round limit`: one more round, close anyway, stop), as do `no scenario` (`qa: no scenario`)
