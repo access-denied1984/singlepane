@@ -2,8 +2,8 @@
 
 Read from the journals only (no second store). Predicates: merged = `step == "merge"` with `result == "ok"` (its PR is
 `data.pr_url`; a journal written before that existed asks `pr_of(ref)`); ended = an `ended` entry; rounds = distinct agent
-handles in `started` entries per role; owner_answers = entries with `source == "owner"`; orchestrator_answers = the `answer` entries with `source == "orchestrator"`; gave_up = `asked` ending in
-`": gave up"`.
+handles in `started` entries per role; owner_answers = entries with `source == "owner"`; orchestrator_answers = the `answer` entries with
+`source == "orchestrator"`; gave_up = `asked` ending in `": gave up"`.
 
 `period` is the report of any range `[from, to)` (C7): the old keys above, the `done`, `limits` and `stuck` blocks. Steps are told
 apart by what the registry says of them (`takes`, `delivers`), never by name; the review roles, fix labels, causes and the days of
