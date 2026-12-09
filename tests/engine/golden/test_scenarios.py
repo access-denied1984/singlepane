@@ -192,12 +192,27 @@ def test_the_scenarios_of_the_pr_workflows_and_mention_are_the_ones_the_card_nam
     assert found == PR_NAMES
 
 
+MOVED = {"pr review", "mention"}      # played by the scheme engine since task 32: the old engine's journals record no options of its asks
+
+
+def without_options(rows):
+    return [(kind, node, ()) if kind == "asked" else (kind, node, result) for kind, node, result in rows]
+
+
 @pytest.mark.parametrize("workflow,name", EVERY_PR)
 def test_every_pr_scenario_replays_to_its_committed_journal(workflow, name):
     scenario = next(s for s in scenarios_pr.SCENARIOS if (s.workflow, s.name) == (workflow, name))
     assert (corpus.JOURNALS / workflow / f"{name}.jsonl").exists(), f"{workflow}/{name}: no committed journal"
     assert bool(committed(name, workflow)) != ((workflow, name) in EMPTY)
-    assert project(play(scenario)) == project(committed(name, workflow))
+    played, record = project(play(scenario)), project(committed(name, workflow))
+    assert (without_options(played) == without_options(record)) if workflow in MOVED else played == record
+
+
+@pytest.mark.parametrize("workflow,name,node,options", [("pr review", "usual-posted", "owner yes on review", ("no", "yes")),
+                                                        ("mention", "seen", "inbox entry", ("seen",))])
+def test_a_moved_workflow_records_the_options_of_its_ask_node(workflow, name, node, options):
+    scenario = next(s for s in scenarios_pr.SCENARIOS if (s.workflow, s.name) == (workflow, name))
+    assert [row[2] for row in project(play(scenario)) if row[:2] == ("asked", node)] == [options]
 
 
 @pytest.mark.parametrize("workflow,name", sorted(MARKS))
