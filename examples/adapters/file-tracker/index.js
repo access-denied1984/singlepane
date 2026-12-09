@@ -251,12 +251,19 @@ const methods = {
       save(data);
       return number;
     },
+    // a task number as parent makes a sub-task (what `split` makes); an epic's id makes the task a member of the epic
     attach: ({parent, child}) => {
       const data = load();
-      task(data, parent);
       const wanted = task(data, child);
-      if (wanted.parent === parent) return false;
-      wanted.parent = parent;
+      if (typeof parent === "number") {
+        task(data, parent);
+        if (wanted.parent === parent) return false;
+        wanted.parent = parent;
+      } else {
+        epic(data, parent);
+        if (wanted.epic === parent) return false;
+        wanted.epic = parent;
+      }
       save(data);
       return true;
     },

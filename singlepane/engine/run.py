@@ -338,10 +338,12 @@ def finding_task(finding, number, body_fields=("body",)):
 
 
 def run_add_tasks(ctx, node):
-    """Each finding of the last verdict of the role `args.from` becomes a sub-task of the subject, with the status of the event `args.status`; the subject
-    stays open. The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one; a new verdict has new
-    markers. `args.body_fields` (default `["body"]`) names the fields of a finding that make the body; `args.parent` is `subject` (default: the task is
-    attached to the subject) or `none` (it stands alone); `args.labels` (default none) are put on the new task. Attachment and status are read back; what failed makes the result `partial`. A retry sets no status on a task that is closed, taken or done."""
+    """Each finding of the last verdict of the role `args.from` becomes a task, with the status of the event `args.status`; the subject stays open.
+    By default the task is a sub-task of the subject; `args.parent = "none"` leaves it standing alone.
+    `args.body_fields` (default `["body"]`) names the fields of a finding that make the body; `args.labels` (default none) go on the new task.
+    The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one;
+    a new verdict has new markers. Attachment and status are read back; what failed makes the result `partial`.
+    A retry sets no status on a task that is closed, taken or done."""
     role, event = ctx.args.get("from"), ctx.args.get("status", PART_QUEUED)
     if not role:
         return Aborted("add tasks: the node's args name no role in `from`")

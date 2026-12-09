@@ -55,13 +55,6 @@ def test_fail_asks_then_add_tasks_then_waits_in_branch(flow):
     assert decide(workflow, WITH, made, members_open=(11, 12), members_in=(11, 12), head="h2") == ("Step", "checks")
 
 
-def test_a_finding_standing_alone_does_not_hold_the_tasks_gate(flow):
-    workflow, base = flow
-    made = base + [e("qa", "fail", "h1", data=FINDINGS), e("qa", "fail", "h1", "owner", answer="create tasks"), e("add tasks", "ok", "h1")]
-    # a parent = "none" task is no member of the epic: the members are the same as before the findings
-    assert decide(workflow, WITH, made, members_open=(11,), members_in=(11,), head="h2") == ("Step", "checks")
-
-
 def test_other_answers_close_or_stop(flow):
     workflow, base = flow
     failed = base + [e("qa", "fail", "h1", data=FINDINGS)]

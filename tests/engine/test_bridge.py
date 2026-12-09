@@ -520,6 +520,16 @@ def test_bridge_forwards_both(setup):
         tracker.attach(7, 999)
 
 
+def test_bridge_attach_to_an_epic_by_its_string_id(setup):
+    tracker = tracker_of(setup)
+    made = tracker.create_task("part", "text")
+    assert tracker.epic_of(made) is None
+    assert tracker.attach("E1", made) is True and tracker.attach("E1", made) is False
+    assert tracker.epic_of(made) == "E1" and made in [one.number for one in tracker.epic_members("E1")]
+    with pytest.raises(TrackerError):
+        tracker.attach("nope", made)
+
+
 def test_guard_refuses_create_task_with_forbidden_word():
     written = []
 

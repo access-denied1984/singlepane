@@ -278,12 +278,6 @@ def test_the_shipped_default_is_the_body_alone():
     assert tracker.issues[100]["body"].endswith("\n\npress it")
 
 
-def test_the_qa_node_of_the_epic_workflow_lists_scenario_and_step():
-    from singlepane.engine import settings
-    node = settings.load(None, machine_text="").scheme(None, "epic").nodes["add tasks"]
-    assert node.args["body_fields"] == ["body", "scenario", "step"]
-
-
 @pytest.mark.parametrize("workflow", ["epic", "epic local", "epic close"])
 def test_the_qa_node_of_every_epic_workflow_lists_scenario_and_step(workflow):
     from singlepane.engine import settings
