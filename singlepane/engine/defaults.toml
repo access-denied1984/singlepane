@@ -115,7 +115,7 @@ no_model = {waiting_prefix = "no model is open"}
 # The Telegram Mini App's identity check on the public listener. `token_file` (the bot's token) and `owners` (Telegram user ids) are machine layer only.
 [telegram]
 via = "bot"                                         # none | bot | hermes: with `bot`, no token_file or no owners (machine layer) means nothing is sent (`GET /health`: telegram: not set up (<key>))
-notify = ["all"]                                    # what the owner is told: "all", a step name (e.g. "owner yes on merge"), "gave up"
+notify = ["all"]                                    # what the owner is told: "all", a node id (a step's name, an ask's old key text; e.g. "owner yes on merge"), "gave up"
 quiet_hours = []                                    # windows "HH:MM-HH:MM", local time: a question that comes inside one is sent when it ends
 max_age = 86400                                     # seconds: initData older than this is refused (the page says "reopen the Mini App")
 poll_timeout = 25                                   # seconds: one long poll of the own bot's getUpdates waits for a button tap
@@ -126,7 +126,7 @@ target = "TELEGRAM_BOT_TOKEN"                       # with `hermes`: the variabl
 origin = "https://access-denied1984.github.io"      # the page's origin: the public listener answers CORS for it and for no other
 page = "https://access-denied1984.github.io/singlepane/"   # the Mini App page a notification opens; `api_url` (machine layer, the Funnel URL) is unset: no notifications
 settings_edit = ["local", "public"]                 # the listeners that accept settings writes (machine layer only)
-public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.check", "repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
+public_readonly = ["api", "telegram", "web", "funnel", "daemon", "agents", "skills", "workflows.*.steps", "workflows.*.on", "workflows.*.nodes", "workflows.*.edges", "workflows.*.interrupts", "repositories.*.workflows.*.steps", "repositories.*.workflows.*.on", "repositories.*.workflows.*.nodes", "repositories.*.workflows.*.edges", "repositories.*.workflows.*.interrupts", "repositories.*.check", "repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check", "repositories.*.merge_without_owner", "providers.*.credits", "providers.*.url", "providers.*.config_dir", "roles.*.instruction"]   # keys shown but not written from the public listener; `*` is one segment (machine layer only)
 first_screen_ms = 500                               # the time budget of the reads of the Settings tab's first screen
 row_output_chars = 200                              # the most characters of a task's last output a row of the page's lists carries
 # What each page may take: the milliseconds of its reads and the KB of their answers (tests/test_page_budget.py holds the engine to them).
@@ -234,31 +234,440 @@ skills = ["receiving-code-review", "verification-before-completion"]
 passes = ["draft"]
 rounds = 3
 
-# The workflow "task -> merged PR". A step is a role or one of: take task, branch, merge base, push, checks, open PR,
-# owner yes on merge, merge, task status: done, close task. `on` maps "<step>: <result>" (or an event such as "base conflict")
-# to the step the workflow goes to, or to {ask = {option = step}} to ask the owner; `end` stops the workflow.
+# The workflow "task -> merged PR". A scheme (see `pr review`): a node is a role or an action (take task, branch, merge base, push, checks, open PR,
+# owner yes on merge, merge, task status: done, close task), an ask or a wait; `edges` leave a node by its result, `interrupts` act on a fact at any point.
 [workflows.task]
 prefix = ""                                  # its references are bare numbers: `owner/name#12`; another workflow's start with its own prefix, e.g. `pr-`
 id_pattern = "[1-9][0-9]*"                   # what follows the prefix: the task's number
 works_on = "task"                            # the registry entry its references are read through (how facts are read, what a role is told)
-conflict_rounds = 5                          # base conflicts resolved in a row before the owner is asked; they use up none of the role's rounds
 starts_from = "tracker queue"                # where its references come from: a source that yields what it works on
 base_from = "remote"                         # where the target branch is read from: remote (<remote>/<target>) | local (the local branch)
 fetch = true                                 # false: the workflow runs no `git fetch`
-starts_from_now = false                      # true: only what is newer than the daemon's first poll of this workflow (a starting point kept in journal 0)
-takes_slot = true                            # false: its steps run whatever `queue.parallel` says and take none of its slots
-steps = ["take task", "branch", "setup", "merge base", "worker", "push", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
-# `per.<fact>` are the steps whose result counts only for the value the fact had then: a change sends the workflow back to the first of them.
-# `head`: the head of the PR or remote branch; `commit`: the local HEAD of the worktree (a new local commit is pushed again); `threads`: the comments needing work.
-[workflows.task.per]
-setup = ["setup"]
-head = ["reviewer", "checks", "owner yes on merge"]
-commit = ["push"]
+start = "take task"
+on_end = "cleanup"
 
-# `waits` holds a step back while a fact is truthy; the merge waits for comment threads that need work while `merge_waits_for_threads`.
-# A list holds the step back while any of its facts is truthy: `earlier_members_pending` is true for a task delivered into an epic branch while an earlier member of the epic is not in it yet.
-[workflows.task.waits]
-merge = ["needs_work", "earlier_members_pending"]
+[workflows."task".nodes."take task"]
+kind = "action"
+do = "set status"
+args = { status = "taken" }
+passes = ["ok"]
+next = "branch"
+
+[workflows."task".nodes.branch]
+kind = "action"
+do = "branch"
+passes = ["ok"]
+tags = ["target_journal"]
+next = "merge base"
+
+# Entered by the interrupt `setup` alone, as an excursion: the run goes on from where it was.
+[workflows."task".nodes.setup]
+kind = "action"
+do = "setup"
+passes = ["ok"]
+next = "merge base"
+
+[workflows."task".nodes."merge base"]
+kind = "action"
+do = "merge base"
+passes = ["ok"]
+next = "worker"
+
+[workflows."task".nodes.worker]
+kind = "role"
+role = "worker"
+tags = ["pr_summary"]
+on_limit = "worker: round limit"
+next = "push"
+
+[workflows."task".nodes.push]
+kind = "action"
+do = "push"
+passes = ["ok"]
+per = ["commit"]
+tags = ["publishes", "head_made"]
+next = "reviewer"
+
+[workflows."task".nodes.reviewer]
+kind = "role"
+role = "reviewer"
+per = ["head"]
+tags = ["pr_review"]
+on_limit = "reviewer: round limit"
+next = "checks gate"
+
+[workflows."task".nodes."checks gate"]
+kind = "wait"
+until = "!checks_pending"
+interruptible = true
+next = "checks"
+
+[workflows."task".nodes.checks]
+kind = "action"
+do = "checks"
+passes = ["passed"]
+per = ["head"]
+tags = ["pr_checks"]
+next = "open PR"
+
+[workflows."task".nodes."open PR"]
+kind = "action"
+do = "open PR"
+passes = ["ok"]
+next = "owner yes on merge"
+
+[workflows."task".nodes."owner yes on merge"]
+kind = "ask"
+options = ["yes", "no", "stop"]
+passes = ["yes"]
+auto_yes = "merge_without_owner"
+per = ["head"]
+next = "merge gate"
+
+[workflows."task".nodes."merge gate"]
+kind = "wait"
+until = "!(setting('merge_waits_for_threads') && needs_work) && !earlier_members_pending"
+next = "merge"
+
+[workflows."task".nodes.merge]
+kind = "action"
+do = "merge"
+passes = ["ok"]
+tags = ["delivers", "final"]
+next = "task status: done"
+
+[workflows."task".nodes."task status: done"]
+kind = "action"
+do = "set status"
+args = { status = "done" }
+passes = ["ok"]
+next = "close task"
+
+[workflows."task".nodes."close task"]
+kind = "action"
+do = "close task"
+passes = ["ok"]
+next = "done"
+
+[workflows."task".nodes."split task"]
+kind = "action"
+do = "split task"
+passes = ["ok"]
+max_visits = 3
+on_limit = "split task: round limit"
+next = "split into sub-tasks"
+
+# Run only for the interrupt `retarget`, which returns: its edge is never taken.
+[workflows."task".nodes.retarget]
+kind = "action"
+do = "retarget"
+passes = ["ok"]
+next = "stopped"
+
+[workflows."task".nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows."task".nodes."split into sub-tasks"]
+kind = "end"
+reason = "split into sub-tasks"
+
+[workflows."task".nodes.stopped]
+kind = "end"
+
+[workflows."task".nodes.stop]
+kind = "end"
+reason = "stop"
+
+[workflows."task".nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows."task".nodes.blocked]
+kind = "wait"
+until = "false"
+next = "stopped"
+
+# Each run of the worker and each answer counted for the old limit: the second answer `no` reaches the three rounds of the worker.
+[workflows."task".nodes."worker: split"]
+kind = "ask"
+options = ["yes", "no"]
+max_visits = 2
+on_limit = "worker: round limit"
+
+[workflows."task".nodes."worker: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+
+[workflows."task".nodes."reviewer: round limit"]
+kind = "ask"
+options = ["one more round", "accept", "stop"]
+recommended = "one more round"
+
+[workflows."task".nodes."base conflict: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+resets = ["conflict"]
+
+[workflows."task".nodes."split task: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+# What a delivery into the epic branch leaves undone: the statuses and the closing wait for the epic.
+[workflows."task".edges."merge: in epic"]
+from = "merge"
+to = "done"
+when = "passed() && in_epic_branch"
+order = 1
+
+[workflows."task".edges."task status: done: in epic"]
+from = "task status: done"
+to = "done"
+when = "passed() && in_epic_branch"
+order = 1
+
+# A conflict of the first merge of the base: the worker ran as an excursion (no visit), so the merge that follows goes on to the push, not to the worker again.
+# Only that merge: a later one (`merge: behind`) or a first one that went through (the conflict was a redo's) goes on to the worker, also after the owner's `retry` zeroed its visits.
+[workflows."task".edges."merge base: resolved"]
+from = "merge base"
+to = "push"
+when = "fired('conflict') > 0 && after_abort('merge base') && visits('merge base') == 1 && visits('worker') == 0"
+order = 1
+
+[workflows."task".edges."merge: behind"]
+from = "merge"
+to = "merge base"
+when = "result == 'behind'"
+order = 1
+
+[workflows."task".edges."merge: changed"]
+from = "merge"
+to = "merge base"
+when = "result == 'changed'"
+order = 1
+
+[workflows."task".edges."reviewer: no_go"]
+from = "reviewer"
+to = "worker"
+when = "result == 'no_go'"
+order = 1
+
+[workflows."task".edges."checks: failed"]
+from = "checks"
+to = "worker"
+when = "result == 'failed'"
+order = 1
+
+[workflows."task".edges."checks: has PR"]
+from = "checks"
+to = "owner yes on merge"
+when = "passed() && pr != null"
+order = 2
+
+[workflows."task".edges."push: moved"]
+from = "push"
+to = "worker"
+when = "result == 'moved'"
+order = 1
+
+[workflows."task".edges."push: changed"]
+from = "push"
+to = "worker"
+when = "result == 'changed'"
+order = 1
+
+[workflows."task".edges."owner yes on merge: no"]
+from = "owner yes on merge"
+to = "worker"
+when = "result == 'no'"
+order = 1
+
+[workflows."task".edges."owner yes on merge: stop"]
+from = "owner yes on merge"
+to = "stopped"
+when = "result == 'stop'"
+order = 2
+
+[workflows."task".edges."worker: split"]
+from = "worker"
+to = "worker: split"
+when = "result == 'split'"
+order = 1
+
+[workflows."task".edges."worker: split: yes"]
+from = "worker: split"
+to = "split task"
+when = "result == 'yes'"
+order = 1
+
+[workflows."task".edges."worker: split: no"]
+from = "worker: split"
+to = "worker"
+when = "result == 'no'"
+order = 2
+limit_of = "worker: split"
+
+[workflows."task".edges."worker: split: owner"]
+from = "worker: split"
+to = "@owner"
+
+[workflows."task".edges."worker: round limit: one more round"]
+from = "worker: round limit"
+to = "worker"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."worker: round limit: stop"]
+from = "worker: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."task".edges."reviewer: round limit: one more round"]
+from = "reviewer: round limit"
+to = "worker"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."reviewer: round limit: accept"]
+from = "reviewer: round limit"
+to = "checks gate"
+when = "result == 'accept'"
+order = 2
+
+[workflows."task".edges."reviewer: round limit: stop"]
+from = "reviewer: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 3
+
+[workflows."task".edges."base conflict: round limit: one more round"]
+from = "base conflict: round limit"
+to = "worker"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."base conflict: round limit: stop"]
+from = "base conflict: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."task".edges."worker: round limit: owner"]
+from = "worker: round limit"
+to = "@owner"
+
+[workflows."task".edges."reviewer: round limit: owner"]
+from = "reviewer: round limit"
+to = "@owner"
+
+[workflows."task".edges."base conflict: round limit: owner"]
+from = "base conflict: round limit"
+to = "@owner"
+
+[workflows."task".edges."split task: again"]
+from = "split task"
+to = "split task"
+when = "result != 'ok'"
+order = 1
+
+[workflows."task".edges."split task: round limit: one more round"]
+from = "split task: round limit"
+to = "split task"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."split task: round limit: stop"]
+from = "split task: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."task".edges."split task: round limit: owner"]
+from = "split task: round limit"
+to = "@owner"
+
+[workflows."task".interrupts.closed]
+phase = "first"
+when = "closed && !passed_any('final') && result('merge') != 'unchecked' && result('merge') != 'closed' && result('merge') != 'refused' && !passed('split task')"
+to = "task closed"
+
+[workflows."task".interrupts.blocked]
+phase = "before"
+when = "blocked_reason != '' && !begun"
+to = "blocked"
+order = 0
+
+# The repository's `setup` command, once there is a worktree and while its marker is not that of the command: before any role (also the
+# worker of a conflict), and again after a failure, until the daemon gives up.
+[workflows."task".interrupts.setup]
+phase = "before"
+when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+to = "setup"
+order = 0
+return = true
+
+# A pull request on another base than wanted (the blocker merged) is retargeted until the work is delivered.
+[workflows."task".interrupts.retarget]
+phase = "before"
+when = "pr != null && wanted != '' && base != wanted && (!visited('final') || result('merge') == 'behind' || result('merge') == 'changed') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+to = "retarget"
+order = 0
+return = true
+via = "retarget"
+
+[workflows."task".interrupts.redo]
+phase = "before"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && !conflict"
+to = "merge base"
+order = 4
+return = true
+via = "redo"
+
+[workflows."task".interrupts."conflict: limit"]
+phase = "after"
+when = "conflict && fired('conflict') >= 5 && result('worker: split') != 'yes'"
+to = "base conflict: round limit"
+order = 1
+
+[workflows."task".interrupts."conflict: worker limit"]
+phase = "after"
+when = "conflict && visits('worker') >= 3 && result('worker: split') != 'yes'"
+to = "worker: round limit"
+order = 2
+
+[workflows."task".interrupts.conflict]
+phase = "after"
+when = "conflict && result('worker: split') != 'yes'"
+to = "worker"
+order = 3
+return = true
+via = "conflict"
+after_abort = "merge base"
+reset_on = { node = "merge base", result = "ok", clean = true }
+
+# A conflict goes to the worker before the merge of the base is redone, even while a gate holds the run.
+[workflows."task".interrupts."conflict: redo limit"]
+phase = "before"
+when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+to = "base conflict: round limit"
+order = 1
+
+[workflows."task".interrupts."conflict: redo worker limit"]
+phase = "before"
+when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+to = "worker: round limit"
+order = 2
+
+[workflows."task".interrupts."conflict: redo worker"]
+phase = "before"
+when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop'"
+to = "worker"
+order = 3
+return = true
+via = "conflict"
 
 # The workflow "task -> merged into the target branch, locally": the same task, with no PR and no code host. It is not enabled (`workflows` of the
 # repository lists `task` instead); a repository enables it in place of `task` (the two share the empty prefix, and a journal of one is continued by the other).
@@ -1410,35 +1819,6 @@ to = "task closed"
 phase = "after"
 when = "conflict"
 to = "base conflict"
-
-# The results of a step that let the workflow go on (a role's are `passes` of the role). Any other result that `on` does not route goes to the owner.
-[workflows.task.passes]
-"setup" = ["ok"]
-"take task" = ["ok"]
-"branch" = ["ok"]
-"merge base" = ["ok"]
-"push" = ["ok"]
-"checks" = ["passed"]
-"open PR" = ["ok"]
-"owner yes on merge" = ["yes"]
-"merge" = ["ok"]
-"task status: done" = ["ok"]
-"close task" = ["ok"]
-
-[workflows.task.on]
-"reviewer: no_go" = "worker"
-"checks: failed" = "worker"
-"push: moved" = "worker"                    # the remote branch moved on: the worker sees what is there
-"push: changed" = "worker"                  # the worktree moved on after the owner's yes for the push
-"merge: behind" = "merge base"              # the target has what the PR's head has not: merged in again, then checked again
-"merge: changed" = "merge base"             # the epic of the task was delivered or its branch moved meanwhile: the new target is merged in, then checked again
-"base conflict" = "worker"                  # the worker resolves the merge left in the worktree; then merge base goes on
-"base conflict: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "one more round" }
-"reviewer: round limit" = { ask = { "one more round" = "worker", "accept" = "checks", "stop" = "end" }, recommended = "one more round" }
-"owner yes on merge: no" = "worker"          # the owner's text reaches the worker with what the journal holds since it last ran
-"owner yes on merge: stop" = "end"
-"worker: split" = { ask = { yes = "split task", no = "worker" } }   # the worker's `split` lists tasks in its data; yes creates them as sub-tasks and ends this task
-"worker: round limit" = { ask = { "one more round" = "worker", "stop" = "end" }, recommended = "one more round" }
 
 # The workflow "PR with comments -> every thread answered": its references are `pr-<PR number>`. A scheme (see `pr review`). Every write on the
 # user's behalf stands behind its own ask node (`owner yes on push` before `push`, `owner yes on reply` before `reply in threads`): to write

@@ -1727,7 +1727,7 @@
         },
         "merge_waits_for_threads": {
           "type": "boolean",
-          "description": "true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."
+          "description": "true: a task's merge waits while its PR has comment threads that need work (the `until` of the task's `merge gate` node)."
         },
         "reply_template": {
           "type": "string",
@@ -2022,7 +2022,7 @@
           },
           "merge_waits_for_threads": {
             "type": "boolean",
-            "description": "true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."
+            "description": "true: a task's merge waits while its PR has comment threads that need work (the `until` of the task's `merge gate` node)."
           },
           "reply_template": {
             "type": "string",

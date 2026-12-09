@@ -380,7 +380,7 @@ SPEC = Table({
         "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),      # the last lines of the checks output the PR body carries
         "pr_comments_on": _text(enum=PR_COMMENTS_ON),       # whose PRs the source `our PRs` finds: engine = those of branches a task of the engine works on | mine = every open PR by the user
-        "merge_waits_for_threads": Leaf("bool", description="true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."),
+        "merge_waits_for_threads": Leaf("bool", description="true: a task's merge waits while its PR has comment threads that need work (the `until` of the task's `merge gate` node)."),
         "reply_template": Leaf("str", description="The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."),
     }),
     "repositories": Each(Table({
@@ -422,7 +422,7 @@ SPEC = Table({
         "review_reviewed_by_owner_counts": Leaf("bool", description="true: a head I reviewed by hand counts as reviewed."),
         "pr_body_check_lines": Leaf("int", minimum=1),
         "pr_comments_on": _text(enum=PR_COMMENTS_ON),
-        "merge_waits_for_threads": Leaf("bool", description="true: a task's merge waits while its PR has comment threads that need work (the `waits` of the task workflow)."),
+        "merge_waits_for_threads": Leaf("bool", description="true: a task's merge waits while its PR has comment threads that need work (the `until` of the task's `merge gate` node)."),
         "reply_template": Leaf("str", description="The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."),
         "status_prefix": _text(),
         "branch": _text(),
@@ -731,13 +731,15 @@ class Settings:
 
     def scheme(self, repository, workflow):
         """The `Scheme` of a scheme workflow as `repository` sees it, None when it has no `nodes`; a table `parse` refuses is a `SettingsError`."""
-        table = self.scheme_table(repository, workflow)
-        if table is None:
-            return None
-        try:
-            return schemes.parse(workflow, table)
-        except schemes.SchemeError as error:
-            raise self.scheme_error(error.path, error.key, error.message, repository) from error
+        def make():
+            table = self.scheme_table(repository, workflow)
+            if table is None:
+                return None
+            try:
+                return schemes.parse(workflow, table)
+            except schemes.SchemeError as error:
+                raise self.scheme_error(error.path, error.key, error.message, repository) from error
+        return self.derived(("scheme", repository, workflow), make)      # a row of a list asks for it once per task
 
     def scheme_error(self, path, key, message, repository=None):
         """A `SettingsError` for `key` of the scheme entry at `path` (`workflows.<w>.edges.<id>`), naming the file of the layer that holds it."""

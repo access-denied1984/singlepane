@@ -137,13 +137,13 @@ def test_unknown_provider_in_a_role_is_400_naming_the_path(server, folder):
 def test_an_edit_failing_only_for_one_repository_names_it(server, folder):
     repo = folder / "repo"
     (repo / "engine" / "o").mkdir(parents=True)
-    (repo / "engine" / "o" / "r.toml").write_text('[workflows.task.on]\n"merge: behind" = "merge base"\n')
+    (repo / "engine" / "o" / "r.toml").write_text('[workflows.task.nodes."mystop"]\nkind = "end"\n'
+                                                  '[workflows.task.edges."merge: mine"]\nfrom = "merge"\nto = "mystop"\nwhen = "result == \'mine\'"\n')
     (folder / "machine.toml").write_text(f'config_repo = "{repo}"\n')
     (folder / "engine.toml").write_text(engine_text(folder) + '\n[repositories."o/r"]\nengine = "new"\n')
     before = engine_text(folder)
-    steps = [step for step in server.loaded.value("workflows.task.steps") if step != "merge base"]
-    status, answer = put(server, folder, {"workflows.task.steps": steps})
-    assert status == 400 and answer["repository"] == "o/r" and "merge: behind" in answer["path"]
+    status, answer = put(server, folder, {"workflows.task.nodes.mystop.disabled": True})
+    assert status == 400 and answer["repository"] == "o/r" and answer["path"] == "to" and "mystop" in answer["error"]
     assert engine_text(folder) == before
 
 
@@ -176,9 +176,9 @@ def test_public_refuses_read_only_keys_and_allows_the_rest(server, folder):
 
 
 def test_public_reset_of_a_table_holding_a_read_only_key_is_403(server, folder):
-    (folder / "engine.toml").write_text(engine_text(folder) + '\n[workflows.task.on]\n"merge: behind" = "merge base"\n')
+    (folder / "engine.toml").write_text(engine_text(folder) + '\n[workflows.task.edges.x]\nfrom = "merge"\nto = "done"\n')
     before = engine_text(folder)
-    assert put(server, folder, reset=["workflows.task.on"], listener="public")[0] == 403
+    assert put(server, folder, reset=["workflows.task.edges"], listener="public")[0] == 403
     assert engine_text(folder) == before
 
 

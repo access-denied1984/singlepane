@@ -294,7 +294,12 @@ def _used(scheme):
 
 
 def facts_used(scheme):
-    return {fact.name: fact for _, _, fact in _used(scheme)}
+    """The registered facts the conditions name; kept on the scheme (it does not change): a list builds a flow for each row."""
+    found = scheme.__dict__.get("_facts_used")
+    if found is None:
+        found = {fact.name: fact for _, _, fact in _used(scheme)}
+        object.__setattr__(scheme, "_facts_used", found)
+    return found
 
 
 def _host_methods(scheme):
