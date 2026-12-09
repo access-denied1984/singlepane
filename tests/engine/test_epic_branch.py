@@ -409,7 +409,6 @@ def test_the_step_epic_branch_chooses_the_pair_makes_the_branch_and_is_skipped_o
     assert harness.step(10) == ("epic branch", "ok")
     assert (harness.epic_journal().read()[-1]["target"], harness.epic_journal().read()[-1]["epic_branch"]) == ("master", EPIC_BRANCH)
     assert harness.host.rhead(EPIC_BRANCH) == harness.host.rhead("master")
-    assert run.STEPS["epic branch"].skip_if == "epic_branch_ready"
 
 
 def _entries(*pairs, head="h"):
@@ -432,9 +431,6 @@ def test_a_changed_delivery_in_the_shipped_tables_goes_back_through_merge_base_r
     assert again[-1] == Step(delivering)
 
 
-def test_the_shipped_status_steps_are_skipped_for_a_task_delivered_into_an_epic_branch():
-    for status in ("task status: done", "close task"):
-        assert run.STEPS[status].skip_if == "in_epic_branch"
 
 
 def test_a_delivery_killed_after_its_head_reached_the_target_counts_the_epic_as_delivered(remote):

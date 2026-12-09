@@ -1,6 +1,0 @@
-{"workflow": "mention", "source": "engine", "at": "<at>"}
-{"asked": "inbox entry", "options": {}, "head": null, "commit": null, "source": "engine", "at": "<at>"}
-{"step": "inbox entry", "result": "seen", "head": null, "source": "owner", "at": "<at>"}
-{"ended": "done", "again": null, "source": "engine", "at": "<at>"}
-{"started": "cleanup", "head": null, "branch": null, "source": "engine", "at": "<at>"}
-{"step": "cleanup", "result": "ok", "head": null, "source": "engine", "at": "<at>"}

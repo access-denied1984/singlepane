@@ -3,9 +3,7 @@ import copy
 
 from singlepane.engine import pin
 from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Facts, Task
 from singlepane.engine.scheme import body, parse
-from tests.engine.golden import oracle
 
 
 def table(target="done"):
@@ -122,13 +120,3 @@ def test_refusal_for_a_higher_registry_and_for_a_missing_fact_or_action():
     action_body = copy.deepcopy(record["body"])
     action_body["nodes"]["act"] = {**action_body["nodes"]["done"], "kind": "action", "do": "no such action"}
     assert "no such action" in pin.refusal({**record, "body": action_body})
-
-
-def test_the_frozen_old_decider_ignores_scheme_records():
-    workflow = oracle.workflow("task")
-    facts = Facts(task=Task(1, "a task", "open", None), head="h1", base="master", pr=None, checks="none", closed=False)
-    plain = [{"step": "take task", "result": "ok", "head": None, "source": "role"}]
-    record = pin.pin_record(scheme())
-    marked = [{"scheme": record, "at": "t"}] + plain + [{"repin": "owner", "scheme": {"name": "task"}, "at": "t"}]
-    assert "step" not in marked[0]
-    assert oracle.as_tuple(oracle.decide(workflow, facts, marked)) == oracle.as_tuple(oracle.decide(workflow, facts, plain))

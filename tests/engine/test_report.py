@@ -151,7 +151,6 @@ def test_api_bad_week(tmp_path):
 import json
 from datetime import datetime
 
-from singlepane.engine import vocabulary
 
 FIX = {"bug"}
 
@@ -245,7 +244,9 @@ def test_took_minutes_and_median(tmp_path):
     assert get(server, week="2026-W49")["done"]["median_minutes"] == 20
 
 
-def test_local_delivery_counts(tmp_path):
+def test_local_delivery_counts(tmp_path, monkeypatch):
+    tags = {"merge": frozenset({"delivers"}), "merge locally": frozenset({"delivers"}), "take task": frozenset({"takes"})}
+    monkeypatch.setattr(run, "flow_of_settings", lambda *a: SimpleNamespace(tags=lambda node: tags.get(node, frozenset())))
     local = [take(2, 10), {"at": at(2, 11), "step": "merge locally", "result": "ok", "data": {"merged": "mc"}}]
     server = world(tmp_path, {"a/b#1": local, "a/b#2": [merge(3)]})
     found = get(server, week="2026-W49")
@@ -254,8 +255,8 @@ def test_local_delivery_counts(tmp_path):
 
 
 def test_classified_steps_not_names(tmp_path, monkeypatch):
-    monkeypatch.setitem(run.STEPS, "grab", vocabulary.StepSpec("command", takes=True))
-    monkeypatch.setitem(run.STEPS, "ship", vocabulary.StepSpec("git", delivers=True))
+    tags = {"grab": frozenset({"takes"}), "ship": frozenset({"delivers"})}
+    monkeypatch.setattr(run, "flow_of_settings", lambda *a: SimpleNamespace(tags=lambda node: tags.get(node, frozenset())))
     journals = {"a/b#1": [{"at": at(2, 10), "step": "grab", "result": "ok"}, {"at": at(2, 11, 30), "step": "ship", "result": "ok"}]}
     assert get(world(tmp_path, journals), week="2026-W49")["done"]["merged"][0]["took_minutes"] == 90
 

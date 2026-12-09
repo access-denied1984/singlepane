@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api_json, decide, inbox, run, settings
-from singlepane.engine.decisions import Ask, Step
+from singlepane.engine import api_json, inbox, run, settings
+from singlepane.engine.decisions import Ask, End, Step, Wait
 from singlepane.engine.ports import read_facts
 
 def shared_fakes():
@@ -50,7 +50,7 @@ def at_round_limit(tmp_path):
 def at_merge_question(tmp_path):
     world, agent, engine = build(tmp_path, SCRIPT)
     drive(engine, 15)
-    assert engine_step(engine).decision == decide.Wait("owner yes on merge")
+    assert engine_step(engine).decision == Wait("owner yes on merge")
     return world, agent, engine
 
 
@@ -140,7 +140,7 @@ def test_no_with_a_text_goes_back_to_the_worker_who_is_told_the_text(tmp_path):
 def test_stop_on_the_merge_question_ends_the_task_and_cleans_up(tmp_path):
     world, agent, engine = at_merge_question(tmp_path)
     outcome = inbox.answer(engine, TASK, "stop")
-    assert outcome.decision == decide.End("owner yes on merge: stop") and not world.merged and world.cleanups == 1
+    assert outcome.decision == End("owner yes on merge: stop") and not world.merged and world.cleanups == 1
 
 
 def failed_worker(tmp_path):
@@ -168,7 +168,7 @@ def test_retry_on_a_round_limit_runs_the_routed_step_again_with_fresh_rounds(tmp
 def test_stop_ends_any_ask_and_cleans_up(tmp_path):
     world, agent, engine = failed_worker(tmp_path)
     outcome = inbox.answer(engine, TASK, "stop")
-    assert isinstance(outcome.decision, decide.End) and world.cleanups == 1
+    assert isinstance(outcome.decision, End) and world.cleanups == 1
     assert next_decision(tmp_path, engine) == outcome.decision
 
 

@@ -19,7 +19,7 @@ from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS
 from .skills import SKILL_SETS
-from .vocabulary import MERGE_METHODS, MERGE_VIA, fact_list, routable
+from .vocabulary import MERGE_METHODS, MERGE_VIA
 
 HERE = Path(__file__).resolve().parent
 DEFAULTS = HERE / "defaults.toml"
@@ -888,10 +888,9 @@ class Settings:
                     break
 
     def check_host(self, repository):
-        """Every workflow a repository runs can be served by its code host: a method its flow (steps and the facts it waits on) and its `works_on` call
+        """Every workflow a repository runs can be served by its code host: a method its scheme (nodes and the facts it reads) and its `works_on` call
         is in the host's `supports()`; the error names the host, the workflow and the method."""
         from . import refs, scheme_check, trackers
-        from . import run      # run imports this module
         from .works_on import WORKS_ON
         enabled = refs.enabled(self, repository)
         if not enabled:
@@ -900,10 +899,8 @@ class Settings:
         if supported is None:
             return
         for workflow in enabled:
-            if self.is_scheme(repository, workflow):
-                needs = [("its nodes and the facts it reads", method) for method in scheme_check.needs_host(self.scheme(repository, workflow))]
-            else:
-                needs = [("its steps and the facts it waits on", method) for method in run.flow_of_settings(self, workflow, repository).needs_host()]
+            needs = ([("its nodes and the facts it reads", method) for method in scheme_check.needs_host(self.scheme(repository, workflow))]
+                     if self.is_scheme(repository, workflow) else [])      # a workflow with no nodes runs nothing
             works_on = WORKS_ON.get(self.workflow_value(repository, workflow, "works_on"))
             needs += [("its works_on", method) for method in (works_on.needs_host if works_on else ())]
             for why, method in needs:
@@ -1017,14 +1014,13 @@ class Settings:
             for result in self.value(path, []):
                 if result not in self.value(f"roles.{role}.verdicts", []):
                     self.fail(path, f"names {result!r}, which is not one of the role's verdicts")
-        from .run import STEPS      # run imports this module
         for workflow in self.names("workflows"):
-            self.check_workflow(workflow, "", roles, STEPS)
+            self.check_workflow(workflow, "")
         for repository in self.names("repositories"):
             own = {name for path, parts in self.segments.items() if parts[:2] == ("repositories", repository) and parts[2:3] == ("workflows",)
                    for name in parts[3:4]}
             for workflow in [*self.names("workflows"), *sorted(own - set(self.names("workflows")))]:
-                self.check_workflow(workflow, repository, roles, STEPS)
+                self.check_workflow(workflow, repository)
 
     def check_live_check(self):
         """A `live_check.env` value is exactly `{file:PATH}`: a literal or `{env:NAME}` would put a secret in a settings file or an
@@ -1061,44 +1057,11 @@ class Settings:
         own = f"repositories.{repository}.workflows.{workflow}.{tail}"
         return own if repository and own in self.values else f"workflows.{workflow}.{tail}"
 
-    def check_workflow(self, workflow, repository, roles, STEPS):
-        """One workflow as `repository` (empty: no repository) sees it: its steps, `passes`, `limits`, `per`, `waits` and `on`,
-        each error naming the path that holds the offending value."""
-        def fail(path, message):
-            self.fail(path, message, repository=repository or None)
-
+    def check_workflow(self, workflow, repository):
+        """One workflow as `repository` (empty: no repository) sees it: a scheme (it has `nodes`) is checked by `check_scheme`. Any other holds
+        the old `steps` leaves, which stay in `SPEC` until 48c and run nothing: the engine builds a flow from a scheme only (`run.flow_of_settings`)."""
         if self.is_scheme(repository, workflow):
             self.check_scheme(workflow, repository)
-            return
-        steps = self.workflow_value(repository, workflow, "steps", [])
-        steps_path = self.wpath(repository, workflow, "steps")
-        actions = [name for name, spec in STEPS.items() if not spec.engine_own]
-        for step in steps:
-            if step not in actions and step not in roles:
-                fail(steps_path, f"names the step {step!r}, which is neither a role nor one of: {', '.join(actions)}")
-        passes = self.workflow_value(repository, workflow, "passes", {})
-        for step in steps:
-            if f"roles.{step}.passes" not in self.values and step not in passes:
-                fail(steps_path, f"names the step {step!r}, which has no passes: set roles.{step}.passes or workflows.{workflow}.passes.{step}")
-        for table in ("passes", "limits"):
-            for step in self.workflow_value(repository, workflow, table, {}):
-                path = self.wpath(repository, workflow, f"{table}.{step}")
-                if step not in steps and self.layer(path) != SHIPPED:   # the shipped ones may outlive a replaced `steps`
-                    fail(path, f"names a step that is not in the steps of {workflow}")
-        self.check_per(workflow, repository, steps, roles, fail)
-        for key, value in self.workflow_value(repository, workflow, "on", {}).items():
-            path = self.wpath(repository, workflow, f"on.{key}")
-            step, colon, _ = key.partition(":")
-            if self.layer(path) == SHIPPED:     # a shipped route may outlive a replaced `steps`: it does nothing without its step
-                continue
-            if colon and step not in steps:
-                fail(path, f"names {step!r}, which is not in the steps of {workflow}")
-            if isinstance(value, dict) and "recommended" in value and value["recommended"] not in value["ask"]:
-                fail(path, f"recommended {value['recommended']!r} is not an option of its ask (options: {', '.join(value['ask'])})")
-            targets = value["ask"].values() if isinstance(value, dict) else [value]
-            for target in targets:
-                if target != END and target not in steps and target not in routable():
-                    fail(path, f"leads to {target!r}, which is not in the steps of {workflow} (or {END!r})")
 
     def check_scheme(self, workflow, repository):
         """A workflow with `nodes`: not beside `steps`, and its scheme through `scheme_check.check`; the first error is raised (each names
@@ -1134,35 +1097,6 @@ class Settings:
             for key in (key for row in value for key in row):
                 if key not in SORT_KEYS:
                     self.fail(path, f"names {key!r}: no such sort key (one of {', '.join(SORT_KEYS)})")
-
-    def check_per(self, workflow, repository, steps, roles, fail):
-        """`per`, `again_when`, `starts_when`, `waits` of a workflow name known facts and steps of its list."""
-        from .per import PER      # decide imports this module
-        from .ports import Facts
-        facts = {*Facts.__dataclass_fields__, *(n for n, v in vars(Facts).items() if isinstance(v, property))}
-        for fact, listed in self.workflow_value(repository, workflow, "per", {}).items():
-            path = self.wpath(repository, workflow, f"per.{fact}")
-            if fact not in PER:
-                fail(path, f"is not a fact of PER ({', '.join(PER)})")
-            for step in listed:
-                if step not in steps and self.layer(path) != SHIPPED:      # the shipped list may outlive a replaced `steps`
-                    fail(path, f"names {step!r}, which is not in the steps of {workflow}")
-            first = next((step for step in steps if step in listed), None)
-            if fact == "threads" and first is not None and first not in roles:
-                fail(path, f"starts with {first!r}, which is not a role: the first step under per.threads takes the snapshot")
-        again = self.workflow_value(repository, workflow, "again_when", "")
-        if again and again not in PER:
-            fail(self.wpath(repository, workflow, "again_when"), f"names {again!r}, which is not a fact of PER ({', '.join(PER)})")
-        starts = self.workflow_value(repository, workflow, "starts_when", "")
-        if starts and starts not in facts:
-            fail(self.wpath(repository, workflow, "starts_when"), f"names {starts!r}, which is not an attribute of the facts")
-        for step, named in self.workflow_value(repository, workflow, "waits", {}).items():
-            path = self.wpath(repository, workflow, f"waits.{step}")
-            if step not in steps and self.layer(path) != SHIPPED:
-                fail(path, f"names {step!r}, which is not in the steps of {workflow}")
-            for fact in fact_list(named):
-                if fact not in facts:
-                    fail(path, f"names {fact!r}, which is not an attribute of the facts")
 
     def lines(self):
         return [f"{path} = {json.dumps(value)}  ({layer})" for path, (value, layer) in self.values.items()]
