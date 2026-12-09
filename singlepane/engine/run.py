@@ -438,6 +438,10 @@ def run_set_status(ctx, node):
 
 # ---- git actions
 
+def has_mention(ctx):
+    return getattr(ctx.facts, "mention", None) is not None
+
+
 def workspace(ctx, base=None):
     """The folder of the reference's worktree, made when missing: a task's by its folder setting, any other reference's by its workflow's."""
     if checked := epics.checkout_entry(ctx.entries):        # the run checked its target out: later steps work in that worktree
@@ -451,7 +455,7 @@ def workspace(ctx, base=None):
     if ctx.branch is None and ctx.facts.pr is not None:      # a PR of somebody else: a detached worktree at exactly the head the facts read
         return ctx.git.checkout_commit(f"pull/{ctx.facts.pr}/head", ctx.facts.head, ctx.folder_name())
     base_from, fetch = ctx.source()
-    if ctx.branch is None:      # no task, no branch, no PR (a remainder): a detached worktree at the base
+    if ctx.branch is None and not has_mention(ctx):      # no task, no branch, no PR (a remainder): a detached worktree at the base
         return ctx.git.checkout_detached(targets.ref_of(repository_value(ctx, "remote"), base or ctx.facts.base, base_from), ctx.folder_name(), fetch)[0]
     start = targets.ref_of(ctx.loaded.repository_value(ctx.engine.repository, "remote"), base or ctx.facts.base, base_from)
     return ctx.git.worktree(ctx.branch, ctx.folder_name(), start, fetch=fetch)
@@ -605,7 +609,7 @@ def git_cleanup(ctx, step):
         ctx.git.remove(ctx.branch, ctx.works.folder(ctx.engine, ctx.facts))
     elif ctx.subject is not None:
         ctx.git.cleanup(ctx.task)
-    else:       # a PR or a branch, or a reference with neither (its detached worktree at the base): removing a folder that is not there does nothing
+    elif ctx.branch or ctx.facts.pr is not None or not has_mention(ctx):      # a reference with neither has its detached worktree at the base; a mention has no worktree
         ctx.git.remove(ctx.branch, ctx.folder_name())
     return Done("ok")
 
