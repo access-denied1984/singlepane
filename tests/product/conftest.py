@@ -1,7 +1,6 @@
 """The spec's features run under pytest-bdd; the tags `@target`, `@live` and `@doc` keep an example out of the normal run."""
 import re
 from pathlib import Path
-
 from types import SimpleNamespace
 
 import pytest

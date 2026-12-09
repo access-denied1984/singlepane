@@ -2,7 +2,7 @@
 from pytest_bdd import given, parsers, then, when
 
 from singlepane.engine import application
-from tests.product.steps.queue_steps import journal, serve
+from tests.product.steps.workflow_steps import journal, serve
 from tests.product.world import REPOSITORY, go
 
 
