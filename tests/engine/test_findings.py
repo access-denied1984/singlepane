@@ -189,6 +189,58 @@ def test_the_cli_refuses_a_location_without_a_line(tmp_path, monkeypatch, capsys
     assert Journal.all(engine.state) == []
 
 
+# ---- the source `file` (a Markdown list)
+
+FILE_SCHEME = SCHEME.replace("[workflows.finding", "[workflows.filed").replace('prefix = "finding-"', 'prefix = "filed-"').replace('starts_from = "command"', 'starts_from = "file"')
+LIST = """# Findings of the sweep
+
+Some words that are no item.
+
+- singlepane/engine/run.py:120 | the retry loop never stops | the counter is reset on every pass
+* a.py:1-3 | a branch is dead | nothing sets the flag
+- not an item with a location
+"""
+
+
+def file_world(tmp_path, content=LIST):
+    folder = tmp_path / "list.md"
+    if content is not None:
+        folder.write_text(content)
+    engine = world_of(tmp_path, extra=FILE_SCHEME + f'\n[repository_defaults.findings]\nfile = "{folder}"\nsources = ["file"]\n', workflows='"task", "filed"')
+    return engine, folder
+
+
+def test_the_list_is_read_item_by_item():
+    found, bad = findings.read_list(LIST)
+    assert found == [record(), findings.make("a.py:1-3", "a branch is dead", "nothing sets the flag")]
+    assert [line for line, _ in bad] == [7]
+
+
+def test_the_source_file_enters_each_finding_once_and_a_re_read_enters_nothing_again(tmp_path):
+    engine, _ = file_world(tmp_path)
+    assert SOURCES["file"].yields == "finding"
+    first = SOURCES["file"].find(engine, "filed", None)
+    assert len(first) == 2 and len(Journal.all(engine.state)) == 2
+    before = [Journal(REPOSITORY, ref.name(), engine.state).read() for ref, _ in first]
+    assert {e[1]["source"] for e in before} == {"file"} and findings.marker(record()) in {e[1]["marker"] for e in before}
+    again = SOURCES["file"].find(engine, "filed", None)
+    assert [r for r, _ in again] == [r for r, _ in first]
+    assert [Journal(REPOSITORY, ref.name(), engine.state).read() for ref, _ in again] == before
+
+
+def test_a_finding_added_to_the_file_is_entered_at_the_next_read(tmp_path):
+    engine, path = file_world(tmp_path)
+    SOURCES["file"].find(engine, "filed", None)
+    path.write_text(LIST + "- b.py:9 | seen | why\n")
+    assert len(SOURCES["file"].find(engine, "filed", None)) == 3
+
+
+def test_no_file_or_a_missing_file_finds_nothing(tmp_path):
+    engine, path = file_world(tmp_path, content=None)
+    assert SOURCES["file"].find(engine, "filed", None) == []
+    assert Journal.all(engine.state) == []
+
+
 # ---- a role's result carrying `findings`
 
 def role_world(tmp_path, reviews, extra=SCHEME, workflows='"task", "finding"'):
