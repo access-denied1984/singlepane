@@ -5,6 +5,7 @@ An entry whose node is a node of the scheme is a visit; a node visited again cut
 An entry with a `token` belongs to that branch of a fork; the replay of the main token ignores it, and `view(token)` is the replay of one branch. An entry with `via` is an excursion for an interrupt: no visit, no cut, it
 only counts for `fired`. The owner's answer at the `on_limit` ask of a node zeroes that node's visits. Every other entry (torn, unknown, `started`, `asked`, `scheme`, ...) is ignored.
 """
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -21,6 +22,18 @@ class Live(Protocol):
     def setting_known(self, key: str) -> bool: ...
     def verdicts(self, role: str) -> tuple: ...             # the results a role may return (the scheme check)
     def writes_code(self, role: str) -> bool: ...           # whether the role writes the worktree (the scheme check)
+
+
+ROLE_SETTING = re.compile(r"\{setting:([^{}]+)\}")      # a role node's `role` may be `{setting:KEY}`: the role is the repository's value of KEY
+
+
+def role_of(node, live):
+    """The role a role node runs: its `role`, or for `{setting:KEY}` the repository's value of KEY ("" when it holds no role name)."""
+    found = ROLE_SETTING.fullmatch(node.role)
+    if not found:
+        return node.role
+    value = live.setting(found[1])
+    return value if isinstance(value, str) else ""
 
 
 @dataclass(frozen=True)
@@ -182,7 +195,7 @@ class Replay:
         if entry is None:
             return False
         spec = self.scheme.nodes[node]
-        passes = spec.passes if spec.passes is not None else self.live.passes(spec.role)
+        passes = spec.passes if spec.passes is not None else self.live.passes(role_of(spec, self.live))
         return entry.get("result") in passes
 
 
