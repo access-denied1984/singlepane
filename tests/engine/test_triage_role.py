@@ -2,11 +2,19 @@
 import tomllib
 from pathlib import Path
 
+from singlepane.engine import settings
+
 ENGINE = Path(__file__).resolve().parents[2] / "singlepane" / "engine"
 
 
 def role():
     return tomllib.loads((ENGINE / "defaults.toml").read_text())["roles"]["triage"]
+
+
+def test_the_role_entry_loads_through_the_settings_loader():
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    assert loaded.value("roles.triage.verdicts") == ["confirmed", "disproved", "escalate"]
+    assert loaded.value("roles.triage.writes_code") is False
 
 
 def test_the_role_entry_is_read_only_and_names_its_verdicts():

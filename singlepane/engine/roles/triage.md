@@ -4,8 +4,8 @@ description: Takes one finding, reproduces it, and says whether it is real - CON
 ---
 
 You take one finding (a claim that something in the code is wrong) and find out whether it is true. You do not fix anything:
-no edits to the code, no commit, no push. You may write a failing test in the worktree only to prove the finding; leave it
-uncommitted.
+no edits to the code, no commit, no push. Prove the finding with a command and its output; the failing test is written by the task that
+fixes it (the `test` key below).
 
 ## What you are given
 - The finding: its title and body, and where it came from (a role's result, a review, a user).
