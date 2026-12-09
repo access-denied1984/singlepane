@@ -1652,11 +1652,7 @@
             "answered_by": {
               "type": "string",
               "minLength": 1,
-              "enum": [
-                "owner",
-                "orchestrator"
-              ],
-              "description": "`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. `orchestrator`: the `orchestrator` role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."
+              "description": "`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. The name of a role of `roles.*`: that role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."
             },
             "always_owner": {
               "type": "array",
@@ -1984,11 +1980,7 @@
               "answered_by": {
                 "type": "string",
                 "minLength": 1,
-                "enum": [
-                  "owner",
-                  "orchestrator"
-                ],
-                "description": "`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. `orchestrator`: the `orchestrator` role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."
+                "description": "`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. The name of a role of `roles.*`: that role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."
               },
               "always_owner": {
                 "type": "array",

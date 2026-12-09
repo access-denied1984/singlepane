@@ -84,7 +84,6 @@ EVERYONE = "everyone"       # `review_authors`: every author but me
 CHECKS_FROM = ("codehost", "command", "both")
 PR_COMMENTS_ON = ("engine", "mine")
 BASE_FROM = ("remote", "local")
-ANSWERED_BY = ("owner", "orchestrator")
 LISTENERS = ("local", "public")
 CAUSE_RULES = ({"step", "result"}, {"aborted"}, {"waiting_prefix"})      # the shapes of a `report.causes` rule
 
@@ -99,7 +98,7 @@ LIVE_CHECK = Table({
 
 # `repository_defaults.questions` and `repositories.<r>.questions`: who answers the questions raised inside a task's work (docs/engine-settings.md, "questions").
 QUESTIONS = Table({
-    "answered_by": Leaf("str", enum=ANSWERED_BY, description="`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. `orchestrator`: the `orchestrator` role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."),
+    "answered_by": Leaf("str", description="`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. The name of a role of `roles.*`: that role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."),
     "always_owner": Leaf("list", empty=True, description="The kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says."),
 })
 
@@ -990,6 +989,7 @@ class Settings:
         self.check_chat_send()
         self.check_adapters()
         self.check_question_bounds()
+        self.check_answered_by()
         self.check_live_check()
         from . import refs      # refs reads settings
         for repository in ["", *self.names("repositories")]:
@@ -1031,6 +1031,18 @@ class Settings:
             if len(parts) >= 3 and parts[-3] == "live_check" and parts[-2] == "env":
                 if not (isinstance(value, str) and LIVE_CHECK_REFERENCE.fullmatch(value)):
                     self.fail(path, "must be a reference to a file, `{file:PATH}`")
+
+    def check_answered_by(self):
+        """`questions.answered_by` is `owner` or the name of a role of `roles.*`; the error names the path, the key and the repository."""
+        from .vocabulary import OWNER
+        roles = self.names("roles")
+        for repository in ["", *self.names("repositories")]:
+            for head in ([f"repositories.{repository}"] if repository else []) + ["repository_defaults"]:
+                if (path := f"{head}.questions.answered_by") in self.values:
+                    name = self.values[path][0]
+                    if name != OWNER and name not in roles:
+                        self.fail(path, f"names {name!r}, which is `{OWNER}` or a role of roles.* (known: {', '.join(roles)})", repository or None)
+                    break
 
     def check_question_bounds(self):
         """The inbox's structured question: `inbox.option_id` is a regular expression, and the largest message a question can make

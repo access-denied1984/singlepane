@@ -234,3 +234,41 @@ def test_the_history_of_the_orchestrator_starts_after_its_last_run():
     later = {"step": "worker", "role": "worker", "result": "ask_owner", "source": "role", "data": {"question": "new?"}}
     text = run.history([ran, later], "orchestrator")
     assert "new?" in text and "old" not in text
+
+
+# ---- any role of the settings may answer (#646)
+
+ARCHITECT = ('[repositories.demo.questions]\nanswered_by = "architect"\n[roles.architect]\ninstruction = "roles/orchestrator.md"\n'
+             'models = ["claude:sonnet"]\neffort = "medium"\nwrites_code = false\nverdicts = ["answer", "escalate"]\npasses = ["answer"]\nrounds = 5\n')
+
+
+def test_another_role_answers_the_questions_of_a_task(tmp_path):
+    script = {"worker": [("ask_owner", QUESTION), ("done", {})], "architect": [("answer", ANSWER)], "reviewer": [("go", {})]}
+    world, agent, engine = orchestrated(tmp_path, script, ARCHITECT)
+    until(engine, tmp_path, lambda d: isinstance(d, Step) and d.name == "reviewer")
+    assert roles(agent)[:3] == ["worker", "architect", "worker"] and asked(tmp_path) == []
+    found = [e for e in entries(tmp_path) if e.get("step") == "orchestrator" and "result" in e]
+    assert [(e["result"], e["source"], e["role"]) for e in found] == [("answer", "architect", "architect")]
+    assert "Cache it, keyed by the arguments." in agent.started[2]["prompt"]
+
+
+def test_the_report_counts_the_answers_by_the_role_the_source_carries():
+    at = "2026-12-07T10:00:00+00:00"
+    found = report.week({"a/b#1": [{"step": "orchestrator", "role": "architect", "result": "answer", "source": "architect", "at": at},
+                                   {"step": "worker", "role": "worker", "result": "done", "source": "role", "at": at},
+                                   {"step": "worker", "result": "retry", "source": "owner", "at": at}]}, "2026-W50", timezone.utc)
+    assert found["orchestrator_answers"] == 1 and found["owner_answers"] == 1
+
+
+@pytest.mark.parametrize("name", ["nobody", "Owner"])
+def test_a_name_that_is_no_role_stops_the_load_naming_path_key_and_repository(tmp_path, name):
+    world, agent, engine = build(tmp_path)
+    with pytest.raises(settings.SettingsError) as error:
+        configure(engine, tmp_path, f'[repositories.demo.questions]\nanswered_by = "{name}"\n')
+    message = str(error.value)
+    assert "questions.answered_by" in message and "demo" in message and name in message and "engine.toml" in message
+
+
+def test_the_shipped_setting_loads_with_the_owner_answering():
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    assert loaded.value("repository_defaults.questions.answered_by") == "owner"

@@ -7,6 +7,7 @@ from . import cel
 from . import journal_facts  # noqa: F401  (registers the journal facts)
 from .fact_registry import FACTS
 from .replay import ROLE_SETTING, role_of
+from .vocabulary import OWNER as NO_ROLE
 
 OWNER = "@owner"
 
@@ -436,6 +437,8 @@ def _check_role(scheme, live, node, path, err):
     if _unresolved(node, live):
         return
     role = role_of(node, live)
+    if role == NO_ROLE and ROLE_SETTING.fullmatch(node.role):
+        return      # the setting says the owner answers: no role runs this node
     verdicts = live.verdicts(role) if role else ()
     if not ROLE_SETTING.fullmatch(node.role):
         if not verdicts:
