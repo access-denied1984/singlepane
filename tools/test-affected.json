@@ -89,8 +89,7 @@
       "comment_only": {
         "readers": {
           "tests/engine/test_extracted.py": ["singlepane/*", "tests/*"],
-          "tests/engine/test_run_actions.py": ["singlepane/engine/run.py"],
-          "tests/engine/test_decide.py": ["singlepane/engine/*"]
+          "tests/engine/test_run_actions.py": ["singlepane/engine/run.py"]
         }
       },
       "coverage": {"collector": "python", "whole": ["tools/coverage/*"]}
