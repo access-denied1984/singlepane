@@ -220,6 +220,19 @@ that failed keeps that result and its reason. Its step ends
 `invalid verdict`, with the reasons in `data.problems`, unless every scenario name appears once, every `Then` step has a
 result and non-empty evidence, each `fail` or `not run` one has a finding, and a `pass` has no `fail` or `not run` step.
 
+## `findings`: how the findings of a repository are found and decided
+
+`repositories.<r>.findings` (also a table of `repository_defaults`):
+
+- `sources` (shipped `["command"]`): where findings come from, keys of the registry `SOURCES` that yield `finding`. An unknown
+  source, or one that yields something else (`mentions` yields `mention`), stops the load; the error names the path, the key and
+  the repository.
+- `role` (shipped `reviewer`): the role that checks a finding and proposes its outcome.
+- `outcomes.allowed` (shipped `["new task", "attach to epic", "dismiss"]`): the outcomes a finding may end in.
+- `outcomes.needs_owner` (shipped `["attach to epic"]`): the allowed outcomes that wait for the owner's yes. One that is not in
+  `allowed` stops the load.
+- `queue_at_once` (shipped `false`): `true` queues an entered finding at once; `false` leaves it waiting for the owner.
+
 ## `questions`: who answers the questions of a task
 
 `repositories.<r>.questions` (also a table of `repository_defaults`) says who answers a question raised inside the work of a
