@@ -504,6 +504,12 @@ def test_bridge_forwards_find_marked():
     assert asked == [("tracker", "find_marked", {"marker": "sp-marker"})]
 
 
+def test_bridge_create_task_stores_labels(setup):
+    tracker = tracker_of(setup)
+    labeled, plain = tracker.create_task("part", "text", ("bug", "qa")), tracker.create_task("part", "text")
+    assert tracker.task(labeled).labels == ("bug", "qa") and tracker.task(plain).labels == ()
+
+
 def test_bridge_forwards_both(setup):
     tracker = tracker_of(setup)
     first, second = tracker.create_task("part", "text"), tracker.create_task("part", "text")

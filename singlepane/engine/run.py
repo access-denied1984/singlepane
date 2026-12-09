@@ -354,7 +354,11 @@ def run_add_tasks(ctx, node):
     generation, findings = role_findings(ctx, role)
     if not findings:
         return Done("none")
-    parent_of, labels, body_fields = ctx.args.get("parent", "subject"), tuple(ctx.args.get("labels") or ()), tuple(ctx.args.get("body_fields") or ("body",))
+    parent_of, labels, body_fields = ctx.args.get("parent", "subject"), ctx.args.get("labels") or [], ctx.args.get("body_fields") or ["body"]
+    for name, value in (("labels", labels), ("body_fields", body_fields)):
+        if not isinstance(value, list) or not all(isinstance(one, str) for one in value):
+            return Aborted(f"add tasks: `{name}` must be a list of strings")
+    labels, body_fields = tuple(labels), tuple(body_fields)
     if parent_of not in ("subject", "none"):
         return Aborted(f"add tasks: `parent` is {parent_of!r}, not subject or none")
     subject = subject_id(ctx.subject)

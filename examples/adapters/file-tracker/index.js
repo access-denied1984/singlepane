@@ -244,10 +244,10 @@ const methods = {
       save(data);
       return made;
     },
-    create_task: ({title, body}) => {
+    create_task: ({title, body, labels = []}) => {
       const data = load();
       const number = Math.max(0, ...data.tasks.map((one) => one.number)) + 1;
-      data.tasks.push({number, title, state: "open", status: null, url: "", body, updated: "", blockers: [], epic: null});
+      data.tasks.push({number, title, state: "open", status: null, url: "", body, updated: "", labels, blockers: [], epic: null});
       save(data);
       return number;
     },

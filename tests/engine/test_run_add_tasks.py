@@ -282,3 +282,18 @@ def test_the_qa_node_of_the_epic_workflow_lists_scenario_and_step():
     from singlepane.engine import settings
     node = settings.load(None, machine_text="").scheme(None, "epic").nodes["add tasks"]
     assert node.args["body_fields"] == ["body", "scenario", "step"]
+
+
+@pytest.mark.parametrize("workflow", ["epic", "epic local", "epic close"])
+def test_the_qa_node_of_every_epic_workflow_lists_scenario_and_step(workflow):
+    from singlepane.engine import settings
+    node = settings.load(None, machine_text="").scheme(None, workflow).nodes["add tasks"]
+    assert node.args["body_fields"] == ["body", "scenario", "step"]
+
+
+@pytest.mark.parametrize("key, value", [("body_fields", "scenario"), ("labels", "bug"), ("labels", [1])])
+def test_body_fields_and_labels_must_be_lists_of_strings(key, value):
+    tracker = Tracker()
+    ctx = ctx_for(tracker, verdict(finding()))
+    ctx.args[key] = value
+    assert isinstance(run.run_add_tasks(ctx, "file"), run.Aborted) and 100 not in tracker.issues
