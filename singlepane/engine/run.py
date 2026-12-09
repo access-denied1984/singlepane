@@ -317,6 +317,70 @@ def run_split(ctx, node):
     return Done("partial", {"tasks": parts, "failed": failed}, note="the split task was not closed") if failed else Done("ok", {"tasks": parts})
 
 
+ADD_MARKER = "<!-- singlepane add-tasks {subject} {generation} {index} -->"      # in the body of the task of one finding: how a retry finds it
+
+
+def role_findings(ctx, role):
+    """`(g, findings)` of the last verdict of `role`: `g` is the journal index of its entry; `(None, [])` when it gave none."""
+    for index in range(len(ctx.entries) - 1, -1, -1):
+        entry = ctx.entries[index]
+        if entry.get("source") == "role" and ctx.flow.role_of_node(entry.get("step")) == role:
+            found = (entry.get("data") or {}).get("findings")
+            return index, found if isinstance(found, list) else []
+    return None, []
+
+
+def finding_task(finding, number):
+    """`(title, body)` of the task of one finding. One without a title is not dropped: its first line of text names it."""
+    finding = finding if isinstance(finding, dict) else {"title": str(finding)}
+    text = str(finding.get("body") or "")
+    title = str(finding.get("title") or "").strip() or next((line.strip() for line in text.splitlines() if line.strip()), f"Finding {number}")
+    where = "\n".join(f"{name.title()}: {finding[name]}" for name in ("scenario", "step") if finding.get(name))
+    return title, "\n\n".join(part for part in (text, where) if part)
+
+
+def run_add_tasks(ctx, node):
+    """Each finding of the last verdict of the role `args.from` becomes a sub-task of the subject, with the status of the event `args.status`; the subject
+    stays open. The task of a finding is found by its marker before it is created, so a retry after a lost answer makes no second one; a new verdict has new
+    markers. Attachment and status are read back; what failed makes the result `partial`. A retry sets no status on a task that is closed, taken or done."""
+    role, event = ctx.args.get("from"), ctx.args.get("status", PART_QUEUED)
+    if not role:
+        return Aborted("add tasks: the node's args name no role in `from`")
+    generation, findings = role_findings(ctx, role)
+    if not findings:
+        return Done("none")
+    subject = subject_id(ctx.subject)
+    if not subject.isdigit():
+        return Aborted(f"add tasks: {subject!r} is no task number, so nothing can be made its sub-task")
+    parent = int(subject)
+    tasks, failed = [], []
+    for index, finding in enumerate(findings):
+        marker = ADD_MARKER.format(subject=subject, generation=generation, index=index)
+        title, body = finding_task(finding, index + 1)
+        what = f"finding {index + 1}"
+        try:
+            found = ctx.tracker.find_marked(marker)
+            number = min(found) if found else ctx.tracker.create_task(title, f"{marker}\n\n{body}")
+            tasks.append(number)
+            what = f"#{number}"
+            ctx.tracker.attach(parent, number)
+            if ctx.tracker.epic_of(number) != subject:
+                raise RuntimeError(f"the attachment to #{parent} was not read back")
+            current = ctx.tracker.task(number)
+            moved_on = current.state == "closed" or current.status in {ctx.tracker.statuses.get(e) for e in ("taken", "done")} - {None}
+            if not (found and moved_on):
+                ctx.tracker.set_status(number, event)
+                if ctx.tracker.task(number).status != ctx.tracker.statuses[event]:
+                    raise RuntimeError("the status was not read back")
+        except guard.Forbidden:
+            raise
+        except Exception as error:      # a tracker write or read failed: the others still go, this one is tried again
+            failed.append({"task": what, "reason": str(error)})
+    if failed:
+        return Done("partial", {"tasks": tasks, "failed": failed}, note=f"{len(failed)} of the findings' tasks were not written")
+    return Done("ok", {"tasks": tasks})
+
+
 def run_close(ctx, node):      # a task the code host closed with the merge is left as it is
     ctx.works.close(ctx.engine, ctx.facts, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
     return Done("ok")
@@ -1573,6 +1637,7 @@ ACTIONS = {      # the actions a node's `do` names; `results` are the literals o
     "close task": action("tracker", run_close, CLOSE, "ok"),
     "split task": action("tracker", run_split, "split task", "ok"),
     "members": action("tracker", run_members, "members", "ok", "partial"),
+    "add tasks": action("tracker", run_add_tasks, "add tasks", "ok", "partial", "none"),
     "branch": git_action("branch", "ok", "no target"),
     "pr branch": git_action("pr branch", "ok", "no target"),
     "review checkout": git_action(REVIEW_CHECKOUT, "ok"),
