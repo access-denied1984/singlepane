@@ -104,10 +104,20 @@ def taken_out_of_the_epic(w):
     w.epic_reads = 1            # the facts of the next step still see the epic, the check right before the merge does not
 
 
-APPROVED_PUSH = '''[workflows.task]
-steps = ["take task", "branch", "merge base", "worker", "owner yes on push", "push", "reviewer", "checks", "open PR", "owner yes on merge", "merge", "task status: done", "close task"]
-[workflows.task.passes]
-"owner yes on push" = ["yes"]
+APPROVED_PUSH = '''[repositories.demo.workflows.task.nodes.worker]
+next = "owner yes on push"
+[repositories.demo.workflows.task.nodes."owner yes on push"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+next = "push"
+[repositories.demo.workflows.task.edges."owner yes on push: no"]
+from = "owner yes on push"
+to = "worker"
+when = "result == 'no'"
+order = 1
+[repositories.demo.workflows.task.edges."merge base: resolved"]
+to = "owner yes on push"
 '''
 
 SCENARIOS = (
@@ -153,28 +163,9 @@ SCENARIOS = (
 
 
 # The scheme engine's road, where it differs from the committed record:
-# - `push-changed`: the old record asks the owner before the push by a setting (`APPROVED_PUSH`); the scheme gets that ask node from the repository's overlay.
 # - `conflict-limit-more`, `conflict-worker-limit`: the worker of the conflict runs once more (the edge `merge base: resolved` is not taken after the owner's
 #   `one more round`) before the push; the old record merges the base at that point.
-APPROVED_PUSH_SCHEME = '''[repositories.demo.workflows.task.nodes.worker]
-next = "owner yes on push"
-[repositories.demo.workflows.task.nodes."owner yes on push"]
-kind = "ask"
-options = ["yes", "no"]
-passes = ["yes"]
-next = "push"
-[repositories.demo.workflows.task.edges."owner yes on push: no"]
-from = "owner yes on push"
-to = "worker"
-when = "result == 'no'"
-order = 1
-[repositories.demo.workflows.task.edges."merge base: resolved"]
-to = "owner yes on push"
-'''
-
 ON_THE_SCHEME = {
-    "push-changed": Scenario("push-changed", "task", (
-        Move("settings", APPROVED_PUSH_SCHEME), TAKE, WORKER, step(), answer("yes"), world(edited_by_hand), PUSH, WORKER, step(), answer("yes"), PUSH, REVIEWER)),
     "conflict-limit-more": Scenario("conflict-limit-more", "task", (
         fail_to_resolve(5), world(conflict), TAKE, *[WORKER] * 5, step(), answer("one more round"), WORKER, step(), step()))}
 # where the played entries leave the record: the index, and the entries of the extra worker run that the scheme plays there
