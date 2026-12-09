@@ -1,5 +1,5 @@
-"""Steps of the task-workflow features, over the application layer (C3) and the fake world (C4). `scene`, `serve` and `reach_the_ask` are
-shared with `report_steps`. The task is stepped through `application.step_task`, so the examples run on whichever executor the workflow uses."""
+"""Steps of the task-workflow features, over the application layer (C3) and the fake world (C4). `serve`, `journal` and `reach_the_ask` are
+shared with the other step modules; `scene` comes from conftest. The task is stepped through `application.step_task`, so the examples run on whichever executor the workflow uses."""
 from types import SimpleNamespace
 
 import pytest
@@ -14,10 +14,10 @@ REFERENCE = f"{REPOSITORY}#1"
 BRANCH = "feat/sp-1/x"
 
 
-def serve(folder):
+def serve(folder, verdicts=None):
     """The context of a daemon over a fake world in `folder`, read once."""
     folder.mkdir(exist_ok=True)
-    world, engine = build(folder)
+    world, engine = build(folder, verdicts)
     (folder / "machine.toml").write_text("")
     (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\ntracker = "github:a/b"\n')
     found = daemon.Daemon(folder / "machine.toml", state=folder / "state", connect=lambda loaded, name: engine, log=lambda text: None)
@@ -25,13 +25,14 @@ def serve(folder):
     return SimpleNamespace(daemon=found, loaded=found.loaded, engine=engine, world=world, folder=folder)
 
 
-def journal(scene):
-    return Journal(REPOSITORY, 1, scene.ctx.folder / "state").read()
+def journal(ctx, number=1):
+    """The journal of task `number` (a `Journal`; `.read()` gives its entries)."""
+    return Journal(REPOSITORY, number, ctx.folder / "state")
 
 
 def reviews(scene):
     """The `reviewer` results of task 1, oldest first."""
-    return [entry for entry in journal(scene) if entry.get("step") == "reviewer" and "result" in entry]
+    return [entry for entry in journal(scene.ctx).read() if entry.get("step") == "reviewer" and "result" in entry]
 
 
 def step_until_it_waits(scene):
@@ -42,11 +43,6 @@ def step_until_it_waits(scene):
     pytest.fail("task 1 did not settle in 40 steps")
 
 
-@pytest.fixture
-def scene(tmp_path):
-    return SimpleNamespace(tmp=tmp_path / "scene", ctx=None, starts=None)
-
-
 def reviewers_started(scene):
     return [start for start in scene.ctx.engine.agent.starts if start[:2] == ("reviewer", 1)]
 
@@ -55,7 +51,7 @@ def reviewers_started(scene):
 def reach_the_ask(scene):
     scene.ctx = serve(scene.tmp)
     step_until_it_waits(scene)
-    assert len(reviews(scene)) == 1 and inbox.qid_of(REFERENCE, journal(scene))
+    assert len(reviews(scene)) == 1 and inbox.qid_of(REFERENCE, journal(scene.ctx).read())
     scene.starts = len(reviewers_started(scene))
 
 
