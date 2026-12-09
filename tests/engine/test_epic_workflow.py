@@ -176,7 +176,7 @@ def test_an_epic_with_an_open_member_not_in_is_found_and_its_row_names_the_membe
     assert [(ref.text(), version) for ref, version in found] == [("demo#epic-10", "")]
     assert remote.e() == ("epic branch", "ok") and remote.e() == ("merge base", "ok") and remote.e() == ("push", "ok")
     label, outcome = remote.estep()
-    assert label == ("checks: members_not_ready", None) and "#11" in outcome.note
+    assert label == ("checks gate", None) and "#11" in outcome.note
 
 
 def test_an_epic_goes_through_checks_the_yes_and_the_merge_and_ends_with_its_members_done_and_closed(remote):
@@ -212,7 +212,7 @@ def test_a_member_added_after_the_pr_is_open_holds_the_merge_and_the_new_head_is
     assert remote.e() == ("owner yes on merge", None)
     remote.yes()
     label, outcome = remote.estep()
-    assert label == ("merge: members_not_ready", None) and "#14" in outcome.note
+    assert label == ("merge gate", None) and "#14" in outcome.note
     remote.deliver(14, ("merge", "ok"))
     assert remote.e() == ("checks", "passed")                      # the head is new: checks and the yes again
     assert remote.e() == ("owner yes on merge", None)
@@ -438,24 +438,86 @@ def test_a_successor_waits_for_a_blocker_merged_by_squash_or_rebase_and_starts_a
     assert h.step(12) == ("branch", "ok")
 
 
+# ---- the first node, the gates and the lock of the scheme
+
+def test_an_epic_whose_branch_exists_skips_the_first_node(local):
+    local.deliver(11, ("merge locally", "ok"))                  # the first member made the epic branch
+    assert local.e() == ("merge base", "ok")
+    assert not [e for e in local.entries() if e.get("step") == "epic branch" or e.get("started") == "epic branch"]
+
+
+def test_a_task_added_between_the_facts_and_the_lock_holds_the_delivery(local, monkeypatch):
+    local.all_members()
+    local.euntil(("checks", "passed"))
+    local.e()
+    local.yes()
+    entered = epics.lock
+
+    def late(engine, number):
+        local.add_member(14)
+        return entered(engine, number)
+    monkeypatch.setattr(epics, "lock", late)
+    before = master(local)
+    outcome = local.estep()[1]
+    assert outcome.decision == Wait("merge locally") and outcome.note == "members_not_ready: waiting for #14"
+    assert master(local) == before and not [e for e in local.entries() if e.get("step") == "merge locally"]
+
+
+def test_the_checks_of_an_epic_wait_while_the_code_host_checks_are_pending(remote, monkeypatch):
+    remote.all_members()
+    assert remote.euntil(("push", "ok"))
+    monkeypatch.setattr(remote.host, "checks", lambda head: "pending")
+    assert [remote.e() for _ in range(2)] == [("host checks gate", None)] * 2
+    assert not [e for e in remote.entries() if e.get("step") == "checks"]
+    monkeypatch.undo()
+    assert remote.e() == ("checks", "passed")
+
+
+@pytest.mark.parametrize("branch_exists", (False, True))
+def test_setup_runs_in_the_epic_worktree_before_the_base_is_merged(tmp_path, monkeypatch, world, branch_exists):  # noqa: F811
+    h = EpicHarness(tmp_path, monkeypatch, world, EPIC_LOCAL, LOCAL_FLOW, host_raises=True,
+                    text_replace=(("{more}", 'setup = "echo x >> ../setup-runs.txt"\n{more}'),))
+    if branch_exists:
+        h.deliver(11, ("merge locally", "ok"))
+    h.euntil(("merge base", "ok"))
+    done = [(e["step"], e["result"]) for e in h.entries() if "step" in e]
+    assert done == [*([] if branch_exists else [("epic branch", "ok")]), ("setup", "ok"), ("merge base", "ok")]
+    folder = Path(h.git.worktree_of(EPIC_BRANCH))
+    assert (folder / ".singlepane" / "setup").exists()
+    assert (folder.parent / "setup-runs.txt").read_text().split() == ["x"]
+
+
 # ---- the shipped tables
 
-def test_the_shipped_epic_tables_are_complete_disabled_and_pass_the_settings_check():
+ROAD = {"epic": ["epic branch", "merge base", "push", "checks gate", "host checks gate", "checks", "open PR start", "open PR gate", "open PR",
+                 "owner yes on merge", "merge gate", "merge", "tasks status: done", "close tasks", "task status: done", "close task"],
+        "epic local": ["epic branch", "merge base", "checks gate", "checks", "owner yes on merge", "merge gate", "checkout gate", "merge locally",
+                       "tasks status: done", "close tasks", "task status: done", "close task"]}
+
+
+def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_check():
     loaded = settings.load("demo", _machine_with(None, ""))
-    for name, base_from, fetch, steps in (
-            ("epic", "remote", True, ["epic branch", "setup", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done",
-                                      "close tasks", "task status: done", "close task"]),
-            ("epic local", "local", False, ["epic branch", "setup", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done",
-                                            "close tasks", "task status: done", "close task"])):
+    for name, base_from, fetch in (("epic", "remote", True), ("epic local", "local", False)):
         value = lambda key, default=None: loaded.workflow_value("demo", name, key, default)
         assert (value("works_on"), value("starts_from"), value("prefix"), value("base_from"), value("fetch")) == ("epic", "epics", "epic-", base_from, fetch)
-        assert value("steps") == steps and value("limits") == {"merge base": 3, "tasks status: done": 3, "close tasks": 3}
-        assert value("on")["checks: changed"] == "merge base" and value("on")["tasks status: done: partial"] == "tasks status: done"
-        assert all(step in run.STEPS or step in loaded.names("roles") for step in steps)
+        assert loaded.is_scheme("demo", name)
+        assert [value(key) for key in ("steps", "limits", "on", "waits", "per", "passes")] == [None] * 6
+        scheme = loaded.scheme("demo", name)
+        walked, node = [], "epic branch"
+        while scheme.nodes[node].kind != "end":      # the road of the usual run, node by node
+            walked.append(node)
+            edges = scheme.edges_from(node)
+            node = next((e.to for e in edges if e.id == f"{node}: next"), None) or next(e.to for e in edges if not e.when)
+        assert walked == ROAD[name] and node == "done"
+        assert scheme.start == "epic start" and [e.to for e in scheme.edges_from("epic start")] == ["merge base", "epic branch"]
+        assert {id: n.max_visits for id, n in scheme.nodes.items() if n.max_visits} == {"merge base": 3, "tasks status: done": 3, "close tasks": 3}
+        routes = {e.id: e.to for e in scheme.edges}
+        assert routes["checks: changed"] == "merge base" and routes["tasks status: done: partial"] == "tasks status: done"
+        assert [scheme.nodes[gate].until for gate in ("checks gate", "merge gate")] == ["!members_not_ready"] * 2
+        assert scheme.nodes["setup"].do == "setup"
+    assert loaded.scheme("demo", "epic").nodes["open PR gate"].until == "!members_not_ready"
     assert loaded.repository_value("demo", "workflows") == ["task", "pr comments", "pr review", "mention"]
     assert loaded.workflow_value("demo", "epic local", "checks_from") == "command"
-    assert loaded.workflow_value("demo", "epic", "waits") == {"checks": "members_not_ready", "open PR": "members_not_ready", "merge": "members_not_ready"}
-    assert loaded.workflow_value("demo", "epic local", "waits") == {"checks": "members_not_ready", "merge locally": "members_not_ready"}
 
 
 def test_the_new_steps_are_in_the_registry_as_tracker_steps():

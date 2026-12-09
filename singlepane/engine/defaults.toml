@@ -629,6 +629,7 @@ via = "conflict"
 # The workflow "epic -> merged PR into the target": an epic whose tasks were delivered into its branch (the setting `epic_branch`) is checked and merged
 # whole. It is not enabled (list `epic` in the repository's `workflows`, next to `task`). It waits, with its row naming them, while an open task of the
 # epic is not in its branch; the owner's yes and the checks are for the exact head of the epic branch, and a task delivered meanwhile gives a new head.
+# A scheme (see `pr review`): the waits for the tasks are the nodes `checks gate`, `open PR gate` and `merge gate`.
 [workflows.epic]
 prefix = "epic-"
 id_pattern = "[1-9][0-9]*"
@@ -636,50 +637,347 @@ works_on = "epic"
 starts_from = "epics"
 base_from = "remote"
 fetch = true
-steps = ["epic branch", "setup", "merge base", "push", "checks", "open PR", "owner yes on merge", "merge", "tasks status: done", "close tasks", "task status: done", "close task"]
-limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
+start = "epic start"
+on_end = "cleanup"
 
-[workflows.epic.per]
-setup = ["setup"]
-head = ["checks", "owner yes on merge"]
-commit = ["push"]
+# The epic branch is made once: a ready one goes on to the merge of the base.
+[workflows.epic.nodes."epic start"]
+kind = "xor"
 
-[workflows.epic.waits]
-"checks" = "members_not_ready"
-"open PR" = "members_not_ready"
-"merge" = "members_not_ready"
+[workflows.epic.nodes."epic branch"]
+kind = "action"
+do = "epic branch"
+passes = ["ok"]
+next = "merge base"
 
-[workflows.epic.passes]
-"setup" = ["ok"]
-"epic branch" = ["ok"]
-"merge base" = ["ok"]
-"push" = ["ok"]
-"checks" = ["passed"]
-"open PR" = ["ok"]
-"owner yes on merge" = ["yes"]
-"merge" = ["ok"]
-"tasks status: done" = ["ok"]
-"close tasks" = ["ok"]
-"task status: done" = ["ok"]
-"close task" = ["ok"]
+# Entered by the interrupt `setup` alone, as an excursion: the run goes on from where it was.
+[workflows.epic.nodes.setup]
+kind = "action"
+do = "setup"
+passes = ["ok"]
+next = "merge base"
 
-[workflows.epic.on]
-"merge: behind" = "merge base"
-"merge: changed" = "merge base"              # a task of the epic was delivered after the checks: the new head is checked and approved again
-"push: moved" = "merge base"
-"push: changed" = "merge base"
-"checks: changed" = "merge base"
-"base conflict" = { ask = { "retry" = "merge base", "stop" = "end" } }
-"owner yes on merge: no" = "end"
-"owner yes on merge: stop" = "end"
-"tasks status: done: partial" = "tasks status: done"
-"close tasks: partial" = "close tasks"
-"merge base: round limit" = { ask = { "one more round" = "merge base", "stop" = "end" }, recommended = "one more round" }
-"tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" }, recommended = "one more round" }
-"close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" }, recommended = "one more round" }
+[workflows.epic.nodes."merge base"]
+kind = "action"
+do = "merge base"
+passes = ["ok"]
+max_visits = 3
+on_limit = "merge base: round limit"
+next = "push"
+
+[workflows.epic.nodes.push]
+kind = "action"
+do = "push"
+passes = ["ok"]
+per = ["commit"]
+next = "checks gate"
+
+[workflows.epic.nodes."checks gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "host checks gate"
+
+[workflows.epic.nodes."host checks gate"]
+kind = "wait"
+until = "!checks_pending"
+interruptible = true
+next = "checks"
+
+[workflows.epic.nodes.checks]
+kind = "action"
+do = "checks"
+passes = ["passed"]
+per = ["head"]
+tags = ["pr_checks"]
+next = "open PR start"
+
+# A pull request that exists already is not opened again.
+[workflows.epic.nodes."open PR start"]
+kind = "xor"
+
+[workflows.epic.nodes."open PR gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "open PR"
+
+[workflows.epic.nodes."open PR"]
+kind = "action"
+do = "open PR"
+passes = ["ok"]
+next = "owner yes on merge"
+
+[workflows.epic.nodes."owner yes on merge"]
+kind = "ask"
+options = ["yes", "no", "stop"]
+passes = ["yes"]
+auto_yes = "merge_without_owner"
+per = ["head"]
+next = "merge gate"
+
+[workflows.epic.nodes."merge gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "merge"
+
+[workflows.epic.nodes.merge]
+kind = "action"
+do = "merge"
+passes = ["ok"]
+tags = ["delivers", "final"]
+next = "tasks status: done"
+
+[workflows.epic.nodes."tasks status: done"]
+kind = "action"
+do = "members"
+args = { what = "done" }
+passes = ["ok"]
+max_visits = 3
+on_limit = "tasks status: done: round limit"
+next = "close tasks"
+
+[workflows.epic.nodes."close tasks"]
+kind = "action"
+do = "members"
+args = { what = "closed" }
+passes = ["ok"]
+max_visits = 3
+on_limit = "close tasks: round limit"
+next = "task status: done"
+
+[workflows.epic.nodes."task status: done"]
+kind = "action"
+do = "set status"
+args = { status = "done" }
+passes = ["ok"]
+next = "close task"
+
+[workflows.epic.nodes."close task"]
+kind = "action"
+do = "close task"
+passes = ["ok"]
+next = "done"
+
+[workflows.epic.nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows.epic.nodes.stopped]
+kind = "end"
+
+[workflows.epic.nodes.stop]
+kind = "end"
+reason = "stop"
+
+[workflows.epic.nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows.epic.nodes."base conflict"]
+kind = "ask"
+options = ["retry", "stop"]
+
+[workflows.epic.nodes."merge base: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[workflows.epic.nodes."tasks status: done: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[workflows.epic.nodes."close tasks: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[workflows.epic.edges."epic start: ready"]
+from = "epic start"
+to = "merge base"
+when = "epic_branch_ready"
+order = 1
+
+[workflows.epic.edges."epic start: branch"]
+from = "epic start"
+to = "epic branch"
+
+[workflows.epic.edges."push: moved"]
+from = "push"
+to = "merge base"
+when = "result == 'moved'"
+order = 1
+
+[workflows.epic.edges."push: changed"]
+from = "push"
+to = "merge base"
+when = "result == 'changed'"
+order = 1
+
+[workflows.epic.edges."open PR start: open"]
+from = "open PR start"
+to = "owner yes on merge"
+when = "pr != null"
+order = 1
+
+[workflows.epic.edges."open PR start: gate"]
+from = "open PR start"
+to = "open PR gate"
+
+[workflows.epic.edges."merge: behind"]
+from = "merge"
+to = "merge base"
+when = "result == 'behind'"
+order = 1
+
+[workflows.epic.edges."merge: changed"]
+from = "merge"
+to = "merge base"
+when = "result == 'changed'"
+order = 1
+
+[workflows.epic.edges."checks: changed"]
+from = "checks"
+to = "merge base"
+when = "result == 'changed'"
+order = 1
+
+[workflows.epic.edges."owner yes on merge: no"]
+from = "owner yes on merge"
+to = "stopped"
+when = "result == 'no'"
+order = 1
+
+[workflows.epic.edges."owner yes on merge: stop"]
+from = "owner yes on merge"
+to = "stopped"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."tasks status: done: partial"]
+from = "tasks status: done"
+to = "tasks status: done"
+when = "result == 'partial'"
+order = 1
+
+[workflows.epic.edges."close tasks: partial"]
+from = "close tasks"
+to = "close tasks"
+when = "result == 'partial'"
+order = 1
+
+[workflows.epic.edges."base conflict: retry"]
+from = "base conflict"
+to = "merge base"
+when = "result == 'retry'"
+order = 1
+
+[workflows.epic.edges."base conflict: stop"]
+from = "base conflict"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."base conflict: owner"]
+from = "base conflict"
+to = "@owner"
+
+[workflows.epic.edges."merge base: round limit: one more round"]
+from = "merge base: round limit"
+to = "merge base"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."merge base: round limit: stop"]
+from = "merge base: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."tasks status: done: round limit: one more round"]
+from = "tasks status: done: round limit"
+to = "tasks status: done"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."tasks status: done: round limit: stop"]
+from = "tasks status: done: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."close tasks: round limit: one more round"]
+from = "close tasks: round limit"
+to = "close tasks"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.epic.edges."close tasks: round limit: stop"]
+from = "close tasks: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows.epic.edges."merge base: round limit: owner"]
+from = "merge base: round limit"
+to = "@owner"
+
+[workflows.epic.edges."tasks status: done: round limit: owner"]
+from = "tasks status: done: round limit"
+to = "@owner"
+
+[workflows.epic.edges."close tasks: round limit: owner"]
+from = "close tasks: round limit"
+to = "@owner"
+
+[workflows.epic.interrupts.closed]
+phase = "first"
+when = "closed && !passed_any('final')"
+to = "task closed"
+
+# The repository's `setup` command, once the epic branch exists and while the marker of its worktree is not that of the command: before the
+# merge of the base and a question about its conflict, and again after a failure, until the daemon gives up.
+[workflows.epic.interrupts.setup]
+phase = "before"
+when = "!no_setup && setup == '' && (passed('epic branch') || epic_branch_ready) && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "setup"
+order = 0
+return = true
+
+# A conflict is asked about before the merge of the base is redone; a gate that holds the run keeps the question back.
+[workflows.epic.interrupts."conflict: redo"]
+phase = "before"
+when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "base conflict"
+order = 1
+
+[workflows.epic.interrupts.redo]
+phase = "before"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "merge base"
+order = 2
+return = true
+via = "redo"
+
+# A head that moved cuts the path back to `checks`, past its gate: the gate holds the run again while a task of the epic is not in its branch.
+[workflows.epic.interrupts."checks: gate"]
+phase = "after"
+when = "stale('checks') && passed('push') && members_not_ready && result('merge') == '' && result('checks') != 'changed'"
+to = "checks gate"
+order = 1
+
+# The answer `retry` runs the merge of the base again before the owner is asked again.
+[workflows.epic.interrupts.conflict]
+phase = "after"
+when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base'))"
+to = "base conflict"
+order = 2
+
+# The pull request is opened again when the path was cut back past `open PR` (the base merged in once more) and no pull request exists now.
+[workflows.epic.interrupts."open PR: again"]
+phase = "after"
+when = "pr == null && passed('checks') && !passed('open PR') && !passed('close task')"
+to = "open PR gate"
+order = 1
 
 # The workflow "epic -> merged into the target, locally": the same epic with no PR and no code host; its checks are the repository's `check` command.
-# Not enabled either; list `epic local` next to `task local`.
+# A scheme (see `pr review`). Not enabled either; list `epic local` next to `task local`.
 [workflows."epic local"]
 prefix = "epic-"
 id_pattern = "[1-9][0-9]*"
@@ -688,41 +986,293 @@ starts_from = "epics"
 base_from = "local"
 fetch = false
 checks_from = "command"
-steps = ["epic branch", "setup", "merge base", "checks", "owner yes on merge", "merge locally", "tasks status: done", "close tasks", "task status: done", "close task"]
-limits = { "merge base" = 3, "tasks status: done" = 3, "close tasks" = 3 }
+start = "epic start"
+on_end = "cleanup"
 
-[workflows."epic local".per]
-setup = ["setup"]
-head = ["checks", "owner yes on merge"]
+# The epic branch is made once: a ready one goes on to the merge of the base.
+[workflows."epic local".nodes."epic start"]
+kind = "xor"
 
-[workflows."epic local".waits]
-"checks" = "members_not_ready"
-"merge locally" = "members_not_ready"
+[workflows."epic local".nodes."epic branch"]
+kind = "action"
+do = "epic branch"
+passes = ["ok"]
+next = "merge base"
 
-[workflows."epic local".passes]
-"setup" = ["ok"]
-"epic branch" = ["ok"]
-"merge base" = ["ok"]
-"checks" = ["passed"]
-"owner yes on merge" = ["yes"]
-"merge locally" = ["ok"]
-"tasks status: done" = ["ok"]
-"close tasks" = ["ok"]
-"task status: done" = ["ok"]
-"close task" = ["ok"]
+# Entered by the interrupt `setup` alone, as an excursion: the run goes on from where it was.
+[workflows."epic local".nodes.setup]
+kind = "action"
+do = "setup"
+passes = ["ok"]
+next = "merge base"
 
-[workflows."epic local".on]
-"merge locally: behind" = "merge base"
-"merge locally: changed" = "merge base"
-"checks: changed" = "merge base"
-"base conflict" = { ask = { "retry" = "merge base", "stop" = "end" } }
-"owner yes on merge: no" = "end"
-"owner yes on merge: stop" = "end"
-"tasks status: done: partial" = "tasks status: done"
-"close tasks: partial" = "close tasks"
-"merge base: round limit" = { ask = { "one more round" = "merge base", "stop" = "end" }, recommended = "one more round" }
-"tasks status: done: round limit" = { ask = { "one more round" = "tasks status: done", "stop" = "end" }, recommended = "one more round" }
-"close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" }, recommended = "one more round" }
+[workflows."epic local".nodes."merge base"]
+kind = "action"
+do = "merge base"
+passes = ["ok"]
+max_visits = 3
+on_limit = "merge base: round limit"
+next = "checks gate"
+
+[workflows."epic local".nodes."checks gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "checks"
+
+[workflows."epic local".nodes.checks]
+kind = "action"
+do = "checks"
+passes = ["passed"]
+per = ["head"]
+tags = ["pr_checks"]
+next = "owner yes on merge"
+
+[workflows."epic local".nodes."owner yes on merge"]
+kind = "ask"
+options = ["yes", "no", "stop"]
+passes = ["yes"]
+auto_yes = "merge_without_owner"
+per = ["head"]
+next = "merge gate"
+
+[workflows."epic local".nodes."merge gate"]
+kind = "wait"
+until = "!members_not_ready"
+next = "checkout gate"
+
+[workflows."epic local".nodes."checkout gate"]
+kind = "wait"
+until = "!checkout_busy"
+interruptible = true
+next = "merge locally"
+
+[workflows."epic local".nodes."merge locally"]
+kind = "action"
+do = "merge locally"
+passes = ["ok"]
+tags = ["delivers", "final"]
+next = "tasks status: done"
+
+[workflows."epic local".nodes."tasks status: done"]
+kind = "action"
+do = "members"
+args = { what = "done" }
+passes = ["ok"]
+max_visits = 3
+on_limit = "tasks status: done: round limit"
+next = "close tasks"
+
+[workflows."epic local".nodes."close tasks"]
+kind = "action"
+do = "members"
+args = { what = "closed" }
+passes = ["ok"]
+max_visits = 3
+on_limit = "close tasks: round limit"
+next = "task status: done"
+
+[workflows."epic local".nodes."task status: done"]
+kind = "action"
+do = "set status"
+args = { status = "done" }
+passes = ["ok"]
+next = "close task"
+
+[workflows."epic local".nodes."close task"]
+kind = "action"
+do = "close task"
+passes = ["ok"]
+next = "done"
+
+[workflows."epic local".nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows."epic local".nodes.stopped]
+kind = "end"
+
+[workflows."epic local".nodes.stop]
+kind = "end"
+reason = "stop"
+
+[workflows."epic local".nodes."task closed"]
+kind = "end"
+reason = "task closed"
+
+[workflows."epic local".nodes."base conflict"]
+kind = "ask"
+options = ["retry", "stop"]
+
+[workflows."epic local".nodes."merge base: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[workflows."epic local".nodes."tasks status: done: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[workflows."epic local".nodes."close tasks: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+
+[workflows."epic local".edges."epic start: ready"]
+from = "epic start"
+to = "merge base"
+when = "epic_branch_ready"
+order = 1
+
+[workflows."epic local".edges."epic start: branch"]
+from = "epic start"
+to = "epic branch"
+
+[workflows."epic local".edges."merge locally: behind"]
+from = "merge locally"
+to = "merge base"
+when = "result == 'behind'"
+order = 1
+
+[workflows."epic local".edges."merge locally: changed"]
+from = "merge locally"
+to = "merge base"
+when = "result == 'changed'"
+order = 1
+
+[workflows."epic local".edges."checks: changed"]
+from = "checks"
+to = "merge base"
+when = "result == 'changed'"
+order = 1
+
+[workflows."epic local".edges."owner yes on merge: no"]
+from = "owner yes on merge"
+to = "stopped"
+when = "result == 'no'"
+order = 1
+
+[workflows."epic local".edges."owner yes on merge: stop"]
+from = "owner yes on merge"
+to = "stopped"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."tasks status: done: partial"]
+from = "tasks status: done"
+to = "tasks status: done"
+when = "result == 'partial'"
+order = 1
+
+[workflows."epic local".edges."close tasks: partial"]
+from = "close tasks"
+to = "close tasks"
+when = "result == 'partial'"
+order = 1
+
+[workflows."epic local".edges."base conflict: retry"]
+from = "base conflict"
+to = "merge base"
+when = "result == 'retry'"
+order = 1
+
+[workflows."epic local".edges."base conflict: stop"]
+from = "base conflict"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."base conflict: owner"]
+from = "base conflict"
+to = "@owner"
+
+[workflows."epic local".edges."merge base: round limit: one more round"]
+from = "merge base: round limit"
+to = "merge base"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."merge base: round limit: stop"]
+from = "merge base: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."tasks status: done: round limit: one more round"]
+from = "tasks status: done: round limit"
+to = "tasks status: done"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."tasks status: done: round limit: stop"]
+from = "tasks status: done: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."close tasks: round limit: one more round"]
+from = "close tasks: round limit"
+to = "close tasks"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."epic local".edges."close tasks: round limit: stop"]
+from = "close tasks: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."epic local".edges."merge base: round limit: owner"]
+from = "merge base: round limit"
+to = "@owner"
+
+[workflows."epic local".edges."tasks status: done: round limit: owner"]
+from = "tasks status: done: round limit"
+to = "@owner"
+
+[workflows."epic local".edges."close tasks: round limit: owner"]
+from = "close tasks: round limit"
+to = "@owner"
+
+[workflows."epic local".interrupts.closed]
+phase = "first"
+when = "closed && !passed_any('final') && result('merge locally') != 'checkout not updated'"
+to = "task closed"
+
+# The repository's `setup` command, once the epic branch exists and while the marker of its worktree is not that of the command: before the
+# merge of the base and a question about its conflict, and again after a failure, until the daemon gives up.
+[workflows."epic local".interrupts.setup]
+phase = "before"
+when = "!no_setup && setup == '' && (passed('epic branch') || epic_branch_ready) && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "setup"
+order = 0
+return = true
+
+# A conflict is asked about before the merge of the base is redone; a gate that holds the run keeps the question back.
+[workflows."epic local".interrupts."conflict: redo"]
+phase = "before"
+when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "base conflict"
+order = 1
+
+[workflows."epic local".interrupts.redo]
+phase = "before"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
+to = "merge base"
+order = 2
+return = true
+via = "redo"
+
+# A head that moved cuts the path back to `checks`, past its gate: the gate holds the run again while a task of the epic is not in its branch.
+[workflows."epic local".interrupts."checks: gate"]
+phase = "after"
+when = "stale('checks') && members_not_ready && result('merge locally') == '' && result('checks') != 'changed'"
+to = "checks gate"
+order = 1
+
+# The answer `retry` runs the merge of the base again before the owner is asked again.
+[workflows."epic local".interrupts.conflict]
+phase = "after"
+when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base'))"
+to = "base conflict"
+order = 2
 
 # The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`. A scheme: `nodes` are the steps, `edges` what
 # a result other than the node's `next` leads to; the ask node `owner yes on review` stands before the post (to post without asking, disable the node and the edge `owner yes on review: no`, and point `pr reviewer.next` at the post).
