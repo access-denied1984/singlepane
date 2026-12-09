@@ -59,8 +59,8 @@ def week(entries_by_ref, week, tz, pr_of=lambda ref: None, roles=None, tags_of=l
                 out["merged"].append({"ref": ref, "pr": url, "at": entry["at"]})
             if "ended" in entry:
                 out["ended"].append({"ref": ref, "reason": entry["ended"], "at": entry["at"]})
-            role = entry.get("started")
-            if role and entry.get("handle") and (role in roles if roles is not None else entry.get("model")):
+            role = entry.get("role") or entry.get("started")
+            if role and entry.get("started") and entry.get("handle") and (role in roles if roles is not None else entry.get("model")):
                 handles.setdefault(role, set()).add(entry["handle"])
             if entry.get("source") == "owner":
                 out["owner_answers"] += 1
@@ -225,8 +225,8 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
                 out["merged"].append({"ref": ref, "pr": url, "at": entry["at"]})
             if "ended" in entry:
                 out["ended"].append({"ref": ref, "reason": entry["ended"], "at": entry["at"]})
-            role = entry.get("started")
-            if role and entry.get("handle") and (role in roles if roles is not None else entry.get("model")):
+            role = entry.get("role") or entry.get("started")
+            if role and entry.get("started") and entry.get("handle") and (role in roles if roles is not None else entry.get("model")):
                 handles.setdefault(role, set()).add(entry["handle"])
             if entry.get("source") == "owner":
                 out["owner_answers"] += 1

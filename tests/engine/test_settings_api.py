@@ -233,7 +233,7 @@ def test_concurrent_puts_one_wins(server, folder):
 
 # ---- role instructions -------------------------------------------------------------------------------------------------
 
-ROLE = '\n[roles."pr reviewer"]\ninstruction = "roles/pr-reviewer.md"\nmodels = ["claude:sonnet"]\nverdicts = ["go"]\npasses = ["go"]\n'
+ROLE = '\n[roles."pr reviewer"]\ninstruction = "roles/pr-reviewer.md"\nmodels = ["claude:sonnet"]\nverdicts = ["draft", "skip"]\npasses = ["draft"]\n'
 
 
 @pytest.fixture
