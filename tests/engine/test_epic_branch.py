@@ -139,13 +139,6 @@ PR_STEPS = ["branch", "merge base", "push", "open PR", "merge", "task status: do
 LOCAL_STEPS = ["branch", "merge base", "merge locally", "task status: done", "close task"]
 
 
-def _machine_with(loaded, line):
-    import tempfile
-    folder = Path(tempfile.mkdtemp(prefix="engine-test-"))
-    (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\n{line}\n')
-    return folder / "machine.toml"
-
-
 def shipped(name, steps):
     """The shipped table `name` cut down to `steps`: its waits, routes, limits and per-fact steps are the shipped ones."""
     full = Workflow.from_settings(oracle.settings(), name, run.STEPS, "demo")
@@ -359,13 +352,15 @@ def test_a_local_member_waits_for_the_earlier_members_and_is_held_by_a_busy_epic
 
 def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_members_and_the_setting_only_drops_the_threads():
     loaded = settings.load(None, base.no_skills_machine())
-    waits = decide.waits_of(loaded, None, "task")
+    frozen = oracle.settings()                       # the old `task` table, frozen: it moves out of the shipped defaults
+    waits = decide.waits_of(frozen, None, "task")
     assert waits == {"merge": ["needs_work", "earlier_members_pending"]}
     local = loaded.scheme("demo", "task local")      # a scheme since task 34: the wait is a gate before the merge
     assert local.nodes["merge gate"].until == "!earlier_members_pending" and [e.to for e in local.edges_from("merge gate")] == ["checkout gate"]
     assert loaded.value("workflows.task local.waits") is None
-    off = settings.load("demo", _machine_with(loaded, 'merge_waits_for_threads = false'))
-    assert decide.waits_of(off, "demo", "task") == {"merge": ["earlier_members_pending"]}
+    assert decide.waits_of(frozen, "demo", "task") == waits
+    frozen.values["repositories.demo.merge_waits_for_threads"] = False
+    assert decide.waits_of(frozen, "demo", "task") == {"merge": ["earlier_members_pending"]}
 
 
 def test_a_shipped_merge_waits_on_the_first_fact_that_is_true():
