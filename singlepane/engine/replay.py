@@ -55,7 +55,7 @@ class Replay:
             if not self._branch(token):
                 token = ""
             if isinstance(entry, dict) and entry.get("action") == RETRY and not token:
-                token = owner.get(node, "")
+                token = owner.get(retry_target(self.scheme, node), "")
             elif token and node:
                 owner[node] = token
             out.append(token)
@@ -91,6 +91,7 @@ class Replay:
             if node is None:
                 continue
             if entry.get("action") == RETRY:
+                node = retry_target(self.scheme, node)
                 self._cut(node)
                 self._visits[node] = 0
                 continue
