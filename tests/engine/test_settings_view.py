@@ -112,12 +112,13 @@ def test_a_token_file_is_a_path_and_is_shown(tmp_path):
     assert one["value"] == "/home/x/claude.token" and one["secret"] is False
 
 
-def test_the_public_listener_reads_what_the_patterns_leave_open(tmp_path):
-    machine = '[repositories."o/r".workflows.task.edges.x]\nfrom = "merge"\nto = "done"\n'
+def test_the_settings_view_marks_scheme_keys_writable_on_the_public_listener(tmp_path):
+    machine = '[repositories."o/r"]\ncheck = "make"\n[repositories."o/r".workflows.task.edges.x]\nfrom = "merge"\nto = "done"\n'
     found = make(tmp_path, machine, listener="public")
     assert found["listener"] == "public" and found["editable"] is True
     assert section(found, "api.port")["readonly"] is True
-    assert section(found, 'repositories."o/r".workflows.task.edges.x.to')["readonly"] is True
+    assert section(found, 'repositories."o/r".workflows.task.edges.x.to')["readonly"] is False
+    assert section(found, 'repositories."o/r".check')["readonly"] is True
     assert section(found, "roles.worker.instruction")["readonly"] is True
     assert section(found, "roles.worker.models")["readonly"] is False
     assert make(tmp_path, machine, listener="local")["sections"][0]["readonly"] is False
