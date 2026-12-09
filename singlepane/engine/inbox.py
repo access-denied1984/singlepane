@@ -18,11 +18,11 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import agents, api_json, epics, refs, run
+from . import agents, api_json, epics, pin, refs, run
 from . import entries as entries_module
 from .per import PER
 from .rounds import begun, last_ended
-from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, RETRY, STOP
+from .vocabulary import HELD, LIMIT, OWNER_ACTIONS, REPIN, RETRY, STOP
 from .journal import NOTICES, Journal
 from .store import NOT_READ
 from .agent import FAILED
@@ -392,15 +392,21 @@ def own_options(workflow, asked):
     return workflow.own_options(asked["asked"], asked)
 
 
-def actions_of(engine, workflow, asked):
-    """The settings' `inbox.actions` that apply to this question (a retry needs a step of the workflow)."""
+def actions_of(engine, workflow, asked, entries=None):
+    """The settings' `inbox.actions` that apply to this question (a retry needs a step of the workflow), then `repin` when the journal's
+    `entries` are given, the workflow is a scheme's and the settings now hold another structure than the round's pin."""
     wanted = [a for a in engine.loaded.value("inbox.actions", []) if a in OWNER_ACTIONS]
-    return [a for a in wanted if a != RETRY or workflow.retryable(node_of(workflow, asked))]
+    found = [a for a in wanted if a != RETRY or workflow.retryable(node_of(workflow, asked))]
+    if entries is not None and workflow.repinnable() and pin.differs(pin.pin_of(entries), workflow.scheme):
+        found.append(REPIN)
+    return found
 
 
-def options_of(engine, ref, asked):
+def options_of(engine, ref, asked, entries=None):
+    """The options of `asked`; `entries` (the journal's, read here when None) decide whether `repin` is offered."""
     workflow = workflow_of(engine, ref)
-    return list(dict.fromkeys(own_options(workflow, asked) + actions_of(engine, workflow, asked)))
+    entries = journal_of(engine, ref).read() if entries is None else entries
+    return list(dict.fromkeys(own_options(workflow, asked) + actions_of(engine, workflow, asked, entries)))
 
 
 def last_output(engine, entries):
@@ -461,7 +467,7 @@ def items_of(engine, ref, entries, read=None):
     mention = (facts.mention.author, facts.mention.body, facts.mention.url) if facts is not None and facts.mention else ()
     items = []
     for index, asked in found:
-        token, options = entries_module.token_of(asked), options_of(engine, ref, asked)
+        token, options = entries_module.token_of(asked), options_of(engine, ref, asked, entries)
         own = [e for e in entries if entries_module.closing_token(e) in ("", token)] if token else entries     # a branch does not show another's
         question = asked_question(engine.loaded, entries, asked)
         reason, custom = unreadable_of(engine.loaded, entries, asked, options)
@@ -619,6 +625,9 @@ def answer_qid(engine, qid, option, text=None):
             return see_notice(engine, qid, option)
     except ValueError:
         raise AnswerError(f"{qid!r} is not a question of {engine.repository}") from None
+    if option == REPIN:         # the owner's action on the whole task, under its own lock
+        from . import repin
+        return repin.repin(engine, refs.parse(engine.loaded, qid.rpartition("@")[0]))
     under_question(engine, qid, lambda ref, entries, asked: record(engine, ref, option, text, asked))
 
 

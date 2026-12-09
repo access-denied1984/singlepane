@@ -13,6 +13,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from .entries import ORCHESTRATOR, closing_token, token_of
+from .vocabulary import REPIN
 
 KINDS = ("input", "output", "cache_read", "cache_write")
 
@@ -64,7 +65,7 @@ def week(entries_by_ref, week, tz, pr_of=lambda ref: None, roles=None, tags_of=l
             role = entry.get("role") or entry.get("started")
             if role and entry.get("started") and entry.get("handle") and (role in roles if roles is not None else entry.get("model")):
                 handles.setdefault(role, set()).add(entry["handle"])
-            if entry.get("source") == "owner":
+            if entry.get("source") == "owner" and entry.get("action") != REPIN:      # a repin moves the pin, it answers nothing
                 out["owner_answers"] += 1
             elif entry.get("source") == ORCHESTRATOR and entry.get("result") == "answer":
                 out["orchestrator_answers"] += 1
@@ -231,7 +232,7 @@ def period(entries_by_ref, start, end, tz, pr_of=lambda ref: None, roles=None, *
             role = entry.get("role") or entry.get("started")
             if role and entry.get("started") and entry.get("handle") and (role in roles if roles is not None else entry.get("model")):
                 handles.setdefault(role, set()).add(entry["handle"])
-            if entry.get("source") == "owner":
+            if entry.get("source") == "owner" and entry.get("action") != REPIN:      # a repin moves the pin, it answers nothing
                 out["owner_answers"] += 1
             elif entry.get("source") == ORCHESTRATOR and entry.get("result") == "answer":
                 out["orchestrator_answers"] += 1
