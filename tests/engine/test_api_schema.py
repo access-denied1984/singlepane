@@ -199,3 +199,27 @@ def test_inbox_item_with_reason_and_custom_choices_validates(tmp_path, api_contr
         assert problems("GET /api/inbox", 200, [{**found[0], "choices": [choice]}]), choice
     assert problems("GET /api/inbox", 200, [{key: value for key, value in found[0].items() if key != "reason"}])
     assert problems("GET /api/inbox", 200, [{**found[0], "reason": None}]) == []
+
+
+def test_inbox_item_needs_epic_and_position(tmp_path):
+    engine = at_worker_question(tmp_path, CUSTOM)[2]
+    host = SimpleNamespace(daemon=SimpleNamespace(state=engine.state, engines=lambda: {engine.repository: engine}, facts=dict))
+    found = api.get_inbox(host, {}, {}, b"")[1][0]
+    assert {"epic", "position"} <= set(found)
+    for key in ("epic", "position"):
+        assert problems("GET /api/inbox", 200, [{k: v for k, v in found.items() if k != key}]), key
+    assert problems("GET /api/inbox", 200, [{**found, "epic": {"ref": "a/b#e-1", "read": False}, "position": 2}]) == []
+    assert problems("GET /api/inbox", 200, [{**found, "position": "2"}])
+
+
+def test_queue_page_view_validates(server, api_contract):
+    status, page = api.ROUTES[("GET", "/api/queue")](server, {"view": "page"}, {}, b"")
+    assert status == 200 and "tasks" not in page
+    assert api_contract == []
+    status, full = api.ROUTES[("GET", "/api/queue")](server, {}, {}, b"")
+    assert "tasks" in full
+    assert problems("GET /api/queue", 200, full) == []
+    assert problems("GET /api/queue", 200, {**page, "extra": 1})
+    assert problems("GET /api/queue", 200, {**full, "extra": 1})
+    assert problems("PUT /api/queue", 200, page)
+    assert problems("PUT /api/queue", 200, {key: value for key, value in full.items() if key != "mode"})

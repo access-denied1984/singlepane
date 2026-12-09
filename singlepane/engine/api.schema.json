@@ -54,7 +54,7 @@
       "503": {"$ref": "#/$defs/error"}
     },
     "GET /api/queue": {
-      "200": {"$ref": "#/$defs/queue"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "200": {"anyOf": [{"$ref": "#/$defs/queue"}, {"$ref": "#/$defs/queue_page"}]}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
       "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"},
       "503": {"$ref": "#/$defs/error"}
     },
@@ -158,6 +158,26 @@
         "version": {"type": "string"}
       }
     },
+    "epic": {
+      "anyOf": [
+        {"type": "null"},
+        {
+          "anyOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["ref", "read"],
+              "properties": {"ref": {"type": "string"}, "read": {"const": false}}
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["ref", "title", "done", "all", "read"],
+              "properties": {
+                "ref": {"type": "string"}, "title": {"type": "string"}, "done": {"type": "integer"}, "all": {"type": "integer"},
+                "read": {"const": true}
+              }
+            }
+          ]
+        }
+      ]
+    },
     "task": {
       "type": "object", "additionalProperties": false,
       "required": ["ref", "title", "step", "state", "since", "last_output", "pr", "workflow", "id", "number", "epic", "position", "kind"],
@@ -165,26 +185,7 @@
         "ref": {"type": "string"}, "title": {"type": "string"}, "step": {"type": "string"}, "state": {"type": "string"},
         "since": {"type": ["string", "null"]}, "last_output": {"type": ["string", "null"]}, "pr": {"type": ["string", "null"]},
         "workflow": {"type": "string"}, "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
-        "epic": {
-          "anyOf": [
-            {"type": "null"},
-            {
-              "anyOf": [
-                {
-                  "type": "object", "additionalProperties": false, "required": ["ref", "read"],
-                  "properties": {"ref": {"type": "string"}, "read": {"const": false}}
-                },
-                {
-                  "type": "object", "additionalProperties": false, "required": ["ref", "title", "done", "all", "read"],
-                  "properties": {
-                    "ref": {"type": "string"}, "title": {"type": "string"}, "done": {"type": "integer"}, "all": {"type": "integer"},
-                    "read": {"const": true}
-                  }
-                }
-              ]
-            }
-          ]
-        },
+        "epic": {"$ref": "#/$defs/epic"},
         "position": {"type": ["integer", "null"]}, "kind": {"enum": ["now", "queued", "done"]}
       }
     },
@@ -209,7 +210,7 @@
       "type": "object", "additionalProperties": false,
       "required": [
         "qid", "kind", "choices", "ref", "title", "step", "options", "pr", "output", "head", "workflow", "id", "number", "question",
-        "recommended", "reason"
+        "recommended", "reason", "epic", "position"
       ],
       "properties": {
         "qid": {"type": "string"}, "kind": {"enum": ["question", "merge", "notice"]},
@@ -236,7 +237,7 @@
         "output": {"type": ["string", "null"]}, "head": {"type": ["string", "null"]}, "workflow": {"type": "string"},
         "id": {"type": "string"}, "number": {"type": ["integer", "null"]},
         "question": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/question"}]}, "recommended": {"type": ["string", "null"]},
-        "reason": {"type": ["string", "null"]}
+        "reason": {"type": ["string", "null"]}, "epic": {"$ref": "#/$defs/epic"}, "position": {"type": ["integer", "null"]}
       }
     },
     "detail": {
@@ -259,6 +260,28 @@
       "properties": {
         "mode": {"type": "string"}, "parallel": {"type": "integer"}, "order": {"type": "array", "items": {"type": "string"}},
         "tasks": {"type": "array", "items": {"$ref": "#/$defs/task"}},
+        "take": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}},
+        "not_in_order": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "title"],
+            "properties": {"ref": {"type": "string"}, "title": {"type": "string"}}
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["ref", "reason"],
+            "properties": {"ref": {"type": "string"}, "reason": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "queue_page": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "parallel", "order", "take", "not_in_order", "unresolved"],
+      "properties": {
+        "mode": {"type": "string"}, "parallel": {"type": "integer"}, "order": {"type": "array", "items": {"type": "string"}},
         "take": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "string"}}},
         "not_in_order": {
           "type": "array",
