@@ -22,7 +22,7 @@ from .decisions import Ask, End, Step, Wait
 from .entries import closing_token, token_of
 from .fact_registry import fact
 from .per import PER, entry_value
-from .replay import Live, replay  # noqa: F401  (Live is re-exported)
+from .replay import Live, replay, role_of  # noqa: F401  (Live is re-exported)
 from .rounds import NOTHING, begun, last_ended, stopping_of
 from .vocabulary import HELD
 
@@ -176,7 +176,7 @@ class _Chain:
             return None
         if spec.max_visits is not None:
             return spec.max_visits
-        return self.r.live.rounds(spec.role) if spec.kind == "role" else None
+        return self.r.live.rounds(role_of(spec, self.r.live)) if spec.kind == "role" else None
 
     def route(self, edge):
         """Where `edge` leads: the `on_limit` of the node it counts when it is a return edge and that node has used its visits (no `on_limit`: the owner)."""
