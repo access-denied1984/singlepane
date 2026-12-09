@@ -1,8 +1,8 @@
 // The Inbox screen and its question page in each state: the page's own code, answered by the fixtures of `states.json`.
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import { http, HttpResponse } from "msw";
+import * as frame from "../singlepane/web/frame.js";
 import { render as screen } from "./harness.js";
-import { fixtureOf, handlersFor } from "./mocks/handlers.js";
+import { fixtureOf, handlerOf, handlersFor } from "./mocks/handlers.js";
 
 export default { title: "Inbox" };
 
@@ -27,17 +27,31 @@ export const Empty = story("inbox/empty.json", async (canvas, root) => {
   expect(root.querySelectorAll("ion-item[data-qid]").length).toBe(0);
 });
 
+// A story opened after another one starts clean: what that one left in the shared footer and notice is gone.
+Empty.render = () => {
+  frame.footer(frame.button("Left over", () => {}));
+  frame.notice("Left over");
+  return screen("inbox", "inbox");
+};
+const clean = Empty.play;
+Empty.play = async (context) => {
+  await clean(context);
+  for (const id of ["footer", "notice"]) {
+    const node = document.getElementById(id);
+    expect([node.textContent, node.style.display]).toEqual(["", "none"]);
+  }
+};
+
 // The question page: the recommended option is marked and selected; tapping the other one and Send posts that choice.
 const posted = [];
-const answer = http.post("/api/answer", async ({ request }) => {
-  posted.push(await request.json());
-  return HttpResponse.json(fixtureOf("inbox/answer_ok.json").body);
-});
+const answer = handlerOf(fixtureOf("inbox/answer_ok.json"), (body) => posted.push(body));
 
 export const QuestionWithOptions = story("inbox/question_with_options.json", async (canvas, root) => {
   posted.length = 0;
   await expect(canvas.getByText("Which format should the export use?")).toBeInTheDocument();
-  await expect(canvas.getAllByText("Recommended")).toHaveLength(1);
+  const option = (key) => within(root.querySelector(`ion-radio[value="${key}"]`));
+  await expect(option("a:csv").getByText("Recommended")).toBeInTheDocument();
+  expect(option("a:json").queryByText("Recommended")).toBeNull();
   const group = root.querySelector("ion-radio-group");
   await waitFor(() => expect(group.value).toBe("a:csv"));
   const json = root.querySelector('ion-radio[value="a:json"]');

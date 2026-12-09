@@ -15,6 +15,8 @@ for (const id of ["notice", "footer"]) {
 // render(screen, page, arg) -> the page's <main>; it fills when the screen's reads answer, and `ready` settles then.
 // A failed read is shown as the frame shows it, as a `.err` line.
 export function render(screen, page, arg) {
+  frame.footer(null);   // the footer and the notice are outside the story's canvas: what the last story left there goes
+  frame.notice("");
   const pages = frame.makePages();
   const main = document.createElement("main");
   main.id = "page";
