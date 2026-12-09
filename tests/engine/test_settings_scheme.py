@@ -135,8 +135,9 @@ def test_the_scheme_table_overlays_the_repository_leaf_by_leaf(home):
 
 def test_a_workflow_without_nodes_has_no_scheme(home):
     loaded = home.load()
-    assert loaded.scheme_table(None, "task") is None and loaded.scheme(None, "task") is None
-    assert settings.is_scheme(loaded, None, "task") is False
+    assert loaded.scheme_table(None, "task") is not None and settings.is_scheme(loaded, None, "task") is True      # a scheme since task 36b
+    assert loaded.scheme_table(None, "nodeless") is None and loaded.scheme(None, "nodeless") is None
+    assert settings.is_scheme(loaded, None, "nodeless") is False
     home.machine_layer(SCHEME)
     loaded = home.load()
     assert settings.is_scheme(loaded, None, "flowx") is True and isinstance(loaded.scheme(None, "flowx"), Scheme)

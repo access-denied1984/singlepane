@@ -19,7 +19,7 @@ names the key (and the repository) and nothing is written.
 ## Keys
 
 In the API a key is written in TOML dotted-key syntax: segments joined by `.`, a segment quoted unless it is
-`[A-Za-z0-9_-]+`, e.g. `queue.parallel`, `repositories."o/app.example".public`, `workflows.task.on."merge: behind"`.
+`[A-Za-z0-9_-]+`, e.g. `queue.parallel`, `repositories."o/app.example".public`, `workflows.task.edges."merge: behind".to`.
 
 - `GET /api/settings` gives the list of sections; `?section=<path>` one of them, `?repository=<name>` everything of one
   repository (see "Reading by section").

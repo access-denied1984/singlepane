@@ -107,8 +107,8 @@ class World:
 
 # ---- the source
 
-def test_a_task_workflow_whose_pr_step_is_renamed_still_has_its_pr_found(world):
-    world.engine_for('[repositories.demo.workflows.task]\nsteps = ["worker"]\n')
+def test_a_task_workflow_whose_pr_node_is_replaced_still_has_its_pr_found(world):
+    world.engine_for('[repositories.demo.workflows.task.nodes."open PR"]\nkind = "action"\ndo = "open PR"\npasses = ["ok"]\nnext = "owner yes on merge"\ntags = ["mine"]\n')
     world.start_task(7)
     world.host.add(12, BRANCH, author="someone else")
     assert [ref.text() for ref, _ in world.found()] == [f"{REPOSITORY}#pr-12"]
@@ -730,7 +730,7 @@ def handled_in(tmp_path, name, snapshot):
 def test_the_merge_waits_for_a_comment_until_a_pr_comments_journal_handled_it(tmp_path):
     tr, world, engine = merge_world(tmp_path, threads=[thread("t1", comment("c1"))])
     last = tr.drive(engine, 30)[-1]
-    assert last.decision == Wait("merge: needs_work") and world.merges == 0
+    assert last.decision == Wait("merge gate") and world.merges == 0
     handled_in(tmp_path, "pr-12", {"t1": {"c1": "2026-12-01T10:00:00Z"}})
     tr.drive(engine, 5)
     assert world.merges == 1
@@ -740,6 +740,35 @@ def test_the_merge_goes_when_merge_waits_for_threads_is_off(tmp_path):
     tr, world, engine = merge_world(tmp_path, "merge_waits_for_threads = false\n", threads=[thread("t1", comment("c1"))])
     tr.drive(engine, 30)
     assert world.merges == 1
+
+
+def test_a_flip_of_merge_waits_for_threads_frees_a_task_already_at_the_gate_without_a_repin(tmp_path):
+    tr, world, engine = merge_world(tmp_path, threads=[thread("t1", comment("c1"))])
+    assert tr.drive(engine, 30)[-1].decision == Wait("merge gate") and world.merges == 0
+    (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text() + "merge_waits_for_threads = false\n")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    tr.drive(engine, 5)
+    assert world.merges == 1
+    assert len({e["scheme"]["digest"] for e in tr.journal(tmp_path).read() if "scheme" in e}) == 1      # the pin did not change
+
+
+def test_a_flip_of_merge_without_owner_passes_the_ask_of_a_task_already_at_it_without_a_repin(tmp_path):
+    tr, world, engine = merge_world(tmp_path)
+    (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text().replace("merge_without_owner = true", "merge_without_owner = false"))
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    assert tr.drive(engine, 30)[-1].decision == Wait("owner yes on merge") and world.merges == 0
+    (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text().replace("merge_without_owner = false", "merge_without_owner = true"))
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    tr.drive(engine, 5)
+    assert world.merges == 1
+    assert len({e["scheme"]["digest"] for e in tr.journal(tmp_path).read() if "scheme" in e}) == 1
+
+
+def test_the_journal_of_a_new_task_starts_with_its_workflow_and_its_scheme(tmp_path):
+    tr, world, engine = merge_world(tmp_path)
+    tr.drive(engine, 2)
+    first = tr.journal(tmp_path).read()[:2]
+    assert first[0]["workflow"] == "task" and "step" not in first[0] and set(first[1]) >= {"scheme"} and first[1]["scheme"]["name"] == "task"
 
 
 def test_a_users_own_reply_in_the_thread_lets_the_merge_go_with_no_workflow_for_threads(tmp_path):
@@ -753,7 +782,7 @@ def test_a_new_comment_after_the_handled_snapshot_then_my_manual_reply_leaves_no
     handled_in(tmp_path, "pr-12", {"t1": {"c1": "2026-12-01T10:00:00Z"}})
     late = comment("c2", updated="2026-12-02T10:00:00Z")
     tr, world, engine = merge_world(tmp_path, threads=[thread("t1", comment("c1"), late)])
-    assert tr.drive(engine, 30)[-1].decision == Wait("merge: needs_work")
+    assert tr.drive(engine, 30)[-1].decision == Wait("merge gate")
     world.threads = [thread("t1", comment("c1"), late, comment("c3", ME, "2026-12-03T10:00:00Z"))]
     tr.drive(engine, 5)
     assert world.merges == 1

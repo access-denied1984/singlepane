@@ -117,7 +117,6 @@ def test_the_public_listener_reads_what_the_patterns_leave_open(tmp_path):
     found = make(tmp_path, machine, listener="public")
     assert found["listener"] == "public" and found["editable"] is True
     assert section(found, "api.port")["readonly"] is True
-    assert section(found, "workflows.task.steps")["readonly"] is True
     assert section(found, 'repositories."o/r".workflows.task.on."worker: stuck"')["readonly"] is True
     assert section(found, "roles.worker.instruction")["readonly"] is True
     assert section(found, "roles.worker.models")["readonly"] is False

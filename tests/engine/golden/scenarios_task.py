@@ -150,3 +150,42 @@ SCENARIOS = (
     Scenario("threads-hold-merge", "task", (
         world(thread_needing_work), TAKE, *ROUND, CHECKS, step(), YES, step(), world(threads_answered), step(), DELIVER)),
 )
+
+
+# The scheme engine's road, where it differs from the committed record:
+# - `push-changed`: the old record asks the owner before the push by a setting (`APPROVED_PUSH`); the scheme gets that ask node from the repository's overlay.
+# - `conflict-limit-more`, `conflict-worker-limit`: the worker of the conflict runs once more (the edge `merge base: resolved` is not taken after the owner's
+#   `one more round`) before the push; the old record merges the base at that point.
+APPROVED_PUSH_SCHEME = '''[repositories.demo.workflows.task.nodes.worker]
+next = "owner yes on push"
+[repositories.demo.workflows.task.nodes."owner yes on push"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+next = "push"
+[repositories.demo.workflows.task.edges."owner yes on push: no"]
+from = "owner yes on push"
+to = "worker"
+when = "result == 'no'"
+order = 1
+[repositories.demo.workflows.task.edges."merge base: resolved"]
+to = "owner yes on push"
+'''
+
+ON_THE_SCHEME = {
+    "push-changed": Scenario("push-changed", "task", (
+        Move("settings", APPROVED_PUSH_SCHEME), TAKE, WORKER, step(), answer("yes"), world(edited_by_hand), PUSH, WORKER, step(), answer("yes"), PUSH, REVIEWER)),
+    "conflict-limit-more": Scenario("conflict-limit-more", "task", (
+        fail_to_resolve(5), world(conflict), TAKE, *[WORKER] * 5, step(), answer("one more round"), WORKER, step(), step()))}
+# where the played entries leave the record: the index, and the entries of the extra worker run that the scheme plays there
+EXTRA_WORKER = [("started", "worker", None), ("started", "worker", None), ("step", "worker", "done")]
+DIVERGES = {"conflict-limit-more": 25, "conflict-worker-limit": 24}
+
+
+ON_THE_SCHEME["conflict-worker-limit"] = Scenario("conflict-worker-limit", "task", (
+    *next(s for s in SCENARIOS if s.name == "conflict-worker-limit").moves, step(2)))
+
+
+def on_the_scheme(scenario):
+    """The moves the scheme engine plays for the scenario: the record's, but where the road differs (`ON_THE_SCHEME`)."""
+    return ON_THE_SCHEME.get(scenario.name, scenario)

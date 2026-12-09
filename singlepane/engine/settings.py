@@ -731,13 +731,15 @@ class Settings:
 
     def scheme(self, repository, workflow):
         """The `Scheme` of a scheme workflow as `repository` sees it, None when it has no `nodes`; a table `parse` refuses is a `SettingsError`."""
-        table = self.scheme_table(repository, workflow)
-        if table is None:
-            return None
-        try:
-            return schemes.parse(workflow, table)
-        except schemes.SchemeError as error:
-            raise self.scheme_error(error.path, error.key, error.message, repository) from error
+        def make():
+            table = self.scheme_table(repository, workflow)
+            if table is None:
+                return None
+            try:
+                return schemes.parse(workflow, table)
+            except schemes.SchemeError as error:
+                raise self.scheme_error(error.path, error.key, error.message, repository) from error
+        return self.derived(("scheme", repository, workflow), make)      # a row of a list asks for it once per task
 
     def scheme_error(self, path, key, message, repository=None):
         """A `SettingsError` for `key` of the scheme entry at `path` (`workflows.<w>.edges.<id>`), naming the file of the layer that holds it."""
