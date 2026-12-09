@@ -534,7 +534,7 @@
     },
     "report": {
       "type": "object", "additionalProperties": false,
-      "required": ["week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up", "done", "limits", "stuck"],
+      "required": ["week", "from", "to", "merged", "ended", "rounds", "owner_answers", "orchestrator_answers", "gave_up", "done", "limits", "stuck"],
       "properties": {
         "week": {"type": ["string", "null"]}, "from": {"type": "string"}, "to": {"type": "string"},
         "merged": {
@@ -552,7 +552,7 @@
           }
         },
         "rounds": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "integer"}}},
-        "owner_answers": {"type": "integer"}, "gave_up": {"type": "array", "items": {"type": "string"}},
+        "owner_answers": {"type": "integer"}, "orchestrator_answers": {"type": "integer"}, "gave_up": {"type": "array", "items": {"type": "string"}},
         "done": {
           "type": "object", "additionalProperties": false, "required": ["merged", "median_minutes", "longest", "epics"],
           "properties": {

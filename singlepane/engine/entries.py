@@ -2,6 +2,15 @@
 from typing import Iterable
 
 
+ORCHESTRATOR = "orchestrator"                   # the role that answers a task's questions before the owner (`questions.answered_by`)
+ROLE_SOURCES = ("role", ORCHESTRATOR)           # the `source` of a role's result: the orchestrator's own says who decided
+
+
+def source_of(role: str) -> str:
+    """The `source` of a result of `role`: `orchestrator` for the orchestrator's (the task page and the report show who decided), else `role`."""
+    return ORCHESTRATOR if role == ORCHESTRATOR else "role"
+
+
 def role_of(entry: dict, roles: Iterable[str]) -> str | None:
     """The role of a journal entry: its `role` key; else, for a legacy entry whose `step` or `started` is a role name, that name; else None."""
     if isinstance(entry.get("role"), str) and entry["role"]:

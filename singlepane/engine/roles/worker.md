@@ -43,4 +43,6 @@ When the card's contract, scope or goal must change, finish with the verdict `as
   characters) and an optional `detail` (at most 300); at most one has `"recommended": true`.
 - Each label names who acts, from the owner's side ("You run the check by hand"); never your own first person ("I will run it").
   The owner may also answer in their own words.
+- `kind` (optional): mark a question about `money`, `keys`, `infrastructure` or `product` meaning with it, beside `question`. Such a question goes to the owner
+  whatever the repository's `questions.answered_by` says; any other question may be answered by the orchestrator first.
 - Data that does not keep to this shape is shown to the owner as it is, without the buttons.

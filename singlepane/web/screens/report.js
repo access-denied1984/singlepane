@@ -104,7 +104,8 @@ export function register(PAGES, { el, button, guard, show }) {
     return block(t("report.more"), "", [
       ...(ended.length ? ended : [none()]),
       ...Object.entries(found.rounds).map(([role, count]) => row(t("report.rounds") + " · " + role, role + ": " + count)),
-      row("", t("report.owner_answers", { count: found.owner_answers }))]);
+      row("", t("report.owner_answers", { count: found.owner_answers })),
+      row("", t("report.orchestrator_answers", { count: found.orchestrator_answers ?? 0 }))]);
   }
 
   // The date sheet of Custom: two days, the last one included.

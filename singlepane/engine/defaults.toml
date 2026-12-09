@@ -213,6 +213,18 @@ skills = ["receiving-code-review", "verification-before-completion"]
 passes = ["go"]
 rounds = 3
 
+# Answers the questions of a task before the owner when `questions.answered_by` is `orchestrator` (the routes of `[workflows.task]`): a role's `ask_owner`
+# or `escalate`, and the round limit of the reviewer. `answer` goes on with the chosen option and text; `escalate` asks the owner with its analysis.
+[roles.orchestrator]
+instruction = "roles/orchestrator.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["answer", "escalate"]
+skills = []
+passes = ["answer"]
+rounds = 5                       # answers a task takes before the owner is asked
+
 [roles.fixer]
 instruction = "roles/fixer.md"
 models = ["claude:sonnet", "codex:terra"]
@@ -304,6 +316,11 @@ per = ["head"]
 tags = ["pr_review"]
 on_limit = "reviewer: round limit"
 next = "checks gate"
+
+# Entered by the routes `worker: ask orchestrator`, `reviewer: escalate orchestrator` and `reviewer: limit orchestrator` alone (`questions.answered_by = "orchestrator"`).
+[workflows."task".nodes.orchestrator]
+kind = "role"
+role = "orchestrator"
 
 [workflows."task".nodes."checks gate"]
 kind = "wait"
@@ -496,6 +513,63 @@ from = "reviewer"
 to = "worker"
 when = "result == 'no_go'"
 order = 1
+
+# `questions.answered_by = "orchestrator"`: a question of the worker or the reviewer, and the reviewer's round limit, go to the orchestrator first
+# (`orchestrated(node)` is false for a question marked with a kind of `questions.always_owner`: it stays the owner's).
+[workflows."task".edges."worker: ask orchestrator"]
+from = "worker"
+to = "orchestrator"
+when = "result == 'ask_owner' && orchestrated('worker')"
+order = 0
+
+[workflows."task".edges."reviewer: escalate orchestrator"]
+from = "reviewer"
+to = "orchestrator"
+when = "result == 'escalate' && orchestrated('reviewer')"
+order = 0
+
+[workflows."task".edges."reviewer: limit orchestrator"]
+from = "reviewer"
+to = "orchestrator"
+when = "result == 'no_go' && limit_reached('reviewer') && orchestrated('reviewer')"
+order = 0
+
+# The answer goes back to the step that asked, which finds the orchestrator's data in what was recorded since it ran. At the reviewer's round limit
+# the option it chose decides: `accept` goes on to the checks, `stop` ends the task, any other (or none) is one more round of the worker.
+[workflows."task".edges."orchestrator: answer to worker"]
+from = "orchestrator"
+to = "worker"
+when = "result == 'answer' && came_from('orchestrator', 'worker')"
+order = 1
+
+[workflows."task".edges."orchestrator: answer to reviewer"]
+from = "orchestrator"
+to = "reviewer"
+when = "result == 'answer' && came_from('orchestrator', 'reviewer') && result('reviewer') == 'escalate'"
+order = 1
+
+[workflows."task".edges."orchestrator: accept"]
+from = "orchestrator"
+to = "checks gate"
+when = "result == 'answer' && came_from('orchestrator', 'reviewer') && result('reviewer') == 'no_go' && data.option == 'accept'"
+order = 1
+
+[workflows."task".edges."orchestrator: stop"]
+from = "orchestrator"
+to = "stop"
+when = "result == 'answer' && came_from('orchestrator', 'reviewer') && result('reviewer') == 'no_go' && data.option == 'stop'"
+order = 2
+
+[workflows."task".edges."orchestrator: one more round"]
+from = "orchestrator"
+to = "worker"
+when = "result == 'answer' && came_from('orchestrator', 'reviewer') && result('reviewer') == 'no_go'"
+order = 3
+
+# What the orchestrator escalates (or leaves unrouted) is the owner's question, with its analysis.
+[workflows."task".edges."orchestrator: owner"]
+from = "orchestrator"
+to = "@owner"
 
 [workflows."task".edges."checks: failed"]
 from = "checks"
@@ -3286,6 +3360,10 @@ reply_template = "{text}\n\n(commit {commit})"   # a reply in a comment thread: 
 pr_comments_on = "engine"          # engine: the open PRs of branches that a task of the engine works on | mine: every open PR by the user
 setup = ""                         # a shell command run in the new worktree before any role (e.g. `ln -s ../../.venv .venv`); "" = no step `setup`
 checks_from = "codehost"           # codehost: the code host's checks | command: the repository's `check` command run in the task's worktree | both
+
+[repository_defaults.questions]
+answered_by = "owner"              # owner: every question of a task is the owner's | orchestrator: the `orchestrator` role answers first (see [roles.orchestrator])
+always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
 [repository_defaults.live_check]
 instructions = ""                  # the file with the live check's instructions (settings repository or machine folder); "" = none
