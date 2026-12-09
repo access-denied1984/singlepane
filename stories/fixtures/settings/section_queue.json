@@ -1,0 +1,55 @@
+{
+  "route": "GET /api/settings",
+  "status": 200,
+  "schema": "fad39ab6806555d0a6ced95a88eeb2a04d3101a77cad5b7fa749af46c90d6a1f",
+  "body": {
+    "version": "4a9c4ef52ced9984a01b270b4d2b47a1f610f2a6486f0918b86e98c0ce93e88f",
+    "repository": null,
+    "listener": "local",
+    "editable": true,
+    "sections": [
+      {
+        "path": "queue.parallel",
+        "segments": [
+          "queue",
+          "parallel"
+        ],
+        "value": 3,
+        "layer": "machine",
+        "below": {
+          "value": 2,
+          "layer": "shipped"
+        },
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "machine_only": false,
+        "secret": false,
+        "readonly": false
+      },
+      {
+        "path": "queue.schedule",
+        "segments": [
+          "queue",
+          "schedule"
+        ],
+        "value": [],
+        "layer": "shipped",
+        "below": null,
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "machine_only": true,
+        "secret": false,
+        "readonly": false
+      }
+    ],
+    "tables": [],
+    "section": "queue"
+  }
+}

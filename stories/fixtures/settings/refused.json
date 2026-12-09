@@ -1,0 +1,11 @@
+{
+  "route": "PUT /api/settings",
+  "status": 400,
+  "schema": "566084f3709665d96c9fcdf3a230865551d4bab0aeb4bf11023ca2fe376144bf",
+  "body": {
+    "path": "queue.schedule",
+    "repository": null,
+    "version": "4a9c4ef52ced9984a01b270b4d2b47a1f610f2a6486f0918b86e98c0ce93e88f",
+    "error": "engine.toml: queue.schedule has 'nights', which is not a window of hours and minutes like \"22:00-07:00\""
+  }
+}
