@@ -82,7 +82,7 @@ def test_fields_are_a_subset_of_the_api_shapes(tmp_path, monkeypatch):
         if name in produced:        # ReportJson has no serializer yet: C2 alone fixes it
             assert set(names) <= set(produced[name]), name
     assert set(produced) <= set(fields)
-    assert set(fields["ReportJson"]) <= {"week", "from", "to", "merged", "ended", "rounds", "owner_answers", "gave_up", "done", "limits", "stuck"}
+    assert set(fields["ReportJson"]) <= {"week", "from", "to", "merged", "ended", "rounds", "owner_answers", "orchestrator_answers", "gave_up", "done", "limits", "stuck"}
 
 
 def test_offline_text_in_api_js():

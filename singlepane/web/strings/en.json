@@ -53,6 +53,7 @@
   "report.ended": "Ended",
   "report.rounds": "Rounds",
   "report.owner_answers": "Owner answers: {count}",
+  "report.orchestrator_answers": "Orchestrator answers: {count}",
   "report.gave_up": "Gave up",
   "report.none": "none",
   "report.failed": "The report could not be read",

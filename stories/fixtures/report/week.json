@@ -1,7 +1,7 @@
 {
   "route": "GET /api/report",
   "status": 200,
-  "schema": "83c0607409ca3a1f9ac5817f9f631c8f0ecea42f530f344b82b6272d1d304951",
+  "schema": "07cd2dd0246b6dc90b8f12eb3063c77998fb215ee1a820a90e5a22ca6f0353cf",
   "body": {
     "week": "2026-W50",
     "from": "2026-12-07",
@@ -30,6 +30,7 @@
       "reviewer": 2
     },
     "owner_answers": 4,
+    "orchestrator_answers": 2,
     "gave_up": [
       "demo/app#13"
     ],

@@ -325,7 +325,7 @@ def role_findings(ctx, role):
     """`(g, findings)` of the last verdict of `role`: `g` is the journal index of its entry; `(None, [])` when it gave none."""
     for index in range(len(ctx.entries) - 1, -1, -1):
         entry = ctx.entries[index]
-        if entry.get("source") == "role" and ctx.flow.role_of_node(entry.get("step")) == role:
+        if entry.get("source") in entries_module.ROLE_SOURCES and ctx.flow.role_of_node(entry.get("step")) == role:
             found = (entry.get("data") or {}).get("findings")
             return index, found if isinstance(found, list) else []
     return None, []
@@ -1178,7 +1178,7 @@ def marks(ctx, step):
 def history(journal, role):
     """What was recorded since this role last ran (its last entry of `source: role`): the other steps' findings and
     reasons, and the owner's answers, with their text, to this role's own questions."""
-    mine = [i for i, e in enumerate(journal) if entries_module.role_of(e, [role]) == role and e.get("source") == "role"]
+    mine = [i for i, e in enumerate(journal) if entries_module.role_of(e, [role]) == role and e.get("source") in entries_module.ROLE_SOURCES]
     seen = journal[mine[-1] + 1:] if mine else journal
     lines = [f"- {e['step']}: {e.get('result') or e.get('answer')}" + (f" {json.dumps(e['data'], ensure_ascii=False)}" if e.get("data") else "")
              for e in seen if e.get("step") and (e.get("data") or e.get("source") == "owner")]
@@ -1494,13 +1494,13 @@ def role_recover(ctx, step, started):
     if values is None or (home is not None and not processes.hidden_unchanged(home(info["handle"]), values)):
         if not scrub_folder(ctx, info["handle"], None):
             return Pending(f"agent {info['handle']} is being scrubbed")
-        return Done("failed", {"reason": WITHHELD_REASON}, info.get("head"), "role", None, None, info.get("model"))     # nothing of the output is read
+        return Done("failed", {"reason": WITHHELD_REASON}, info.get("head"), entries_module.source_of(role), None, None, info.get("model"))     # nothing of the output is read
     if values and not scrub_folder(ctx, info["handle"], values):        # the role's own result file is redacted before it is read
         return Pending(f"agent {info['handle']} is being scrubbed")
     try:
         found = ctx.agent.result(info["handle"], hidden=list(values.values())) if values else ctx.agent.result(info["handle"])
     except AgentError as error:
-        return Done("failed", {"reason": str(error)}, info.get("head"), "role", None, None, info.get("model"))
+        return Done("failed", {"reason": str(error)}, info.get("head"), entries_module.source_of(role), None, None, info.get("model"))
     if values and not scrub_folder(ctx, info["handle"], values):        # the raw files and result.json: the result is journalled after
         return Pending(f"agent {info['handle']} is being scrubbed")
     verdict, data, head = found["verdict"], found["data"], info.get("head")
@@ -1515,7 +1515,7 @@ def role_recover(ctx, step, started):
         data = answered(data, info["snapshot"])
     if "walk" in info and not moved and verdict != processes.FAILED and (wrong := qa_verdict.problems(verdict, data, walked(info["walk"]))):
         verdict, data = qa_verdict.INVALID, {"problems": wrong}
-    return Done(verdict, data, head, "role", found.get("session"), found.get("usage"), info.get("model"))
+    return Done(verdict, data, head, entries_module.source_of(role), found.get("session"), found.get("usage"), info.get("model"))
 
 
 SETUP, MARKER_DIR = "setup", ".singlepane"      # the step, and the folder of the worktree whose file `setup` holds the digest of the command that ran

@@ -1643,6 +1643,29 @@
             }
           }
         },
+        "questions": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "answered_by": {
+              "type": "string",
+              "minLength": 1,
+              "enum": [
+                "owner",
+                "orchestrator"
+              ],
+              "description": "`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. `orchestrator`: the `orchestrator` role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."
+            },
+            "always_owner": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says."
+            }
+          }
+        },
         "stack_on_blockers": {
           "type": "boolean"
         },
@@ -1894,6 +1917,29 @@
                   "minLength": 1
                 },
                 "description": "The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."
+              }
+            }
+          },
+          "questions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "answered_by": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "owner",
+                  "orchestrator"
+                ],
+                "description": "`owner`: every question of a task (a role's `ask_owner` or `escalate`, a round limit) is the owner's. `orchestrator`: the `orchestrator` role answers first; only what it escalates, or a question of a kind in `always_owner`, reaches the owner."
+              },
+              "always_owner": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "The kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says."
               }
             }
           },
