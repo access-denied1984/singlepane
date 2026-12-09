@@ -959,7 +959,7 @@ to = "setup"
 order = 0
 return = true
 
-# A conflict is asked about before the merge of the base is redone; a gate that holds the run keeps the question back.
+# A conflict is asked about before the merge of the base is redone.
 [workflows.epic.interrupts."conflict: redo"]
 phase = "before"
 when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
@@ -1268,7 +1268,7 @@ to = "setup"
 order = 0
 return = true
 
-# A conflict is asked about before the merge of the base is redone; a gate that holds the run keeps the question back.
+# A conflict is asked about before the merge of the base is redone.
 [workflows."epic local".interrupts."conflict: redo"]
 phase = "before"
 when = "conflict && !(result('base conflict') == 'retry' && !passed('merge base')) && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('owner yes on merge') != 'no' && result('owner yes on merge') != 'stop' && result('base conflict') != 'stop' && result('merge base: round limit') != 'stop' && result('tasks status: done: round limit') != 'stop' && result('close tasks: round limit') != 'stop'"
