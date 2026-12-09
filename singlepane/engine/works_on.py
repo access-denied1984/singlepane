@@ -266,6 +266,8 @@ def epic_facts(engine, ref, entries):
     target = chosen[0] if chosen else epics.recorded_target(entries) or ""        # an epic without its own branch: the target journalled at its first step
     found = read_facts(engine.tracker, engine.host, number, branch, None, engine.git, False, checks_from(loaded, repository, ref.workflow) != "command", False,
                        target=target, base_from=base_from, fetch=fetch, subject=epic)
+    if not chosen and (checked := epics.checkout_entry(entries)):        # no branch pair: the head of the run's checkout of the target
+        found = replace(found, head=checked["head"], commit=checked["head"])
     inside = epics.members_in(engine, branch, found.head, local) if branch and found.head else ()
     pending = tuple(n for n in opened if n not in inside)
     found = replace(found, title=epic.title, url=epic.url, members_open=opened, members_in=inside,

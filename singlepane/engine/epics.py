@@ -65,6 +65,19 @@ def recorded_target(entries):
     return found["target"] if found else None
 
 
+CHECKOUT = "checkout target"
+
+
+def checkout_entry(entries):
+    """`{head, folder}` of the run's latest `checkout target` that is still there (no `cleanup: ok` after it), else None."""
+    for entry in reversed(entries):
+        if entry.get("step") == "cleanup" and entry.get("result") == "ok":
+            return None
+        if entry.get("step") == CHECKOUT and entry.get("result") == "ok" and (entry.get("data") or {}).get("folder"):
+            return entry["data"]
+    return None
+
+
 def choose(engine, ref, epic):
     """The epic's `(target, branch)`: the recorded pair, else made now, under the lock, from the repository's target and `epic_branch_name`, and journalled.
     `NoTarget` when the target cannot be known."""

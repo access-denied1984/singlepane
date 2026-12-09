@@ -172,6 +172,19 @@ class GitAdapter:
             raise ValueError(f"the worktree {target} is not at {commit}")
         return str(target)
 
+    def checkout_detached(self, start, folder, fetch=True):
+        """`(folder, commit)`: a detached worktree at `folder` (made, else moved) at the head of the ref `start`; the remote is read first when `fetch`."""
+        if fetch:
+            run_git(self.repo, "fetch", self.remote)
+        commit = run_git(self.repo, "rev-parse", f"{start}^{{commit}}").strip()
+        target = self._folder_of(folder)
+        if target.is_dir():
+            run_git(target, "checkout", "--detach", commit)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            run_git(self.repo, "worktree", "add", "--detach", str(target), commit)
+        return str(target), commit
+
     def prepare(self, task, base=None, base_from="remote", fetch=True):
         return self.worktree(self.branch(task), str(self.folder(task)), self.ref_of(base or self.base, base_from), fetch)
 
