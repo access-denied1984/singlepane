@@ -407,7 +407,7 @@ head = ["checks", "owner yes on merge"]
 "close tasks: round limit" = { ask = { "one more round" = "close tasks", "stop" = "end" }, recommended = "one more round" }
 
 # The workflow "a colleague's PR -> a review of it": its references are `review-<PR number>`. A scheme: `nodes` are the steps, `edges` what
-# a result other than the node's `next` leads to; the ask node `owner yes on review` stands before the post (disable it to post without asking).
+# a result other than the node's `next` leads to; the ask node `owner yes on review` stands before the post (to post without asking, disable the node and the edge `owner yes on review: no`, and point `pr reviewer.next` at the post).
 [workflows."pr review"]
 prefix = "review-"
 id_pattern = "[0-9]+"
