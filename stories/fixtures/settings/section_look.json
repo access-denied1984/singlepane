@@ -1,0 +1,89 @@
+{
+  "route": "GET /api/settings",
+  "status": 200,
+  "schema": "fad39ab6806555d0a6ced95a88eeb2a04d3101a77cad5b7fa749af46c90d6a1f",
+  "body": {
+    "version": "4a9c4ef52ced9984a01b270b4d2b47a1f610f2a6486f0918b86e98c0ce93e88f",
+    "repository": null,
+    "listener": "local",
+    "editable": true,
+    "sections": [
+      {
+        "path": "look.theme",
+        "segments": [
+          "look",
+          "theme"
+        ],
+        "value": "telegram",
+        "layer": "shipped",
+        "below": null,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A shipped theme (telegram, linear, github) or the name of a file in <machine folder>/themes/."
+        },
+        "machine_only": false,
+        "secret": false,
+        "readonly": false
+      },
+      {
+        "path": "look.appearance",
+        "segments": [
+          "look",
+          "appearance"
+        ],
+        "value": "system",
+        "layer": "shipped",
+        "below": null,
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ]
+        },
+        "machine_only": false,
+        "secret": false,
+        "readonly": false
+      },
+      {
+        "path": "look.font",
+        "segments": [
+          "look",
+          "font"
+        ],
+        "value": "",
+        "layer": "shipped",
+        "below": null,
+        "schema": {
+          "type": "string",
+          "description": "\"\" = the theme's font; else one of `fonts`."
+        },
+        "machine_only": false,
+        "secret": false,
+        "readonly": false
+      },
+      {
+        "path": "look.language",
+        "segments": [
+          "look",
+          "language"
+        ],
+        "value": "",
+        "layer": "shipped",
+        "below": null,
+        "schema": {
+          "type": "string",
+          "description": "\"\" = the client's language when a table for it exists, else en; else a listed language."
+        },
+        "machine_only": false,
+        "secret": false,
+        "readonly": false
+      }
+    ],
+    "tables": [],
+    "section": "look"
+  }
+}

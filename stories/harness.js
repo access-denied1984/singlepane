@@ -4,8 +4,9 @@ import * as frame from "../singlepane/web/frame.js";
 import * as tasks from "../singlepane/web/screens/tasks.js";
 import * as inbox from "../singlepane/web/screens/inbox.js";
 import * as report from "../singlepane/web/screens/report.js";
+import * as settings from "../singlepane/web/screens/settings.js";
 
-const SCREENS = { tasks, inbox, report };
+const SCREENS = { tasks, inbox, report, settings };
 
 // The frame keeps its notice and footer in the page; a story has none, so the elements are made once.
 for (const id of ["notice", "footer"]) {
