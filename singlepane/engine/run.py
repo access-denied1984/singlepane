@@ -91,6 +91,8 @@ class Outcome:
     decision: object            # Step (done or started), Wait, Ask or End
     result: str | None = None   # the journalled result of a step that ran
     note: str = ""
+    more: bool = False          # another Step stays launchable (a fork's other branch)
+    tokens: int = 1             # how many tokens are active
 
 
 @dataclass(frozen=True)
@@ -1080,14 +1082,15 @@ def approved_commit(flow, engine, facts, step):
 
 
 def question(ctx, step, options, source="engine", **more):
-    """Record a question for the owner once: not again while nothing has happened since the same one."""
-    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.flow, ctx.engine, ctx.facts, step), **more}
+    """Record a question for the owner once: not again while its token has taken no step since the same one."""
+    entry = {"asked": step, "options": options, "head": ctx.facts.head, "commit": approved_commit(ctx.flow, ctx.engine, ctx.facts, step), **marks_token(ctx), **more}
     if per := {fact: PER[fact](ctx.facts, ctx.round) for fact in ctx.flow.per_facts() if fact != "head" and PER[fact].applies(ctx.facts)}:
         entry["per"] = per
-    asked = [i for i, e in enumerate(ctx.entries) if "asked" in e]
+    own = [e for e in ctx.entries if entries_module.token_of(e) == getattr(ctx, "token", "")]
+    asked = [i for i, e in enumerate(own) if "asked" in e]
     if asked:
-        last = ctx.entries[asked[-1]]
-        if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in ctx.entries[asked[-1] + 1:]):
+        last = own[asked[-1]]
+        if {key: last.get(key) for key in entry} == entry and not any("step" in e for e in own[asked[-1] + 1:]):
             return
     ctx.journal.append({**entry, "source": source})
 
@@ -1678,17 +1681,19 @@ def locked(path):
 
 
 def unfinished(entries):
-    """`{step: its started entries}` of the steps begun and neither finished nor aborted, in the order they began. The stop of the
-    owner (`{action: stop, aborted: [step, ...]}`) aborts every step it lists."""
+    """`{(node, token): its started entries}` of the starts begun and neither finished nor aborted, in the order they began (`""` is the main
+    token). An entry of the node and the token pops it. The stop of the owner (`{action: stop, aborted: [node, ...]}`) aborts every start of
+    each node it lists, whatever its token."""
     begun = {}
     for entry in entries:
+        token = entries_module.token_of(entry)
         if "started" in entry:
-            begun.setdefault(entry["started"], []).append(entry)
+            begun.setdefault((entry["started"], token), []).append(entry)
         elif isinstance(entry.get("aborted"), list):
-            for step in entry["aborted"]:
-                begun.pop(step, None)
-        elif entry.get("step") in begun or entry.get("aborted") in begun:
-            begun.pop(entry.get("step") or entry.get("aborted"), None)
+            for key in [key for key in begun if key[0] in entry["aborted"]]:
+                del begun[key]
+        elif entry.get("step") or entry.get("aborted"):
+            begun.pop((entry.get("step") or entry.get("aborted"), token), None)
     return begun
 
 
@@ -1748,10 +1753,10 @@ def record(ctx, step, done):
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
     if done.commit is not None:
         entry["commit"] = done.commit
-    begun = unfinished(ctx.journal.read()).get(step, ())
+    begun = unfinished(ctx.journal.read()).get((step, getattr(ctx, "token", "")), ())
     last = next((e for e in reversed(begun) if "target" not in e), {})      # a merge's own entries (with `target`) say `via` of another thing
     entry.update({key: last[key] for key in ("role", "via") if key in last})
-    if token := next((entries_module.token_of(e) for e in reversed(begun) if entries_module.token_of(e)), getattr(ctx, "token", "")):     # a recovered step: its start says
+    if token := getattr(ctx, "token", ""):
         entry["token"] = token
     bound = {fact: value for started in begun for fact, value in started.get("per", {}).items()}
     if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
@@ -1773,7 +1778,7 @@ def settle(ctx, step, found):
     if isinstance(found, Done):
         return record(ctx, step, found)
     if isinstance(found, Aborted):
-        ctx.journal.append({"aborted": step, "reason": found.reason, "source": "engine"})
+        ctx.journal.append({"aborted": step, "reason": found.reason, "source": "engine", **marks_token(ctx)})
         return Outcome(Step(step), None, found.reason)
     if found.started:
         return Outcome(Step(step), "started", found.note)
@@ -1790,9 +1795,9 @@ def journal_waiting(ctx, step, note):
 
 def refuse(ctx, step, error):
     """A write was refused for a forbidden word (guard.py): nothing was written; the step is recorded aborted and the owner asked."""
-    ctx.journal.append({"aborted": step, "reason": str(error), "source": "engine"})
+    ctx.journal.append({"aborted": step, "reason": str(error), "source": "engine", **marks_token(ctx)})
     ctx.journal.append({"asked": f"{step}: {guard.ASK}", "options": {}, "head": ctx.facts.head, "reason": str(error),
-                        "source": guard.SOURCE})
+                        "source": guard.SOURCE, **marks_token(ctx)})
     return Outcome(Step(step), None, str(error))
 
 
@@ -1833,20 +1838,34 @@ def run_step(ctx, step):
     return settle(ctx, step, found)
 
 
+@dataclass(frozen=True)
+class Recovery:
+    settled: Outcome | None = None      # the outcome of the first unfinished start the facts settled (recorded), else None
+    pending: Pending | None = None      # an agent that still runs was noted and skipped
+    running: tuple = ()                 # the `(node, token)` of those, oldest first (`pending` is the first's); None is run again
+
+
 def recover(ctx):
-    """Look at every step found started and not finished; the outcome of the first that the facts settle."""
+    """Look at every `(node, token)` found started and not finished. A `Pending` (its agent still runs) is noted and skipped; the first start
+    the facts settle (`Done`, `Aborted`) is recorded and returned in `settled`."""
     if stopping_of(ctx.entries):
-        return Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped")
-    for step, started in unfinished(ctx.entries).items():
-        kind = executor(ctx, step)
+        return Recovery(Outcome(Wait("stopping"), None, "the owner stopped the task: its processes are being stopped"))
+    pending, running = None, []
+    for (node, token), started in unfinished(ctx.entries).items():
+        ctx.token = token
+        kind = executor(ctx, node)
         try:
-            found = kind.recover(ctx, step, started) if kind and kind.recover else None
+            found = kind.recover(ctx, node, started) if kind and kind.recover else None
         except guard.Forbidden as error:
-            return refuse(ctx, step, error)
-        if found is not None:
-            outcome = settle(ctx, step, found)
-            return outcome
-    return None
+            return Recovery(refuse(ctx, node, error), pending, tuple(running))
+        if isinstance(found, Pending):
+            journal_waiting(ctx, node, found.note)
+            pending = pending or found
+            running.append((node, token))
+        elif found is not None:
+            return Recovery(settle(ctx, node, found), pending, tuple(running))
+    ctx.token = ""
+    return Recovery(None, pending, tuple(running))
 
 
 def read(engine, ref, entries=None):
@@ -1980,36 +1999,70 @@ def step(engine, ref):
             return Outcome(Wait(why), None, "nothing is started or stepped on it")
         facts = read(engine, ref, entries)
         ctx = Ctx(engine, ref, journal, entries, facts, workflow)
-        if (found := recover(ctx)) is not None:
-            return found
+        found = recover(ctx)
+        if found.settled is not None:
+            return found.settled
+        busy_tokens = {token for _node, token in found.running}      # a token with a running agent is one branch: it goes on when the agent ends
+        if "" in busy_tokens:       # no fork: nothing is decided, written or ended under the live agent
+            return Outcome(Wait(found.running[0][0]), None, found.pending.note)
         if ctx.works.before and (refused := ctx.works.before(ctx)) is not None:
             return refused
-        decision = workflow.decisions(facts, entries)[0]
-        if isinstance(decision, Step):
+        decisions = workflow.decisions(facts, entries)
+        tokens = len(workflow.active_tokens(facts, entries))
+        launchable = [d for d in decisions if isinstance(d, Step) and d.token not in busy_tokens]
+        for ask in decisions:       # a question of one branch is recorded while another branch launches
+            if isinstance(ask, Ask) and launchable:
+                ctx.token = ask.token
+                idle(ctx, ask, record_only=True)
+        ctx.token = ""
+        if launchable:
+            decision = launchable[0]
             if (busy := take_branch(ctx)) is not None:
                 return busy
             if kind_of(ctx, decision.name) == "role":
                 wait_for_chat(engine, ref)
-            ctx.via, ctx.token = decision.via, getattr(decision, "token", "")
-            return run_step(ctx, decision.name)
-        if isinstance(decision, Wait) and (auto := workflow.auto_yes(decision.step)) \
-                and engine.loaded.repository_value(engine.repository, auto):
-            return pass_owner_yes(ctx, decision.step)
-        if isinstance(decision, Wait) and workflow.waits_on_fact(decision):
-            notice(ctx, decision.step)
-            release_branch(ctx)
-            return Outcome(decision)
-        if isinstance(decision, (Ask, Wait)):
-            options = decision.options if isinstance(decision, Ask) else {}
-            if isinstance(workflow, SchemeFlow) and workflow.node_kind(decision.step) == "ask":
-                ask_run(ctx, decision.step)
-            elif isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask":
-                question(ctx, decision.step, options, **shown(ctx, decision.step))
-            if isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask" or workflow.waiting(decision):
-                release_branch(ctx)
-            note = "options: " + ", ".join(options) if options else (facts.wait_note if workflow.waiting(decision) else "")
-            return Outcome(decision, None, note)
-        return ended(ctx, decision)
+            ctx.via, ctx.token = decision.via, decision.token
+            return replace(run_step(ctx, decision.name), more=len(launchable) > 1, tokens=tokens)
+        for decision in decisions:
+            if isinstance(decision, End):
+                return ended(ctx, decision)
+        outcomes = []
+        for decision in decisions:
+            if isinstance(decision, (Ask, Wait)):
+                ctx.token = decision.token
+                outcomes.append(idle(ctx, decision))
+        ctx.token = ""
+        if found.pending is not None:
+            return Outcome(Wait(found.running[0][0]), None, found.pending.note, tokens=tokens)
+        return replace(outcomes[0], tokens=tokens) if outcomes else Outcome(decisions[0], tokens=tokens)
+
+
+def idle(ctx, decision, record_only=False):
+    """A decision that launches nothing: the question of an ask is recorded (`record_only`: nothing else), an `auto_yes` is passed, a wait on a
+    fact notices and releases the branch; the `Outcome` of it."""
+    workflow, facts = ctx.flow, ctx.facts
+    if record_only:
+        if workflow.node_kind(decision.step) == "ask" and isinstance(workflow, SchemeFlow):
+            ask_run(ctx, decision.step)
+        else:
+            question(ctx, decision.step, decision.options, **shown(ctx, decision.step))
+        return None
+    if isinstance(decision, Wait) and (auto := workflow.auto_yes(decision.step)) \
+            and ctx.engine.loaded.repository_value(ctx.engine.repository, auto):
+        return pass_owner_yes(ctx, decision.step)
+    if isinstance(decision, Wait) and workflow.waits_on_fact(decision):
+        notice(ctx, decision.step)
+        release_branch(ctx)
+        return Outcome(decision)
+    options = decision.options if isinstance(decision, Ask) else {}
+    if isinstance(workflow, SchemeFlow) and workflow.node_kind(decision.step) == "ask":
+        ask_run(ctx, decision.step)
+    elif isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask":
+        question(ctx, decision.step, options, **shown(ctx, decision.step))
+    if isinstance(decision, Ask) or workflow.node_kind(decision.step) == "ask" or workflow.waiting(decision):
+        release_branch(ctx)
+    note = "options: " + ", ".join(options) if options else (facts.wait_note if workflow.waiting(decision) else "")
+    return Outcome(decision, None, note)
 
 
 def pass_owner_yes(ctx, step):
