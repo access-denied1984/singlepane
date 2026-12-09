@@ -6,6 +6,7 @@ import pytest
 from singlepane.engine import daemon, inbox, run, settings as settings_module, works_on
 from singlepane.engine.ports import Facts, IncompleteRead, Pr, Task
 from singlepane.engine.refs import Ref
+from singlepane.engine.vocabulary import THREADS_FACT
 from tests.engine.golden import oracle
 
 
@@ -73,9 +74,15 @@ def test_a_flow_that_does_not_read_a_fact_is_not_asked_for_it(monkeypatch):
     monkeypatch.setattr(run, "workflow_of", lambda engine, ref: StubFlow(read=()))
     works_on.task_facts(engine, task_ref("task"), [])
     assert counted == []
-    monkeypatch.setattr(run, "workflow_of", lambda engine, ref: StubFlow(read=("needs_work",)))
+
+
+def test_a_flow_that_reads_the_threads_fact_is_asked_for_threads_once(monkeypatch):
+    stub_reads(monkeypatch)
+    counted = []
+    engine = engine_for(StubFlow(), lambda number: counted.append(number) or [])
+    monkeypatch.setattr(run, "workflow_of", lambda engine, ref: StubFlow(read=(THREADS_FACT,)))
     works_on.task_facts(engine, task_ref("task"), [])
-    assert len(counted) == 1
+    assert counted == [9]
 
 
 def test_an_unreadable_live_fact_decides_nothing():
