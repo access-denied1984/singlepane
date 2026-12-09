@@ -89,7 +89,7 @@ def test_the_task_entry_reads_todays_facts_plus_title_and_url(tmp_path):
     assert WORKS_ON["task"].branch(engine, found) == world.branch
 
 
-def test_the_prompt_of_a_task_is_todays_text_byte_for_byte(tmp_path):
+def test_the_prompt_of_a_task_is_todays_text_without_format_notes(tmp_path):
     world, agent, engine = base.build(tmp_path, SCRIPT)
     ctx = run.Ctx(engine, TASK, base.journal(tmp_path), [], WORKS_ON["task"].facts(engine, TASK, []))
     prompt = run.role_prompt(ctx, "worker", "/f")
@@ -99,9 +99,7 @@ def test_the_prompt_of_a_task_is_todays_text_byte_for_byte(tmp_path):
         "Your folder is /f, on the branch feat/sp-7/calc-add-power; the base is origin/main. Commit your work in the folder; "
         "do not push it and do not touch the tracker.\n\nWhen you have finished, write the file .singlepane/result.json in the "
         'folder (create .singlepane/) with exactly\n{"verdict": "<one of: done, split, ask_owner>", "data": {...}} and nothing '
-        'else in it. Never commit that file. With the verdict "split" the data is {"tasks": [{"title": "...", "body": "...", "needs": [0]}, '
-        "...]}: the parts, each a task of its own (\"needs\" is optional: the 0-based indices in this list of the parts it waits for; a part without it "
-        "can run at once); the owner is asked, and on yes they are created as sub-tasks of this one.")
+        'else in it. Never commit that file.')
 
 
 def test_the_fingerprint_of_a_task_is_todays_tuple(tmp_path):

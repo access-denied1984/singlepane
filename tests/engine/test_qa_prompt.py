@@ -83,15 +83,9 @@ def test_listed_role_gets_scenarios_checks_preview(tmp_path):
     assert "Checks of this head: passed" in found and "make test" not in found and "line 100" not in found
 
 
-def test_listed_role_gets_the_verdict_contract(tmp_path):
+def test_listed_role_gets_no_format_text_from_the_engine(tmp_path):
     found = part(context(tmp_path, LISTED))
-    shape = ('{"scenarios": [{"scenario": str, "steps": [{"step": str, "result": "pass"|"fail"|"not run", "evidence": str}]}], '
-             '"findings": [{"title": str, "body": str, "scenario": str, "step": str}]}')
-    assert shape in found
-    for rule in ("every scenario above appears once", "every `Then` step of it has a result and non-empty evidence",
-                 "`pass` allows no step with `fail` or `not run`",
-                 "every `Then` step with `fail` or `not run` has a finding with that `scenario` and `step`"):
-        assert rule in found
+    assert '"scenarios": [' not in found and "It is valid when" not in found       # the walk format is in roles/qa.md
     assert run.qa_text(context(tmp_path, LISTED), "worker", None) == ""
 
 
@@ -183,7 +177,6 @@ def test_the_listed_role_is_started_with_the_part(tmp_path):
     assert outcome.result == "started"
     worker, reviewer = agent.started
     assert "Scenarios to walk:" in reviewer["prompt"] and "# from body\nScenario: body walk" in reviewer["prompt"]
-    assert '"findings": [' in reviewer["prompt"] and '"findings": [' not in worker["prompt"]
     assert "Scenarios to walk:" not in worker["prompt"] and "Preview:" not in worker["prompt"]
 
 
