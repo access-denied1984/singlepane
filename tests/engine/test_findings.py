@@ -239,3 +239,61 @@ def test_no_file_or_a_missing_file_finds_nothing(tmp_path):
     engine, path = file_world(tmp_path, content=None)
     assert SOURCES["file"].find(engine, "filed", None) == []
     assert Journal.all(engine.state) == []
+
+
+# ---- a role's result carrying `findings`
+
+def role_world(tmp_path, reviews, extra=SCHEME, workflows='"task", "finding"'):
+    """The shipped `task` scheme with a reviewer that answers from `reviews`, and the `finding` workflow beside it."""
+    folder = tmp_path / "machine"
+    folder.mkdir()
+    (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = [{workflows}]\n[skills]\nadapter = "none"\n{extra}')
+    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    world = base.World(tmp_path)
+    agent = base.Agent(world, {"worker": [("done", {})] * 3, "reviewer": list(reviews)})
+    return run.Engine(loaded, REPOSITORY, base.Tracker(world), base.Host(world), base.Git(world), agent,
+                      state=tmp_path / "state", choose=base.PICK)
+
+
+def drive_to_review(engine):
+    for _ in range(12):
+        run.step(engine, base.TASK)
+        if any(e.get("step") == "reviewer" and e.get("source") == "role" for e in base.journal(engine.state.parent).read()):
+            return
+    raise AssertionError("the reviewer never answered")
+
+
+def entered(engine):
+    return sorted(name for repository, name in Journal.all(engine.state) if name.startswith("finding-"))
+
+
+def test_a_result_with_findings_enters_each_once(tmp_path):
+    other = dict(location="a.py:3", seen="x is unused", why="nothing reads it")
+    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD, other, "plain text", {"title": "t", "body": "b"}]})] * 2)
+    drive_to_review(engine)
+    assert entered(engine) == sorted(f"finding-{findings.marker(record(**r))}" for r in (RECORD, other))
+    ref = refs.of_name(engine.loaded, REPOSITORY, f"finding-{findings.marker(record())}")
+    assert Journal(REPOSITORY, ref.name(), engine.state).read()[1]["finding"] == {**RECORD, "status": "unverified"}
+
+
+def test_a_retried_result_enters_none_again(tmp_path):
+    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD]})] * 2)
+    drive_to_review(engine)
+    ref = refs.of_name(engine.loaded, REPOSITORY, f"finding-{findings.marker(record())}")
+    before = Journal(REPOSITORY, ref.name(), engine.state).read()
+    again, problems = findings.enter_all(engine, [RECORD])
+    assert again == [] and problems == [] and Journal(REPOSITORY, ref.name(), engine.state).read() == before and len(entered(engine)) == 1
+
+
+def test_a_result_without_findings_or_with_other_findings_enters_nothing(tmp_path):
+    engine = role_world(tmp_path, [("no_go", {"findings": ["plain text"]})] * 2)
+    drive_to_review(engine)
+    assert entered(engine) == []
+
+
+def test_a_finding_without_a_workflow_is_said_not_lost_silently(tmp_path):
+    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD]})] * 2, extra="", workflows='"task"')
+    drive_to_review(engine)
+    entry = [e for e in base.journal(tmp_path).read() if e.get("step") == "reviewer" and e.get("source") == "role"][-1]
+    assert entry["result"] == "no_go"
+    assert any("was not entered" in e.get("note", "") for e in base.journal(tmp_path).read())
