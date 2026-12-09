@@ -20,7 +20,7 @@ def test_every_old_action_step_is_an_action_or_renamed():
     assert missing == set(RENAMED)
     assert all(target in run.ACTIONS for target in RENAMED.values())
     assert "pr branch" in run.ACTIONS
-    assert all(action.kind in OLD_KINDS for action in run.ACTIONS.values())
+    assert {name: a.kind for name, a in run.ACTIONS.items() if a.kind not in OLD_KINDS} == {"setup": "command"}      # the one action that runs a process
 
 
 def test_every_done_literal_is_a_declared_result():
