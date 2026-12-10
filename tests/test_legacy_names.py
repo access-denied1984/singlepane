@@ -168,3 +168,28 @@ def test_a_first_start_still_creates_the_token_under_the_new_name(tmp_path):
     from vataga.engine import api
     token = api.token(_loaded("api.token_file", tmp_path / "vataga" / "api.token"))
     assert token and (tmp_path / "vataga" / "api.token").read_text().strip() == token
+
+
+def test_a_new_token_is_created_in_the_old_folder_when_only_that_exists(tmp_path):
+    from vataga.engine import api
+    (tmp_path / "singlepane").mkdir()
+    (tmp_path / "singlepane" / "journal").mkdir()
+    token = api.token(_loaded("api.token_file", tmp_path / "vataga" / "api.token"))
+    assert (tmp_path / "singlepane" / "api.token").read_text().strip() == token
+    assert not (tmp_path / "vataga").exists()    # the old journal is not hidden
+
+
+def test_a_new_secret_is_created_in_the_old_folder_when_only_that_exists(tmp_path):
+    from vataga.engine import webhooks
+    (tmp_path / "singlepane").mkdir()
+    secret = webhooks.secret(_loaded("webhooks.secret_file", tmp_path / "vataga" / "webhook.secret"))
+    assert (tmp_path / "singlepane" / "webhook.secret").read_text().strip() == secret
+    assert not (tmp_path / "vataga").exists()
+
+
+def test_the_last_vataga_part_of_a_path_is_the_one_replaced(tmp_path):
+    old = tmp_path / "vataga" / "state" / "singlepane" / "x"
+    old.parent.mkdir(parents=True)
+    old.write_text("old")
+    assert legacy.file(tmp_path / "vataga" / "state" / "vataga" / "x") == old
+    assert legacy.file(tmp_path / "vataga" / "state" / "vataga" / "x", create=True) == old

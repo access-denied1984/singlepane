@@ -56,9 +56,11 @@ def folder(path):
     return path
 
 
-def file(path):
+def file(path, create=False):
     """`path` (a file in or under a folder named `vataga`), else the same file under the old folder name when only that exists.
-    Nothing is created, so a file that is only looked for does not make a new folder hide the old one from `folder`."""
+    Nothing is created, so a file that is only looked for does not make a new folder hide the old one from `folder`.
+    With `create` (the file is about to be written when missing) the old place is also returned when the file is in neither folder
+    but only the old folder exists: a new file must not make a new folder that hides the old one."""
     path = Path(path)
     if path.exists() or NEW not in path.parts:
         return path
@@ -66,6 +68,9 @@ def file(path):
     old = Path(*path.parts[:index], OLD, *path.parts[index + 1:])
     if old.exists():
         _once(str(old), f"{old} is the old place of {path}: move it to {path}")
+        return old
+    if create and not Path(*path.parts[:index + 1]).exists() and Path(*path.parts[:index], OLD).exists():
+        _once(str(old), f"{Path(*path.parts[:index], OLD)} is the old folder of {Path(*path.parts[:index + 1])}: {path.name} is made there")
         return old
     return path
 

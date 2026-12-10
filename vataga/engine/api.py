@@ -40,7 +40,7 @@ METHODS = ("GET", "POST", "PUT", "DELETE", "OPTIONS")
 
 def token(loaded):
     """The local bearer token; the file is created (mode 0600) the first time."""
-    file = legacy.file(Path(loaded.value("api.token_file")).expanduser())
+    file = legacy.file(Path(loaded.value("api.token_file")).expanduser(), create=True)
     file.parent.mkdir(parents=True, exist_ok=True)
     try:
         descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

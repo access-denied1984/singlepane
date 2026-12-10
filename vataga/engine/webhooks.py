@@ -39,7 +39,7 @@ def valid(secret, body, header):
 
 def secret(loaded):
     """The secret deliveries are signed with; its file (`webhooks.secret_file`) is created (mode 0600) the first time."""
-    file = legacy.file(Path(loaded.value("webhooks.secret_file")).expanduser())
+    file = legacy.file(Path(loaded.value("webhooks.secret_file")).expanduser(), create=True)
     file.parent.mkdir(parents=True, exist_ok=True)
     try:
         descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
