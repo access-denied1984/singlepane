@@ -1336,6 +1336,10 @@
             "type": "integer",
             "minimum": 1
           },
+          "hold": {
+            "type": "integer",
+            "minimum": 0
+          },
           "order": {
             "type": "integer"
           }

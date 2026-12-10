@@ -2,8 +2,14 @@
 
 This module reads and checks the settings; a rule is refused at load through `loaded.fail(path, message)`.
 """
-from dataclasses import dataclass
+import hashlib
+import json
+import os
+import tempfile
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from fractions import Fraction
+from pathlib import Path
 
 from . import cel
 from .choice_facts import CHOICE_FACTS, ChoiceScope
@@ -137,7 +143,7 @@ APPLY = {"replace": _replace, "prepend": _prepend, "append": _append, "remove": 
 @dataclass(frozen=True)
 class Edited:
     """A role's list after its rules: `matched` the names of the rules that applied, `notes` why a rule was not evaluated,
-    `commits` the held rules newly true (a later task)."""
+    `commits` the held rules newly true, as `(rule name, digest of its settings)`."""
     models: list
     matched: tuple = ()
     notes: tuple = ()
@@ -160,18 +166,76 @@ class _Unread:
         return value
 
 
+HOLD_FILE = "model_rules.json"
+
+
+def digest(rule):
+    """A digest of the settings of `rule`: a hold belongs to the rule as it was when the hold began."""
+    return hashlib.sha256(json.dumps(asdict(rule), sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _holds(state):
+    """The holds `<state>/model_rules.json` records; a missing or malformed file is no hold."""
+    try:
+        found = json.loads((Path(state) / HOLD_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _since(held, rule, role, text):
+    """When the recorded hold of `rule` for `role` began; None when there is none or it was recorded for other settings of the rule."""
+    entry = held.get(f"{rule.name}|{role}")
+    try:
+        if entry["text"] != text:
+            return None
+        return datetime.fromisoformat(entry["since"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def commit_holds(state, role, commits, now_):
+    """Begin the holds `commits` (`Edited.commits`) of `role` at `now_`: one atomic write (a temp file in the folder, then a rename)."""
+    if not commits:
+        return
+    folder = Path(state)
+    folder.mkdir(parents=True, exist_ok=True)
+    held = _holds(folder)
+    for name, text in commits:
+        held[f"{name}|{role}"] = {"since": now_.isoformat(), "text": text}
+    handle, temp = tempfile.mkstemp(dir=folder, prefix=HOLD_FILE + ".")
+    try:
+        with os.fdopen(handle, "w") as out:
+            json.dump(held, out, sort_keys=True)
+        os.replace(temp, folder / HOLD_FILE)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
 def evaluate(loaded, role, models, env, state=None):
     """`models` of `role` after each rule that applies to it and whose condition is true, in order, each on the list the previous
-    one left. A condition that read a provider with no recorded reading does not match and says so in `notes`."""
-    matched, notes = [], []
+    one left. A condition that read a provider with no recorded reading does not match and says so in `notes`. With a `state`, a rule
+    with `hold` stays matched for that many seconds after a start began its hold (`commit_holds`); a true condition while a hold
+    lasts does not extend it, and one with none (or an expired one) is reported in `commits`. Nothing is written here."""
+    matched, notes, commits = [], [], []
     models = list(models)
+    held = _holds(state) if state is not None else {}
     for rule in rules(loaded):
         if rule.roles != (ANY_ROLE,) and role not in rule.roles:
             continue
         watched = _Unread(env)
-        if cel.evaluate(cel.parse(rule.when), watched) is True:
+        true = cel.evaluate(cel.parse(rule.when), watched) is True
+        holding = False
+        if rule.hold > 0 and state is not None:
+            text = digest(rule)
+            since = _since(held, rule, role, text)
+            holding = since is not None and since <= env.now_ < since + timedelta(seconds=rule.hold)
+            if true and not holding:
+                commits.append((rule.name, text))
+        if true or holding:
             models = APPLY[rule.action](rule, models, env)
             matched.append(rule.name)
         else:
             notes.extend(f"{rule.name}: not evaluated: no reading for {provider}" for provider in watched.unread)
-    return Edited(models, tuple(matched), tuple(notes))
+    return Edited(models, tuple(matched), tuple(notes), tuple(commits))
