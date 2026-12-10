@@ -128,7 +128,7 @@ are settings. A repository changes one key with `[repositories.<r>.workflows.<na
 ### Delivery without a PR, and epic branches
 
 The word **target** is the branch the work is delivered into; **epic branch**, **local merge** and **task local** are in
-`docs/glossary.md`.
+`product/glossary.md`.
 
 **`task local`** is `task` with no PR and no code host: `base_from = "local"` (the target is read from the local repository),
 `fetch = false`, `checks_from = "command"`. The repository's `check` command runs on the committed files only; uncommitted or

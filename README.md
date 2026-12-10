@@ -54,7 +54,7 @@ Machine settings (accounts, paths) are a TOML file; start from
 
 Start with [`docs/README.md`](docs/README.md). Other entry points: [`docs/events.md`](docs/events.md),
 [`docs/engine-trackers.md`](docs/engine-trackers.md), [`docs/github-issues.md`](docs/github-issues.md),
-[`docs/glossary.md`](docs/glossary.md).
+[`product/glossary.md`](product/glossary.md).
 
 ## License
 
