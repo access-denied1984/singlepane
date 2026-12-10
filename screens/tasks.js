@@ -150,6 +150,7 @@ export function register(PAGES, { el, button, guard, notice, refresh, show, foot
 
   function footerOf(found, ref) {
     const row = found.row;
+    if ((found.actions || []).includes("restart")) return action(t("button.restart"), () => guard(async () => { await SP.post("/api/task/restart", { ref }); await refresh(); }));
     if (!row || found.closed || row.kind === "done") return null;
     if (asking(row)) return action(t("button.answer"), () => show("inbox"));
     if (row.kind === "queued" || row.state === "queued") {
