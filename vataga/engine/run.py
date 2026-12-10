@@ -584,7 +584,7 @@ def epic_member_branch(ctx):
     if isinstance(made, Done):
         return made
     target, name = made
-    stacked = ctx.facts.wanted not in ("", target, name)        # on a blocker's PR outside the epic: that rule is today's
+    stacked = ctx.facts.wanted not in ("", target, name)        # on a blocker's PR: outside the epic (today's rule), or a member's with `stack_in_epic`
     workspace(ctx, ctx.facts.wanted if stacked else name)
     return Done("ok", {"target": target, "epic": ctx.facts.epic, "epic_branch": name})
 

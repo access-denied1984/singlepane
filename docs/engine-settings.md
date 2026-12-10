@@ -94,6 +94,14 @@ its place, and a card that no name stands for is not added. When any repository 
 A task that already works against its epic's branch (`epic_branch`) keeps that epic, also when the epic leaves `queue.order` or the
 queue status. A name that is no card (a pull request, a comment) orders its own source and is not listed as unresolved.
 
+## `stack_in_epic`
+
+`repository_defaults.stack_in_epic` / `repositories.<r>.stack_in_epic` (bool, shipped `false`, next to `stack_on_blockers`). With `epic_branch`
+on, a member of an epic whose one undelivered member blocker has an open PR starts on that PR's branch; its own PR is retargeted onto the epic
+branch when the blocker merges, and the `merge gate` holds it until then. A member with two undelivered member blockers, a blocker without a PR, or
+another blocker beside the member (an outside one with an open PR included) waits as without the setting. `task local` ignores it. The setting needs
+`merge_method = "merge"`: squash and rebase rewrite the blocker's commits, so the settings check refuses the pair, naming both keys.
+
 ## `daemon.queue_refresh`
 
 Seconds between two full rebuilds of the queue tree from the tracker (shipped 1800; machine and settings layers). It replaces

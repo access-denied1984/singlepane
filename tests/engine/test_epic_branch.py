@@ -403,6 +403,13 @@ def test_a_member_not_yet_on_the_epic_branch_does_not_merge():
     assert shipped_flow("task").decisions(facts(epic="10", epic_branch_ready=True, in_epic_branch=False), journal)[0] == Wait("merge gate")
 
 
+def test_a_member_stacked_on_its_blockers_branch_does_not_merge_whatever_its_blocker_state():
+    journal, facts = _ready("task")
+    stacked = dict(epic="10", epic_branch_ready=True, in_epic_branch=False, wanted=BRANCH_11, base=BRANCH_11)
+    assert shipped_flow("task").decisions(facts(earlier_members_pending=False, **stacked), journal)[0] == Wait("merge gate")
+    assert shipped_flow("task").decisions(facts(earlier_members_pending=True, **stacked), journal)[0] == Wait("merge gate")
+
+
 def test_a_task_outside_an_epic_route_passes_the_merge_gate():
     journal, facts = _ready("task")
     assert shipped_flow("task").decisions(facts(epic=None, in_epic_branch=False), journal)[0] == Step("merge")
@@ -462,3 +469,100 @@ def test_a_delivery_killed_after_its_head_reached_the_target_counts_the_epic_as_
     assert epics.epic_delivered(remote.engine, 10, ("master", EPIC_BRANCH), False) is False
     remote.epic_journal().append({"started": "merge", "head": head})
     assert epics.epic_delivered(remote.engine, 10, ("master", EPIC_BRANCH), False) is True
+
+
+# ---- stack_in_epic
+
+BRANCH_11 = "feat/sp-11/task-11"
+
+
+@pytest.fixture
+def stacked(tmp_path, monkeypatch, world):  # noqa: F811
+    return lambda **world_args: Harness(tmp_path, monkeypatch, world, REMOTE.replace("{more}", "stack_in_epic = true"), PR_FLOW,
+                                        tracker_world=Outside(**world_args))
+
+
+def test_with_stack_in_epic_a_member_starts_on_its_blockers_open_pr(stacked):
+    h = stacked()
+    h.deliver(11, ("open PR", "ok"))
+    assert h.step(12)[0] != "blocked"
+    assert (Path(h.git.folder(Task(12, "task 12", "open", None))) / "t11.txt").exists()
+
+
+def test_with_stack_in_epic_two_undelivered_blockers_wait(stacked):
+    h = stacked(blockers={11: [], 12: [11, 13], 13: []})
+    h.deliver(11, ("open PR", "ok"))
+    h.deliver(13, ("open PR", "ok"))
+    assert h.step(12)[0] == "blocked"
+
+
+def test_with_stack_in_epic_a_delivered_member_blocker_is_not_counted(stacked):
+    h = stacked(blockers={11: [], 12: [11, 13], 13: []})
+    h.deliver(13, ("merge", "ok"))
+    h.deliver(11, ("open PR", "ok"))
+    h.w.states[13] = "closed"
+    assert h.step(12)[0] != "blocked"
+    assert (Path(h.git.folder(Task(12, "task 12", "open", None))) / "t11.txt").exists()
+
+
+def test_with_stack_in_epic_a_blocker_without_a_pr_is_waited_for(stacked):
+    h = stacked()
+    h.step(11)
+    h.work(11)
+    assert h.step(12)[0] == "blocked"
+
+
+def test_with_stack_in_epic_a_member_blocker_and_an_outside_blocker_with_open_prs_wait(stacked):
+    h = stacked(blockers={11: [], 12: [11, 20], 13: []})
+    h.deliver(11, ("open PR", "ok"))
+    h.w.prs["feat/sp-20/task-20"] = {"number": 200, "base": "master", "state": "open", "merge_commit": "", "body": ""}
+    h.git.ensure_branch("feat/sp-20/task-20", "master", True)
+    sh(h.origin, "update-ref", "refs/heads/feat/sp-20/task-20", sh(h.origin, "rev-parse", "refs/heads/master"))
+    assert h.step(12)[0] == "blocked"
+
+
+def test_a_stacked_member_is_retargeted_onto_the_epic_branch_when_its_blocker_merges(stacked):
+    h = stacked()
+    h.deliver(11, ("open PR", "ok"))
+    h.deliver(12, ("open PR", "ok"))
+    assert h.w.prs["feat/sp-12/task-12"]["base"] == BRANCH_11
+    h.until(11, ("merge", "ok"))
+    seen = h.until(12, ("merge", "ok"))
+    names = [name for name, _ in seen]
+    assert names[0] == "retarget" and names.index("retarget") < names.index("merge"), seen      # the gate let it through once it was retargeted
+    assert h.w.prs["feat/sp-12/task-12"]["base"] == EPIC_BRANCH
+
+
+def test_a_stacked_member_does_not_merge_before_it_is_retargeted(stacked):
+    h = stacked()
+    h.deliver(11, ("open PR", "ok"))
+    h.deliver(12, ("open PR", "ok"))
+    for _ in range(6):
+        assert h.step(12)[0] != "merge"
+    assert h.w.prs["feat/sp-12/task-12"]["state"] == "open"
+
+
+def test_a_local_workflow_ignores_stack_in_epic(tmp_path, monkeypatch, world):  # noqa: F811
+    h = Harness(tmp_path, monkeypatch, world, LOCAL.replace("{more}", "stack_in_epic = true"), LOCAL_FLOW, host_raises=True)
+    assert h.step(11) == ("branch", "ok")
+    h.work(11)
+    assert h.step(12)[0] == "blocked"
+
+
+def test_stack_in_epic_is_off_by_default():
+    assert base.LOADED.repository_value("demo", "stack_in_epic") is False
+
+
+def test_stack_in_epic_needs_the_merge_method_merge(tmp_path, monkeypatch):
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
+    (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n[repositories.demo]\nbase = "master"\nstack_in_epic = true\nmerge_method = "squash"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        settings.load("demo", tmp_path / "machine.toml", shipped=shipped_dir.DIR)
+    assert "stack_in_epic" in str(error.value) and "merge_method" in str(error.value)
+
+
+def test_with_stack_in_epic_a_member_blocker_and_an_outside_blocker_without_a_pr_wait_together(stacked):
+    h = stacked(blockers={11: [], 12: [11, 20], 13: []})
+    h.deliver(11, ("open PR", "ok"))
+    found = works_on.task_facts(h.engine, h.ref(12), h.journal(12).read())
+    assert found.blocked == (11, 20) and found.wanted == EPIC_BRANCH, found

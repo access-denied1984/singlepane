@@ -3829,6 +3829,7 @@ epic_branch = false                  # true: the tasks of an epic in the queue a
 epic_branch_name = "epic/{number}-{slug}"   # the epic branch: {number} and {slug} (of the title) of the epic, rendered once and journalled
 epic_folder = "epic-{number}"        # the worktree folder of the epic branch, under the worktrees directory
 close_reason = "completed"           # why a merged task is closed (step `close task`); GitHub: completed | not_planned
+stack_in_epic = false             # true: a member of an epic starts on the open PR of its one undelivered member blocker (needs merge_method = "merge")
 stack_on_blockers = true          # a task whose blocker has an open PR branches from it, and is retargeted when the blocker merges
 wait_for_blockers = true          # a task whose blocker is open and has no PR yet waits for it (a blocker with an open PR is stacked on)
 review_authors = "everyone"        # whose PRs `pr review` takes: "everyone" (all but me) or a list of logins; a PR that requests my review is always taken
