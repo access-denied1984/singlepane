@@ -391,7 +391,7 @@ def report(roles, loaded, out=print, readers=None, state=None):
     code, now_ = 0, now()
     stored = stored_readings(state, now_) if state else None
     for role in roles:
-        edited = plan(role, loaded, now_, stored=stored)
+        edited = plan(role, loaded, now_, state, stored)
         if edited.matched:
             out(f"rules: {', '.join(edited.matched)}")
         for note in edited.notes:

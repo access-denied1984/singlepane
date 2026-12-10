@@ -279,12 +279,12 @@ def _providers(loaded, merges, now_, stored):
     return found
 
 
-def _roles(loaded, now_, stored):
+def _roles(loaded, now_, stored, state=None):
     found = []
     for name in loaded.names("roles"):
         entry = {"name": name, "models": [], "picks": None, "waits_until": None, "error": None, "rules": [], "notes": []}
         try:
-            edited = providers.plan(name, loaded, now_, stored=stored)
+            edited = providers.plan(name, loaded, now_, state, stored)
             entry["rules"], entry["notes"] = list(edited.matched), list(edited.notes)
             entry["models"] = [{"model": v.model, "open": v.open, "reason": v.reason}
                                for v in providers.status(name, loaded, now_, stored=stored, edited=edited)]
@@ -347,5 +347,5 @@ def view(machine_path, repository, listener, now_=None, section=None, state=None
     if section in (None, "providers", "roles"):
         body["providers"] = _providers(loaded, [base, *merges.values()], now_, stored)
     if section in (None, "roles"):
-        body["roles"] = _roles(loaded, now_, stored)
+        body["roles"] = _roles(loaded, now_, stored, state)
     return redact(body, secrets([base, *merges.values()]))
