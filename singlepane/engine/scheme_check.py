@@ -250,6 +250,8 @@ class _Scope:
             self.argument(name, kind, arg)
         if name == "setting" and isinstance(self.live.setting(args[0].value), bool):
             return cel.Sig("bool")      # the value is read as it is: a boolean setting is no string
+        if name == "setting" and isinstance(self.live.setting(args[0].value), (list, tuple)):
+            return cel.Sig("list<string>")      # a list setting is one: `data('node', 'key') in setting('...')`
         # a call cannot be guarded by `!= null`, so its result is checked as the plain type
         return cel.Sig(found.type, enum=found.enum)
 

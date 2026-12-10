@@ -5,6 +5,7 @@ Names follow the repository's: branch `feat/sp-<number>/<slug of the title>`, fo
 action first looks whether it is already done, so a repeated call after a crash changes nothing.
 """
 import fcntl
+import re
 import subprocess
 import time
 from contextlib import contextmanager
@@ -374,6 +375,16 @@ class GitAdapter:
 
     def changed_paths(self, base, head):
         return run_git(self.repo, "diff", "--name-only", f"{base}...{head}").splitlines()
+
+    def changed_lines(self, base, head, path):
+        found = []
+        for line in run_git(self.repo, "diff", "-U0", "--no-color", f"{base}...{head}", "--", path).splitlines():
+            hunk = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
+            for first, count in ((hunk[1], hunk[2]), (hunk[3], hunk[4])) if hunk else ():
+                size = 1 if count is None else int(count)
+                if size:
+                    found.append((int(first), int(first) + size - 1))
+        return found
 
     def fetch(self, *refs):
         run_git(self.repo, "fetch", self.remote, *refs)

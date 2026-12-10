@@ -123,6 +123,14 @@ def origin_of(entries):
     return None
 
 
+def issue_of(entries):
+    """The number of the tracker issue the finding of the journal came from (the source `tracker label`); None for any other source."""
+    for entry in entries:
+        if "finding" in entry:
+            return entry.get("issue")
+    return None
+
+
 def enter(engine, finding, source=SOURCE, issue=None, task=None):
     """`(Ref, entered)`: the finding's journal, made now (`entered`) or there already. The record is written once, under the journal's lock;
     `issue` is the number of the tracker issue it came from, `task` the task whose role's result held it (no part of the marker: the same finding

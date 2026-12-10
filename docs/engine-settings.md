@@ -205,7 +205,7 @@ other roles have none). The check gives the `{qa}` part of the prompt, reads the
 and `invalid verdict` (the report fails the check); the role's `verdicts` list them. `roles.<r>.tail_lines` (`qa`: 40) is how many last lines of a
 check command's output the prompt shows. A name that is no key of `CHECKS` is refused.
 
-`roles.<r>.inputs` lists the input blocks the role is told at its start, after the description of the work, each as `## <name>` and its text: keys of the registry `INPUTS` (`singlepane/engine/inputs.py`), in list order; an unknown name stops loading with the key path. Shipped: `[]`, except the `orchestrator` with `["open_cards"]` (the open cards of the epic of the task it is about, `#<number> <title> (<status>)`, or `(the task is in no epic)`). The blocks are read once per role start; when a read fails the role is not started and the step is tried again.
+`roles.<r>.inputs` lists the input blocks the role is told at its start, after the description of the work, each as `## <name>` and its text: keys of the registry `INPUTS` (`singlepane/engine/inputs.py`), in list order; an unknown name stops loading with the key path. Shipped: `[]`, except the `orchestrator` with `["open_cards", "finding_overlap", "similar_tasks", "epic_labels"]`: `open_cards` is the open cards of the epic of the task it is about, `#<number> <title> (<status>)`, or `(the task is in no epic)`; the other three are about a finding and add nothing to the prompt of a task: `finding_overlap` says whether the finding's lines are among the lines the origin task's epic branch changes (`git diff -U0`, both numberings), `similar_tasks` lists up to five open tasks of the queue that name the finding's file or share three of its longer words, `epic_labels` names the labels of the origin task's epic. They are facts for the role, no condition reads them. The blocks are read once per role start; when a read fails the role is not started and the step is tried again.
 
 `[walk]` is the table of the check `walk` (shipped values below; every layer may set any key, and `repositories.<r>.walk.<key>` wins for one repository):
 
@@ -248,11 +248,31 @@ result and non-empty evidence, each `fail` or `not run` one has a finding, and a
 - `file` (shipped empty): the Markdown list the source `file` reads, relative to the repository's `path` when not absolute. Each
   item (`- file:line | what was seen | why it looks wrong`) is entered once, by the marker of its record; a re-read enters nothing
   again. Text that is no item, and items that are no finding, are passed over. The workflow that takes them has `starts_from = "file"`.
-- `role` (shipped `reviewer`): the role that checks a finding and proposes its outcome.
-- `outcomes.allowed` (shipped `["new task", "attach to epic", "dismiss"]`): the outcomes a finding may end in.
-- `outcomes.needs_owner` (shipped `["attach to epic"]`): the allowed outcomes that wait for the owner's yes. One that is not in
-  `allowed` stops the load.
+- `role` (shipped `orchestrator`): informational: the role the first node of `[workflows.finding]` names.
+- `outcomes.allowed` (shipped `["standalone", "standalone after epic", "attach to epic", "comment on task", "ask owner"]`): the outcomes a confirmed
+  finding may end in. The orchestrator names one; `[workflows.finding]` refuses any other (`outcome refused`: nothing is made, the owner is asked).
+- `outcomes.needs_owner` (shipped `["attach to epic"]`): the allowed outcomes that wait for the owner's yes (`owner yes on outcome`; `no` ends the
+  finding). One that is not in `allowed` stops the load.
 - `queue_at_once` (shipped `false`): `true` queues an entered finding at once; `false` leaves it waiting for the owner.
+
+The shipped workflow `finding` (not enabled: list it in `workflows`; one workflow takes the findings of one source, so a copy with
+`starts_from = "file"` or `"tracker label"` takes those) runs a finding through the role `orchestrator`, which answers `investigate` (with `outcome`
+and `reason`), `drop` (with `reason`: a duplicate of an open task or a known limit, or no defect) or `escalate`. `investigate` runs the role `triage`:
+`confirmed` files the tasks of its `tasks` by `add tasks` as the outcome says and closes the finding with a link, `disproved` closes it with its reason,
+`escalate` asks the owner. The outcomes are carried out as data, by the args of `add tasks` (`field = "tasks"`, `placed_by` = the orchestrator, whose
+`outcome` and `reason` end the text of each new task):
+
+| outcome | made by |
+| --- | --- |
+| `standalone` | `parent = "none"` |
+| `standalone after epic` | `parent = "none"`, `blocked_by = "epic"` |
+| `attach to epic` | `parent = "epic"` |
+| `comment on task` | the action `comment on task`: the open task `data.task` of the orchestrator gets the finding and triage's cause, reproduction and test; no task is made |
+| `ask owner` | an owner item (`owner decides place`: `file standalone` or `stop`) |
+
+The epic of a finding is the epic of the task it was seen in (`origin`); a finding entered by the command, the file or a label has no origin, and `attach to
+epic` or `standalone after epic` for it is an owner item. A closed finding that came as a tracker issue gets a comment with the reason and the tasks and is closed
+(`close finding`); for any other source the journal holds them. A refactoring epic (by its labels) takes no behaviour fix: the instruction of the orchestrator says so.
 
 ## `questions`: who answers the questions of a task
 
@@ -306,7 +326,7 @@ none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epi
   epic stays open). To skip the question set the edge: `[workflows."epic close".edges."qa: fail"]` `to = "add tasks"`.
 - The args of `add tasks`: `from` (the role), `status` (the event, default `queue`), `body_fields` (the fields of a finding that make the body, default
   `["body"]`; the shipped nodes list `scenario` and `step` too), `field` (the key of the verdict's data that holds the list, default `findings`), `parent` (`subject`, default: the task is a sub-task of the epic and holds its gate;
-  `none`: it stands alone; `epic`: the epic of the origin task, standalone when it has none or it is closed; a reference with no task needs `epic` or `none`), `blocked_by` (`none`, default; `source`: the origin task blocks each new card; `epic`: the origin task's epic does; no origin aborts) and `labels` (names put on each new task, default none; Forgejo takes only labels that exist among the repository's labels, not the organisation's).
+  `none`: it stands alone; `epic`: the epic of the origin task, standalone when it has none or it is closed; a reference with no task needs `epic` or `none`), `blocked_by` (`none`, default; `source`: the origin task blocks each new card; `epic`: the origin task's epic does; no origin aborts), `placed_by` (a role whose `outcome` and `reason` end the text of each new task, default none) and `labels` (names put on each new task, default none; Forgejo takes only labels that exist among the repository's labels, not the organisation's).
 - `add tasks` with no finding asks (`add tasks: none`: `retry qa`, `close anyway`, `stop`); a write that failed for some findings
   (`partial`) is a question for the owner, whose retry writes the rest.
 - The third failed visit of `qa` asks (`qa: round limit`: one more round, close anyway, stop), as do `no scenario` (`qa: no scenario`)

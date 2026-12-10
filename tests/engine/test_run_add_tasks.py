@@ -408,3 +408,20 @@ def test_field_reads_another_key():
 def test_a_task_reference_is_unchanged_by_the_new_arguments():
     tracker = Tracker()
     assert add(ctx_for(tracker, verdict(finding()))).result == "ok" and tracker.parents == {100: 9} and tracker.edges == {}
+
+
+def test_placed_by_ends_the_body_with_the_outcome_and_reason_of_a_role():
+    tracker = Tracker()
+    chose = {"step": "choose", "result": "investigate", "source": "role", "data": {"outcome": "standalone after epic", "reason": "it overlaps the epic"}}
+    ctx = remainder_ctx(tracker, verdict(finding()), chose)
+    ctx.flow = SchemeFlow(scheme.parse("w", {"start": "walk", "nodes": {"walk": {"kind": "role", "role": "walker"}, "choose": {"kind": "role", "role": "chooser"}}}), None, False)
+    ctx.args["placed_by"] = "chooser"
+    assert add(ctx).result == "ok"
+    assert tracker.issues[100]["body"].endswith("press it\n\nPlaced by chooser: standalone after epic. Why: it overlaps the epic")
+
+
+def test_placed_by_a_role_that_said_neither_adds_nothing():
+    tracker = Tracker()
+    ctx = remainder_ctx(tracker, verdict(finding()))
+    ctx.args["placed_by"] = "walker"
+    assert add(ctx).result == "ok" and tracker.issues[100]["body"].endswith("press it")

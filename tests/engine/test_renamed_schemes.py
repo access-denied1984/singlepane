@@ -7,7 +7,7 @@ import tomllib
 from singlepane.engine import settings
 
 CONDITIONS = ("when", "until", "done_when", "again_when", "starts_when")
-NODE_CALLS = "result|visits|passed|visited|stale|came_from|limit_reached|role_answers|after_abort"
+NODE_CALLS = "data|result|visits|passed|visited|stale|came_from|limit_reached|role_answers|after_abort"
 CALL = re.compile(rf"\b({NODE_CALLS}|fired)\(((?:'[^']*'|\s*,\s*)+)\)")     # the functions whose arguments are ids of nodes (`fired`: of interrupts)
 QUOTED = re.compile(r"'([^']*)'")
 

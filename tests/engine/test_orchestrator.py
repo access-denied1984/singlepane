@@ -69,7 +69,7 @@ def test_the_setting_is_read_per_repository(tmp_path):
 def test_the_orchestrator_is_a_role_of_the_settings():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
     base, reviewer = "roles.orchestrator", "roles.reviewer"
-    assert loaded.value(f"{base}.verdicts") == ["answer", "escalate"] and loaded.value(f"{base}.passes") == ["answer"]
+    assert loaded.value(f"{base}.verdicts") == ["answer", "escalate", "investigate", "drop"] and loaded.value(f"{base}.passes") == ["answer"]
     assert loaded.value(f"{base}.writes_code") is False
     assert [loaded.value(f"{base}.{key}") for key in ("models", "effort")] == [loaded.value(f"{reviewer}.{key}") for key in ("models", "effort")]
 

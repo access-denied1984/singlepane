@@ -220,14 +220,14 @@ instruction = "roles/orchestrator.md"
 models = ["claude:sonnet", "codex:terra"]
 effort = "medium"
 writes_code = false
-verdicts = ["answer", "escalate"]
+verdicts = ["answer", "escalate", "investigate", "drop"]   # the last two are for a finding (`[workflows.finding]`): look into it with an outcome, or drop it
 skills = []
-inputs = ["open_cards"]
+inputs = ["open_cards", "finding_overlap", "similar_tasks", "epic_labels"]   # the last three are about a finding and say nothing for a task
 passes = ["answer"]
 rounds = 5                       # answers a task takes before the owner is asked
 
-# Takes one finding handed to a role (see #412): reproduces it, never fixes it. `confirmed` carries the cause, the reproduction and the tasks to write;
-# `disproved` the reason; `escalate` asks the owner. Provisional: a role of its own, not the `orchestrator`; the name will be read from `findings.role`.
+# Takes one finding the orchestrator sent to be looked into (see #412): reproduces it, never fixes it and does not say where its tasks go (the orchestrator
+# did). `confirmed` carries the cause, the reproduction, the test, the reason and the tasks to write; `disproved` the reason; `escalate` asks the owner.
 [roles.triage]
 instruction = "roles/triage.md"
 models = ["claude:sonnet", "codex:terra"]
@@ -3327,6 +3327,229 @@ phase = "first"
 when = "closed"
 to = "task closed"
 
+# The workflow "finding -> tasks" (#412). Not enabled: list `finding` in the repository's `workflows`. It takes the findings of the source `command`
+# (`engine finding add`, a role's `findings`); a copy with another `starts_from` takes those of `file` or `tracker label`.
+# The role `orchestrator` decides whether a finding is looked into and where its tasks go: `investigate` (with `outcome`, `reason`, and `task`
+# for `comment on task`), `drop` (with `reason`) or `escalate`. `triage` reproduces it: `confirmed` files the tasks as the outcome says, `disproved`
+# closes the finding. The outcome is data of the arguments of `add tasks`: `standalone` is `parent = "none"`, `standalone after epic` adds
+# `blocked_by = "epic"`, `attach to epic` is `parent = "epic"`; `ask owner` is an owner item. The epic is the epic of the task the finding was seen in
+# (`origin`); a finding entered with no such task has none, and an outcome that needs one goes to the owner.
+[workflows.finding]
+prefix = "finding-"
+id_pattern = "[0-9a-f]{12}"
+works_on = "finding"
+starts_from = "command"
+takes_slot = false                           # a finding takes no slot of `queue.parallel` while it waits for the owner
+base_from = "remote"
+fetch = true
+start = "orchestrator"
+on_end = "cleanup"
+
+[workflows.finding.nodes.orchestrator]
+kind = "role"
+role = "orchestrator"
+
+[workflows.finding.nodes.triage]
+kind = "role"
+role = "triage"
+
+# `findings.outcomes`: an outcome not allowed is refused (nothing is made); one that needs the owner's yes waits for it.
+[workflows.finding.nodes."outcome gate"]
+kind = "xor"
+
+[workflows.finding.nodes."owner yes on outcome"]
+kind = "ask"
+options = ["yes", "no"]
+passes = ["yes"]
+next = "place"
+
+[workflows.finding.nodes.place]
+kind = "xor"
+
+[workflows.finding.nodes."outcome refused"]
+kind = "ask"
+options = ["stop"]
+
+[workflows.finding.nodes."owner decides place"]
+kind = "ask"
+options = ["file standalone", "stop"]
+recommended = "file standalone"
+
+[workflows.finding.nodes."add tasks: standalone"]
+kind = "action"
+do = "add tasks"
+args = { from = "triage", field = "tasks", parent = "none", placed_by = "orchestrator" }
+passes = ["ok"]
+next = "close finding: placed"
+
+[workflows.finding.nodes."add tasks: after epic"]
+kind = "action"
+do = "add tasks"
+args = { from = "triage", field = "tasks", parent = "none", blocked_by = "epic", placed_by = "orchestrator" }
+passes = ["ok"]
+next = "close finding: placed"
+
+[workflows.finding.nodes."add tasks: attach"]
+kind = "action"
+do = "add tasks"
+args = { from = "triage", field = "tasks", parent = "epic", placed_by = "orchestrator" }
+passes = ["ok"]
+next = "close finding: placed"
+
+[workflows.finding.nodes."comment on task"]
+kind = "action"
+do = "comment on task"
+args = { from = "orchestrator", facts_from = "triage" }
+passes = ["ok"]
+next = "close finding: placed"
+
+[workflows.finding.nodes."close finding: placed"]
+kind = "action"
+do = "close finding"
+args = { from = "triage" }
+passes = ["ok"]
+tags = ["closes"]
+next = "done"
+
+[workflows.finding.nodes."close finding: disproved"]
+kind = "action"
+do = "close finding"
+args = { from = "triage" }
+passes = ["ok"]
+tags = ["closes"]
+next = "done"
+
+[workflows.finding.nodes."close finding: dropped"]
+kind = "action"
+do = "close finding"
+args = { from = "orchestrator" }
+passes = ["ok"]
+tags = ["closes"]
+next = "done"
+
+[workflows.finding.nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows.finding.nodes.stopped]
+kind = "end"
+reason = "stopped"
+
+[workflows.finding.edges."orchestrator: investigate"]
+from = "orchestrator"
+to = "triage"
+when = "result == 'investigate'"
+order = 1
+
+[workflows.finding.edges."orchestrator: drop"]
+from = "orchestrator"
+to = "close finding: dropped"
+when = "result == 'drop'"
+order = 2
+
+[workflows.finding.edges."orchestrator: owner"]
+from = "orchestrator"
+to = "@owner"
+
+[workflows.finding.edges."triage: confirmed"]
+from = "triage"
+to = "outcome gate"
+when = "result == 'confirmed'"
+order = 1
+
+[workflows.finding.edges."triage: disproved"]
+from = "triage"
+to = "close finding: disproved"
+when = "result == 'disproved'"
+order = 2
+
+[workflows.finding.edges."triage: owner"]
+from = "triage"
+to = "@owner"
+
+[workflows.finding.edges."outcome gate: refused"]
+from = "outcome gate"
+to = "outcome refused"
+when = "!(data('orchestrator', 'outcome') in setting('findings.outcomes.allowed'))"
+order = 1
+
+[workflows.finding.edges."outcome gate: owner"]
+from = "outcome gate"
+to = "owner yes on outcome"
+when = "data('orchestrator', 'outcome') in setting('findings.outcomes.needs_owner')"
+order = 2
+
+[workflows.finding.edges."outcome gate: place"]
+from = "outcome gate"
+to = "place"
+
+[workflows.finding.edges."owner yes on outcome: no"]
+from = "owner yes on outcome"
+to = "stopped"
+when = "result == 'no'"
+order = 1
+
+# The outcome names where the tasks go; `ask owner` and an outcome that needs an epic when the finding has no origin task are the owner's.
+[workflows.finding.edges."place: ask owner"]
+from = "place"
+to = "owner decides place"
+when = "data('orchestrator', 'outcome') == 'ask owner'"
+order = 1
+
+[workflows.finding.edges."place: comment"]
+from = "place"
+to = "comment on task"
+when = "data('orchestrator', 'outcome') == 'comment on task'"
+order = 2
+
+[workflows.finding.edges."place: attach without epic"]
+from = "place"
+to = "owner decides place"
+when = "data('orchestrator', 'outcome') == 'attach to epic' && origin == null"
+order = 3
+
+[workflows.finding.edges."place: attach"]
+from = "place"
+to = "add tasks: attach"
+when = "data('orchestrator', 'outcome') == 'attach to epic'"
+order = 4
+
+[workflows.finding.edges."place: after epic without epic"]
+from = "place"
+to = "owner decides place"
+when = "data('orchestrator', 'outcome') == 'standalone after epic' && origin == null"
+order = 5
+
+[workflows.finding.edges."place: after epic"]
+from = "place"
+to = "add tasks: after epic"
+when = "data('orchestrator', 'outcome') == 'standalone after epic'"
+order = 6
+
+[workflows.finding.edges."place: standalone"]
+from = "place"
+to = "add tasks: standalone"
+when = "data('orchestrator', 'outcome') == 'standalone'"
+order = 7
+
+[workflows.finding.edges."place: refused"]
+from = "place"
+to = "outcome refused"
+
+[workflows.finding.edges."outcome refused: stop"]
+from = "outcome refused"
+to = "stopped"
+
+[workflows.finding.edges."owner decides place: file standalone"]
+from = "owner decides place"
+to = "add tasks: standalone"
+when = "result == 'file standalone'"
+order = 1
+
+[workflows.finding.edges."owner decides place: stop"]
+from = "owner decides place"
+to = "stopped"
+
 # What a role with `check = "walk"` walks (`repositories.<name>.walk` overrides any of them for one repository).
 [walk]
 subject_tags = { task = "@task-{number}", epic = "@epic-{number}" }   # the tag of the subject's scenarios in the feature files
@@ -3398,12 +3621,12 @@ confirm = "owner"                 # owner: the owner confirms the cards a role p
 sources = ["command"]              # where findings come from: sources of `SOURCES` that yield `finding` (`command` = `engine finding add`, `file` = the list of `file`, `tracker label` = the issues with `label`)
 label = "finding"                  # the label of the source `tracker label`: an open issue that carries it and holds a finding is entered
 file = ""                          # the Markdown list the source `file` reads: one finding per item, `file:line | what was seen | why it looks wrong`; "" = none
-role = "reviewer"                  # the role that checks a finding and proposes its outcome
+role = "orchestrator"              # informational: the role the first node of `[workflows.finding]` names (a repository that wants another edits that node)
 queue_at_once = false              # true: an entered finding is queued at once | false: it waits for the owner
 
 [repository_defaults.findings.outcomes]
-allowed = ["new task", "attach to epic", "dismiss"]   # the outcomes a finding may end in
-needs_owner = ["attach to epic"]   # the allowed outcomes that wait for the owner's yes
+allowed = ["standalone", "standalone after epic", "attach to epic", "comment on task", "ask owner"]   # the outcomes a confirmed finding may end in; the role names one, any other is refused
+needs_owner = ["attach to epic"]   # the allowed outcomes that wait for the owner's yes (a wrong attach holds the epic)
 
 [repository_defaults.live_check]
 instructions = ""                  # the file with the live check's instructions (settings repository or machine folder); "" = none

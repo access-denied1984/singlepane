@@ -305,3 +305,24 @@ def test_changed_paths_three_dot(world):
     run(repo, "checkout", "master")
     commit(repo, "later.txt")       # the base moved on: its own change is not the branch's
     assert git.changed_paths("master", "feat") == ["a/x.js"]
+
+
+def test_changed_lines_are_the_ranges_of_both_sides_of_the_hunks(world):
+    repo, origin, git = world
+    commit(repo, "f.txt", "".join(f"line {n}\n" for n in range(1, 21)))
+    run(repo, "checkout", "-b", "feat")
+    text = [f"line {n}\n" for n in range(1, 21)]
+    text[4:6] = ["five\n", "six\n", "six and a half\n"]      # lines 5-6 become three lines (5-7)
+    del text[-1]                                             # the last line goes
+    commit(repo, "f.txt", "".join(text))
+    run(repo, "checkout", "master")
+    commit(repo, "later.txt")
+    assert git.changed_lines("master", "feat", "f.txt") == [(5, 6), (5, 7), (20, 20)]
+    assert git.changed_lines("master", "feat", "a.txt") == []
+
+
+def test_changed_lines_of_a_pure_insertion_are_its_lines_in_the_head_only(world):
+    repo, origin, git = world
+    run(repo, "checkout", "-b", "feat")
+    commit(repo, "a.txt", "one\ntwo\nthree\n")
+    assert git.changed_lines("master", "feat", "a.txt") == [(2, 3)]

@@ -34,5 +34,10 @@ def test_every_verdict_is_named_in_the_instruction():
 
 def test_the_instruction_holds_the_data_of_confirmed():
     text = (ENGINE / role()["instruction"]).read_text()
-    for key in ("cause", "reproduction", "test", "outcome", "reason", "tasks", "title", "body"):
+    for key in ("cause", "reproduction", "test", "reason", "tasks", "title", "body"):
         assert f'"{key}"' in text, key
+
+
+def test_triage_does_not_choose_the_outcome():
+    """Where the tasks go is the orchestrator's: the data of `confirmed` has no `outcome`."""
+    assert '"outcome"' not in (ENGINE / role()["instruction"]).read_text()

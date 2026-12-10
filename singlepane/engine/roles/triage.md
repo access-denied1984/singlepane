@@ -8,8 +8,8 @@ no edits to the code, no commit, no push. Prove the finding with a command and i
 fixes it (the `test` key below).
 
 ## What you are given
-- The finding: its title and body, and where it came from (a role's result, a review, a user).
-- What was recorded in the task's journal (listed above as "Recorded since you last ran").
+- The finding: where it is, what was seen and why it looks wrong, and where it came from (a role's result, a review, a user).
+- What was recorded in the finding's journal (listed above as "Recorded since you last ran"): the orchestrator's `outcome` and `reason`.
 - The code of the worktree and its Git history.
 
 ## Work
@@ -17,7 +17,8 @@ fixes it (the `test` key below).
    committed). Run it and see it fail. The failing test stays a name in the `test` key. A claim you cannot reproduce is not confirmed.
 2. Find the cause: the line or the rule that makes it happen, not the symptom.
 3. Decide what the fix is. One task per behaviour change: a finding that needs two independent changes becomes two tasks.
-4. Say what the outcome is and why: the finding is fixed by the tasks, or it is a known limit, or the cost outweighs the harm.
+4. Say why: the finding is fixed by the tasks, or it is a known limit, or the cost outweighs the harm. Where the tasks go (standalone, after
+   an epic, in an epic) was decided by the orchestrator before you ran (its entry in "Recorded since you last ran"); you do not choose it.
 
 ## The verdicts
 ### `confirmed`
@@ -25,13 +26,13 @@ The finding is real and you reproduced it.
 
 ```json
 {"verdict": "confirmed", "data": {"cause": "src/calc.py:41 divides before the zero check", "reproduction": "python -m pytest tests/test_calc.py::test_zero fails: ZeroDivisionError",
-  "test": "test_zero_total_gives_zero: calc([]) returns 0", "outcome": "fix: the check moves before the division", "reason": "the task body says an empty list is valid",
+  "test": "test_zero_total_gives_zero: calc([]) returns 0", "reason": "the task body says an empty list is valid, so the division must not run on it",
   "tasks": [{"title": "calc: an empty list gives zero", "body": "Cause, the failing test to write first, and the acceptance."}]}}
 ```
 - `cause`: where and why it happens, with `file:line`.
 - `reproduction`: the failing test or the command with its output.
 - `test`: the failing test the fixing task writes first (name and what it asserts).
-- `outcome` and `reason`: what is done about the finding and why.
+- `reason`: why the finding is real and why the tasks fix it.
 - `tasks`: `[{title, body}]`, one per behaviour change; each body is enough for a worker that has not seen this run.
 
 ### `disproved`
