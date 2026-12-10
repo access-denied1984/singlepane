@@ -6,9 +6,9 @@ import pytest
 from vataga.engine import model_rules, providers, run, settings, settings_view
 from vataga.engine.journal import Journal
 
-from .test_model_rules_apply import load, rule
-from .test_run import LOADED, NUMBER, REPOSITORY, SCRIPT, build, drive, journal
-from .test_settings_view import store
+from tests.engine.test_model_rules_apply import load, rule
+from tests.engine.test_run import LOADED, NUMBER, REPOSITORY, SCRIPT, build, drive, journal
+from tests.engine.test_settings_view import store
 
 T0 = datetime(2026, 12, 4, 11, 59, tzinfo=timezone.utc)       # `hour == 11` is true now, false a minute later
 RULE = rule('when = "hour == 11"\naction = "prepend"\nmodels = ["codex:terra"]\nhold = 300')
