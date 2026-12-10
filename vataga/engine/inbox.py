@@ -17,7 +17,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from . import agents, api_json, epics, pin, refs, run
+from . import agents, api_json, epics, orphans, pin, refs, run
 from . import entries as entries_module
 from .per import PER
 from .rounds import begun, last_ended, stopped_round
@@ -688,6 +688,26 @@ def stop_task(engine, ref):
         else:
             journal.append({"action": STOP, "aborted": [], "reason": "stopped by the owner", "source": "owner"})
     daemon.wake(engine.state, ref.text())
+
+
+def orphaned_handles(engine, ref):
+    """The handles of the task's unfinished processes now (what a daemon found at its start, to be stopped as orphans)."""
+    entries = journal_of(engine, ref).read()
+    return [h["handle"] for h in run.running_handles(entries[last_ended(entries) + 1:])]
+
+
+def stop_orphaned(engine, ref, only=None):
+    """The stop of a task whose daemon was gone longer than `daemon.orphan_grace`, as `stop_task` writes it but from the engine: one
+    `stopping` entry (the reason `daemon gone`) listing every unfinished process handle. Whether it was written: nothing is, when no
+    process is unfinished or a stop is recorded already. With `only`, just the handles named there (those found at the daemon's start)."""
+    journal = journal_of(engine, ref)
+    with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
+        entries = journal.read()
+        live = entries[last_ended(entries) + 1:]
+        if run.stopping_of(entries) or any(e.get("action") == STOP for e in live) or not (handles := [h for h in run.running_handles(live) if only is None or h["handle"] in only]):
+            return False
+        journal.append({"stopping": handles, "source": "engine", "reason": orphans.REASON})
+    return True
 
 
 def restartable(engine, ref, entries):

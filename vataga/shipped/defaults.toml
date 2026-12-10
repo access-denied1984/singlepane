@@ -78,6 +78,7 @@ watch_interval = 2               # the agents' exits, the owner's answers and th
 failures = 3                     # the same step failing this many times in a row: an inbox entry, no more tries
 lock_wait = 600                  # seconds a merge into a target waits for the integration lock another merge holds; then the step is `locked` and tried at the next poll
 stop_grace = 10                  # seconds a Stop waits after SIGTERM before it sends SIGKILL to what still runs
+orphan_grace = 600               # seconds the runs of a gone daemon go on (a restart within it recovers them); then they are stopped and journalled `daemon gone`; 0 = at once
 launch_wait = 30                 # seconds a started process waits for the engine to record it (its `go` file) before it exits 125 without running the command
 launch_grace = 5                 # seconds after `launch_wait` a run with no recorded pid still counts as running (the Stop waits them out)
 setup_timeout = 600              # seconds the step `setup` may run; then its process group is killed and the step fails

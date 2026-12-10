@@ -405,8 +405,19 @@ cannot be read leaves the ownership `unknown` (nothing is signalled, the task sh
 
 A run started before this version has no token. It is not signalled: the Stop waits for its leader to end, then keeps it
 `unknown` until the service cgroup (`/sys/fs/cgroup/<ControlGroup>/cgroup.procs`, the daemon runs as a systemd user service
-with `KillMode=process`) holds only the daemon and processes carrying a token. Without a readable service cgroup (not under
+with `KillMode=process`) holds only the daemon, the orphan watcher (marked `VATAGA_WATCHER`) and processes carrying a token. Without a readable service cgroup (not under
 systemd) such a run stays `unknown` until the owner restarts the machine or stops its processes by hand.
+
+## A daemon stopped for good leaves nothing running
+
+`daemon.orphan_grace` (seconds, shipped 600): the unit runs with `KillMode=process`, so a restart finds its agents and checks and
+recovers them. When no daemon is back after the grace, the runs (found by their run token) get SIGTERM, SIGKILL after
+`daemon.stop_grace`, and each journal gets the entry a Stop writes with `source = "engine"` and the reason `daemon gone`. Two things
+do it: a small watcher process (`vataga/engine/orphans.py`) the daemon starts in a session of its own, so that stopping the unit
+leaves it running; it reads the daemon's heartbeat (`daemon/alive` in the state folder, written every tick and at the end) while no
+daemon holds the lock, and only signals; and the next daemon start, which finds the heartbeat older than the grace and writes the
+`stopping` and stop entries of every unfinished run. A restart within the grace changes nothing. With `0` the runs are stopped as
+soon as the daemon is gone, so a restart (`Restart=on-failure`, an update) stops them too.
 
 ## `provider_groups` and `model_rules`: edit a role's models by a condition
 
