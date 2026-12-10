@@ -1261,6 +1261,62 @@
         }
       }
     },
+    "provider_groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": "A named set of providers: every member is a key of `providers`."
+      }
+    },
+    "model_rules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "when": {
+            "type": "string",
+            "minLength": 1
+          },
+          "roles": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The roles the rule edits, or [\"*\"] for every role."
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "replace",
+              "prepend",
+              "append",
+              "remove"
+            ]
+          },
+          "models": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The `provider:model` entries the action works on."
+          },
+          "order": {
+            "type": "integer"
+          }
+        }
+      }
+    },
     "inbox": {
       "type": "object",
       "additionalProperties": false,

@@ -48,6 +48,17 @@ def _on_credits(recorded, provider):
     return bool(credits is not None and credits.out_of_plan and credits.has_credits and not credits.spend_control_reached)
 
 
+def _group_used(pick):
+    def read(recorded, group, window):
+        values = [value for member in recorded.loaded.value(f"provider_groups.{group}", []) if (value := _used(recorded, member, window)) is not None]
+        return pick(values) if values else None
+    return read
+
+
+def _average(values):
+    return (2 * sum(values) + len(values)) // (2 * len(values))         # rounded half up
+
+
 @dataclass(frozen=True)
 class ChoiceFact:
     name: str
@@ -67,6 +78,9 @@ CHOICE_FACTS = dict([
     _fact("weekday", "string", (), lambda recorded: WEEKDAYS[recorded.now_.astimezone(timezone.utc).weekday()]),
     _fact("has_reading", "bool", ("provider",), lambda recorded, provider: recorded.windows(provider) is not None),
     _fact("used", "int", ("provider", "window"), _used),
+    _fact("used_min", "int", ("group", "window"), _group_used(min)),
+    _fact("used_avg", "int", ("group", "window"), _group_used(_average)),
+    _fact("used_max", "int", ("group", "window"), _group_used(max)),
     _fact("open", "bool", ("provider",), lambda recorded, provider: recorded.verdict(provider)),
     _fact("on_credits", "bool", ("provider",), _on_credits),
     _fact("credits_allowed", "bool", ("provider",),

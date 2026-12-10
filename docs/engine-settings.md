@@ -408,6 +408,25 @@ A run started before this version has no token. It is not signalled: the Stop wa
 with `KillMode=process`) holds only the daemon and processes carrying a token. Without a readable service cgroup (not under
 systemd) such a run stays `unknown` until the owner restarts the machine or stops its processes by hand.
 
+## `provider_groups` and `model_rules`: edit a role's models by a condition
+
+Shipped: no groups, no rules, so every choice is as without them. Both are refused at load, naming the path and the key.
+
+- `provider_groups.<name>`: a list of providers; every member is a key of `providers`.
+- `model_rules.<name>`: `when` (a condition, default `"true"`), `roles` (role names or `["*"]`, default every role), `action` (required: `replace`, `prepend`, `append` or `remove`), `models` (required: `provider:model` entries) and `order` (default `0`; rules apply in `order`, ties by name).
+
+`when` is the engine's CEL (single-quoted strings) over the `choice` scope and must be bool; a workflow fact such as `checks` is refused. The facts read only recorded readings, never a reader: `role`, `hour`, `weekday` (UTC), `has_reading(p)`, `used(p, w)`, `used_min(g, w)`, `used_avg(g, w)`, `used_max(g, w)`, `open(p)`, `on_credits(p)`, `credits_allowed(p)`; `p` is a provider, `g` a group, `w` is `'five_hour'` or `'week'`. `used*` is null when no member has a reading: `<`, `>`, `<=`, `>=` and `== n` are then false, so guard with `has_reading('p') && ...` when that matters.
+
+```toml
+[provider_groups]
+team = ["claude-personal", "codex"]
+
+[model_rules.spare-codex]
+when = "used_max('team', 'week') > 80"
+action = "remove"
+models = ["codex:terra"]
+```
+
 ## Check by hand
 
 A second daemon on a temporary machine folder, free ports and `telegram.via = "none"` (no repositories) answers the

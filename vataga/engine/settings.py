@@ -335,6 +335,14 @@ SPEC = Table({
         }),
     })),
     "models": Table({"banned": Leaf("list", empty=True)}),          # provider:model never used
+    "provider_groups": Each(Leaf("list", description="A named set of providers: every member is a key of `providers`.")),
+    "model_rules": Each(Table({
+        "when": _text(),                                # a condition of the `choice` scope (bool); unset: `true`
+        "roles": Leaf("list", description="The roles the rule edits, or [\"*\"] for every role."),
+        "action": _text(enum=("replace", "prepend", "append", "remove")),
+        "models": Leaf("list", description="The `provider:model` entries the action works on."),
+        "order": Leaf("int"),                           # evaluation order; ties by rule name
+    })),
     "inbox": Table({"actions": Leaf("list", empty=True), "answer_wait": Leaf("int", minimum=1),         # what the owner may do with every inbox entry
                     "custom_option_action": Leaf("str", description="What the button of an option of an ask that is no question answers with; the option goes as the owner's text."),
                     "option_id": Leaf("str", description="The pattern (a regular expression, matched whole) an option id of a role's structured question must match."),
@@ -1028,6 +1036,8 @@ class Settings:
                 if provider not in providers:
                     self.fail(path, f"{model!r}: unknown provider {provider!r} (known: {', '.join(providers)})")
         roles = self.names("roles")
+        from . import model_rules
+        model_rules.check(self)
         for step in self.value("report.review_steps", []):
             if step not in roles:
                 self.fail("report.review_steps", f"names {step!r}, which is not a role")
