@@ -23,7 +23,7 @@ from .entries import closing_token, token_of
 from .fact_registry import fact
 from .per import PER, entry_value
 from .replay import Live, replay, role_of  # noqa: F401  (Live is re-exported)
-from .rounds import NOTHING, begun, last_ended, stopping_of
+from .rounds import NOTHING, begun, last_ended, restart_cut, stopping_of
 from .vocabulary import HELD
 
 OWNER = "@owner"
@@ -85,6 +85,7 @@ def current_round(scheme, facts, journal):
     """`(the entries of the round now, the End when no round is to start)`: after an `ended` a scheme with `again_when` starts a new
     round only when that fact is not the value the last round worked on; `starts_when` gates the start of a round only."""
     journal = [x for x in journal if isinstance(x, dict)]      # a torn entry is no entry
+    journal = journal[restart_cut(journal):]      # the owner's restart of a stopped task: the rounds before it are history
     last = last_ended(journal)
     ended = journal[last] if last >= 0 and scheme.again_when else None
     entries = journal[last + 1:] if ended else journal

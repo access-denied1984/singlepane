@@ -2130,10 +2130,45 @@ def running_refs(loaded, state, engines):
     return found
 
 
+def owner_action(engine, ref, path, direct, doing):
+    """An owner's action on a task: `POST path` to the running daemon's local listener, else `direct(engine, ref)` on the state."""
+    from .engine import api, daemon
+    if daemon.running(engine.state):
+        try:
+            api.ask_local(engine.loaded, path, {"ref": ref.text()})
+            return
+        except api.LocalRefused:
+            raise
+        except OSError as error:
+            print(f"engine: the daemon is running but does not answer ({error}): {doing} {ref.text()} on the state", file=sys.stderr)
+    direct(engine, ref)
+
+
+def run_engine_restart(args):
+    """`engine restart <reference>`: the owner starts a task that ended by their stop again, through the running daemon's local listener,
+    else `inbox.restart_task` on the state. Exit 1 naming the reference when its last round did not end by the stop."""
+    from .engine import api, inbox, settings
+    from .ports.tracker import TrackerError
+    try:
+        engine, ref = engine_of(args)
+        if engine is None:
+            return 2
+        try:
+            owner_action(engine, ref, "/api/task/restart", inbox.restart_task, "restarting")
+        except (inbox.AnswerError, api.LocalRefused) as error:
+            print(f"engine: {ref.text()}: {error}", file=sys.stderr)
+            return 1
+    except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    print(f"restarted {ref.text()}")
+    return 0
+
+
 def run_engine_stop(args):
     """`engine stop <reference>` / `engine stop --all`: the owner's stop of a running task, through the running daemon's local listener, else
     `inbox.stop_task` on the state. One line per stopped reference; exit 1 naming the reference on a refusal."""
-    from .engine import api, daemon, inbox, settings
+    from .engine import api, inbox, settings
     from .ports.tracker import TrackerError
     if bool(args.reference) == bool(args.all):
         print("engine: name one reference, or --all", file=sys.stderr)
@@ -2150,18 +2185,7 @@ def run_engine_stop(args):
             wanted = [(engine, ref)]
         for engine, ref in wanted:
             try:
-                asked = False
-                if daemon.running(engine.state):
-                    try:
-                        api.ask_local(engine.loaded, "/api/task/stop", {"ref": ref.text()})
-                        asked = True
-                    except api.LocalRefused:
-                        raise
-                    except OSError as error:
-                        print(f"engine: the daemon is running but does not answer ({error}): stopping {ref.text()} on the state",
-                              file=sys.stderr)
-                if not asked:
-                    inbox.stop_task(engine, ref)
+                owner_action(engine, ref, "/api/task/stop", inbox.stop_task, "stopping")
             except (inbox.AnswerError, api.LocalRefused) as error:
                 print(f"engine: {ref.text()}: {error}", file=sys.stderr)
                 code = 1
@@ -2423,6 +2447,8 @@ def run_engine_command(args):
             return run_engine_repin(args)
         if args.action == "stop":
             return run_engine_stop(args)
+        if args.action == "restart":
+            return run_engine_restart(args)
         if args.action == "finding":
             return run_engine_finding(args)
         if args.action == "chat":
@@ -2653,6 +2679,8 @@ def run(argv=None):
     eng_stop = eng_actions.add_parser("stop", help="stop a task's running agent or check (or every running one with --all)")
     eng_stop.add_argument("reference", nargs="?", default=None, metavar="REPOSITORY#TASK")
     eng_stop.add_argument("--all", action="store_true", help="every reference with a running agent or check")
+    eng_restart = eng_actions.add_parser("restart", help="start a task that ended by the owner's stop again, from its first node")
+    eng_restart.add_argument("reference", metavar="REPOSITORY#TASK")
     eng_finding = eng_actions.add_parser("finding", help="findings: add one (`finding add`), entered once; the workflow of the settings starts on it")
     eng_finding.add_argument("finding_action", choices=["add"])
     eng_finding.add_argument("repository")

@@ -148,6 +148,7 @@
   "queue.schedule": "Окна расписания: {windows}",
   "button.answer": "Ответить",
   "button.stop": "Остановить",
+  "button.restart": "Запустить снова",
   "button.top": "В начало",
   "task.stop_confirm": "Остановить задачу?",
   "page.task": "Задача",

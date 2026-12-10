@@ -148,6 +148,7 @@
   "queue.schedule": "Schedule windows: {windows}",
   "button.answer": "Answer",
   "button.stop": "Stop",
+  "button.restart": "Start again",
   "button.top": "Move to top",
   "task.stop_confirm": "Stop this task?",
   "page.task": "Task",
