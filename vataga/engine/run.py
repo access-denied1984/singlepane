@@ -47,7 +47,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, checks, epics, guard, inputs, probe, processes, providers, refs, settings, settings_view, skills, targets
+from . import agents, checks, epics, guard, inputs, model_rules, probe, processes, providers, refs, settings, settings_view, skills, targets
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
@@ -180,7 +180,7 @@ class Ctx:
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
         self.works = works_on_of(engine, ref)
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
-        self.rules = ()
+        self.rules, self.commits = (), ()
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
         self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
         self.via = ""       # the interrupt the step being run is an excursion for
@@ -1384,7 +1384,7 @@ def role_ready(ctx, step):
     if isinstance(pick, providers.Wait):
         until = f"; reopens {providers.when(pick.until)}" if pick.until else ""
         return Pending("no model is open: " + "; ".join(pick.reasons) + until)
-    ctx.model, ctx.rules = pick.model, pick.rules
+    ctx.model, ctx.rules, ctx.commits = pick.model, pick.rules, pick.commits
     return skills_missing(ctx, step)
 
 
@@ -1483,6 +1483,7 @@ def role_run(ctx, step):
                         **({"snapshot": snapshot} if snapshot else {}),
                         **({"check": role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
                         **({"per": bound} if bound else {})})        # known before the agent exists
+    model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:
         ctx.agent.start(role, ctx.model, folder, prompt,
                         ctx.loaded.value(f"roles.{role}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
