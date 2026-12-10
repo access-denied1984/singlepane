@@ -137,6 +137,7 @@ class Facts:
     url: str = ""                # where to see it
     mention: "Mention | None" = None    # the comment a mention reference is about (None once it is deleted)
     finding: str = ""           # the text form of the finding a finding reference is about (findings.text)
+    remainder: str = ""         # the text of the remainder a remainder reference is about
     target: str = ""            # the repository's target for this task: the branch its step `branch` journalled ("": not resolved yet, or not read)
     checkout_busy: bool = False     # the checkout a local merge updates is not on the target or has changes (read only for a workflow with a step that waits on it)
     changed_paths: tuple = ()       # the paths the head changes against the base (`git diff --name-only base...head`; read only for a workflow whose expressions name `touched`)

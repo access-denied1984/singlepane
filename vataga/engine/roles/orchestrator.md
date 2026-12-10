@@ -33,6 +33,13 @@ whatever you answer, so do not weigh it.
 Otherwise answer by the spec and the code; a technical doubt is not a reason to escalate.
 An answer of the owner in what was recorded is the decision: pass it on as your `answer`, option and text unchanged.
 
+## What you do not do
+You do not widen the task. When the answer is "that is a different piece of work" - something the task's contract does not hold and the worker must not
+do here - the worker is told to leave it, and the work is not lost: add it to the same answer as `remainder`, a few lines of text that say what is left
+and why. The engine enters it once as a card of its own workflow, and the asker gets your answer at once. Before you write one, read the block
+`open_cards`: it lists the open cards of the task's epic and the remainders still waiting there; do not write a remainder an open card or a waiting
+remainder already covers.
+
 ## The answer
 Finish with the verdict `answer` and the data:
 
@@ -42,6 +49,7 @@ Finish with the verdict `answer` and the data:
 - `option`: the id of the option you chose among the role's options; at a round limit `one more round`, `accept` or `stop`. Without it the work goes on.
 - `reason`: why, with `file:line` or the line of the spec.
 - `text`: what the role does next, written to the role: it is what the role reads in its next run.
+- `remainder` (optional): work left over outside the task, as above; the role does not do it.
 
 ## The escalation
 Finish with the verdict `escalate`; the owner sees your analysis and answers with one tap:

@@ -48,6 +48,7 @@ UNEXPOSED = {
     "subject": "an object (the task or the epic the reference works on)",
     "mention": "an object (the comment a mention reference is about)",
     "finding": "the text of the finding record (location, what was seen, why, status): what a role is told, not a value a condition decides on",
+    "remainder": "the text a role is told about a remainder, not a value a condition decides on",
     "threads": "a tuple of thread objects; the fact `threads` is its digest",
     "members_in": "a tuple of numbers of the tasks delivered into an epic's branch; no list<int> type",
     "members_pending": "a tuple of numbers; the fact `members_not_ready` is its scalar projection",

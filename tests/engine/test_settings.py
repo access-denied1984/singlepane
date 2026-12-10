@@ -694,7 +694,7 @@ def test_an_unknown_input_stops_loading_with_the_key(tmp_path):
 def test_the_architect_role_is_shipped_with_its_check_and_inputs():
     loaded = settings.load(None, Path("/nonexistent/machine.toml"))
     assert loaded.value("roles.architect.instruction") == "roles/architect.md"
-    assert loaded.value("roles.architect.verdicts") == ["split", "refuse", "invalid result"]
-    assert loaded.value("roles.architect.passes") == ["split", "refuse"]
+    assert loaded.value("roles.architect.verdicts") == ["split", "remainder", "refuse", "invalid result"]
+    assert loaded.value("roles.architect.passes") == ["split", "remainder", "refuse"]
     assert (loaded.value("roles.architect.check"), loaded.value("roles.architect.inputs"), loaded.value("roles.architect.rounds")) == ("cards", ["open_cards"], 3)
     assert loaded.value("roles.architect.writes_code") is False

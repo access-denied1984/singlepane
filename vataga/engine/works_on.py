@@ -9,7 +9,7 @@ The engine knows no workflow by name: a workflow's settings pick one of each.
 from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
-from . import epics, findings, queue_tree, targets
+from . import epics, findings, queue_tree, remainders, targets
 from .flow import tagged
 from .journal import Journal
 from .ports import Facts, IncompleteRead, read_facts
@@ -475,6 +475,23 @@ def finding_fingerprint(facts):
     return (facts.closed, facts.finding)
 
 
+# ---- a remainder
+
+def remainder_facts(engine, ref, entries):
+    """The facts of remainder `ref`: the record its journal holds (ValueError when it holds none: nothing is decided on it)."""
+    found = remainders.record_of(entries)
+    return Facts(task=None, head=None, base=engine.loaded.value(f"repositories.{engine.repository}.base"), pr=None, checks="none", closed=False,
+                 title=found.text.strip().splitlines()[0], remainder=found.text, origin=found.task, origin_epic=found.epic if found.epic_read else None)
+
+
+def remainder_describe(engine, facts):
+    return f"Remainder of task #{facts.origin}:\n{facts.remainder}"
+
+
+def remainder_fingerprint(facts):
+    return (facts.closed, facts.remainder)
+
+
 def pr_branch(engine, facts):
     """The branch of a PR of mine; a colleague's PR has none (it is read at exactly its head in a detached worktree)."""
     pr = engine.host.pr(facts.pr)
@@ -488,7 +505,8 @@ WORKS_ON = {"task": WorksOn(task_facts, task_describe, lambda engine, facts: eng
                             branchless_target=True, subject=subject_of, set_status=epic_status, close=epic_close),
             "pr": WorksOn(pr_facts, pr_describe, pr_branch, pr_fingerprint, needs_host=("threads", "reviews_by")),
             "mention": WorksOn(mention_facts, mention_describe, lambda engine, facts: None, mention_fingerprint),
-            "finding": WorksOn(finding_facts, finding_describe, lambda engine, facts: None, finding_fingerprint)}
+            "finding": WorksOn(finding_facts, finding_describe, lambda engine, facts: None, finding_fingerprint),
+            "remainder": WorksOn(remainder_facts, remainder_describe, lambda engine, facts: None, remainder_fingerprint)}
 SOURCES = {"tracker queue": Source("task", tracker_queue, True), "epics": Source("epic", epics_in_queue, True), "our PRs": Source("pr", our_prs), "PRs to review": Source("pr", prs_to_review),
            "mentions": Source("mention", mentions_of_me), "command": Source("finding", findings.of_command), "file": Source("finding", findings.of_file),
-           "tracker label": Source("finding", findings.of_label)}
+           "tracker label": Source("finding", findings.of_label), "remainders": Source("remainder", remainders.of_journals)}

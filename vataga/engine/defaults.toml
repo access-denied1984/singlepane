@@ -260,18 +260,18 @@ tail_lines = 40                                 # lines of a failed check comman
 passes = ["pass"]
 rounds = 3
 
-# Cuts one card that holds several independent mechanisms into parts, or refuses when the card fits one cycle (`[workflows.task]` sends a worker's `split` here;
+# Cuts one card that holds several independent mechanisms into parts, or turns a remainder into cards, or refuses when the card fits one cycle (`[workflows.task]` sends a worker's `split` here;
 # `cards.confirm` says whether the owner confirms the parts). Writes nothing: `split` carries the parts (`data.tasks`), `refuse` the reason (`data.reason`).
 [roles.architect]
 instruction = "roles/architect.md"
 models = ["claude:sonnet", "codex:terra"]
 effort = "medium"
 writes_code = false
-verdicts = ["split", "refuse", "invalid result"]   # the last is the check's: an answer that does not keep to the shape of the parts
+verdicts = ["split", "remainder", "refuse", "invalid result"]   # `remainder` is for `[workflows.remainder]`; the last is the check's: an answer that does not keep to the shape of the parts
 skills = []
 inputs = ["open_cards"]
 check = "cards"                                  # the result check (checks.py)
-passes = ["split", "refuse"]
+passes = ["split", "remainder", "refuse"]
 rounds = 3                                       # answers a card takes before the owner is asked
 
 [roles."pr reviewer"]
@@ -3615,6 +3615,111 @@ order = 1
 [workflows.finding.edges."owner decides place: stop"]
 from = "owner decides place"
 to = "stopped"
+
+# The workflow "remainder -> cards" (B2). Not enabled: list `remainder` in the repository's `workflows`. A role's `remainder` (work left over outside its task,
+# in the data of any answer; the answer itself goes on to the asker at once) is entered once as a reference of this workflow. The architect cuts it into
+# cards (`remainder`, the cards in `data.tasks`) or refuses it (`refuse`, `data.reason`). With `cards.confirm = "owner"` the owner is shown the cards first.
+# Each card is made in the epic of the task the remainder came from (standalone when it has none, or the epic is closed), blocked by that task.
+[workflows.remainder]
+prefix = "remainder-"
+id_pattern = "[0-9a-f]{12}"
+works_on = "remainder"
+starts_from = "remainders"
+folder = "remainder-{id}"
+base_from = "remote"
+fetch = true
+start = "architect"
+on_end = "cleanup"
+
+[workflows.remainder.nodes.architect]
+kind = "role"
+role = "architect"
+on_limit = "architect: round limit"
+
+[workflows.remainder.nodes."architect: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
+recommended = "one more round"
+
+[workflows.remainder.nodes."owner yes on cards"]
+kind = "ask"
+options = ["yes", "no"]
+shows = "tasks"                  # the cards the architect proposed, one line each
+
+[workflows.remainder.nodes."add tasks"]
+kind = "action"
+do = "add tasks"
+args = { from = "architect", field = "tasks", parent = "epic", blocked_by = "source" }
+passes = ["ok", "none"]
+next = "done"
+
+[workflows.remainder.nodes.done]
+kind = "end"
+reason = "done"
+
+[workflows.remainder.nodes.refused]
+kind = "end"
+reason = "refused"
+
+[workflows.remainder.edges."architect: remainder: owner"]
+from = "architect"
+to = "owner yes on cards"
+when = "result == 'remainder' && setting('cards.confirm') == 'owner'"
+order = 0
+
+[workflows.remainder.edges."architect: remainder"]
+from = "architect"
+to = "add tasks"
+when = "result == 'remainder'"
+order = 1
+
+[workflows.remainder.edges."architect: refuse"]
+from = "architect"
+to = "refused"
+when = "result == 'refuse'"
+order = 2
+
+# An answer that is not valid: the architect once more, over its rounds the owner.
+[workflows.remainder.edges."architect: again"]
+from = "architect"
+to = "architect"
+return = true
+
+[workflows.remainder.edges."architect: round limit: one more round"]
+from = "architect: round limit"
+to = "architect"
+when = "result == 'one more round'"
+order = 1
+
+[workflows.remainder.edges."architect: round limit: stop"]
+from = "architect: round limit"
+to = "refused"
+when = "result == 'stop'"
+order = 2
+
+[workflows.remainder.edges."architect: round limit: owner"]
+from = "architect: round limit"
+to = "@owner"
+
+[workflows.remainder.edges."owner yes on cards: yes"]
+from = "owner yes on cards"
+to = "add tasks"
+when = "result == 'yes'"
+order = 1
+
+[workflows.remainder.edges."owner yes on cards: no"]
+from = "owner yes on cards"
+to = "refused"
+when = "result == 'no'"
+order = 2
+
+[workflows.remainder.edges."owner yes on cards: owner"]
+from = "owner yes on cards"
+to = "@owner"
+
+[workflows.remainder.edges."add tasks: owner"]
+from = "add tasks"
+to = "@owner"
 
 # What a role with `check = "walk"` walks (`repositories.<name>.walk` overrides any of them for one repository).
 [walk]
