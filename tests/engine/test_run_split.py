@@ -164,3 +164,15 @@ def test_github_refuses_free_text_before_the_request():
     with pytest.raises(Exception):
         tracker.close(162, "split into #100, #101")
     assert [w for w in replay.writes if w[0] == "PATCH"] == []
+
+
+def test_a_part_keeps_its_result_as_the_first_body_line():
+    entries = [{"result": "split", "source": "role", "step": "architect", "data": {"tasks": [
+        {"title": "a", "body": "Do a.", "result": "a works"}, {"title": "b", "body": "", "result": "b works", "needs": [0]}]}}]
+    assert run.split_tasks(entries) == [{"title": "a", "body": "Result: a works\n\nDo a.", "needs": []},
+                                        {"title": "b", "body": "Result: b works", "needs": [0]}]
+
+
+def test_task_local_still_splits_from_the_workers_list():
+    entries = [{"result": "split", "data": {"tasks": ["a", {"title": "b", "body": "B", "needs": [0]}]}}]
+    assert run.split_tasks(entries) == [{"title": "a", "body": "", "needs": []}, {"title": "b", "body": "B", "needs": [0]}]

@@ -5,6 +5,6 @@ check), `SETTINGS` (its table, named as the check: `name: (kind, empty, descript
 `refusal(ctx, selection)` (the reasons not to start; `[]` starts), `prompt(ctx, selection, last_checks, tail_lines)`,
 `record(selection, mask)` (what the start journals) and `problems(verdict, data, record)`. The engine calls these, never a module by name.
 """
-from . import walk
+from . import cards_check, walk
 
-CHECKS = {walk.NAME: walk}
+CHECKS = {walk.NAME: walk, cards_check.NAME: cards_check}

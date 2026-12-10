@@ -238,23 +238,23 @@ def test_the_history_of_the_orchestrator_starts_after_its_last_run():
 
 # ---- any role of the settings may answer (#646)
 
-ARCHITECT = ('[repositories.demo.questions]\nanswered_by = "architect"\n[roles.architect]\ninstruction = "roles/orchestrator.md"\n'
+ADVISOR = ('[repositories.demo.questions]\nanswered_by = "advisor"\n[roles.advisor]\ninstruction = "roles/orchestrator.md"\n'
              'models = ["claude:sonnet"]\neffort = "medium"\nwrites_code = false\nverdicts = ["answer", "escalate"]\npasses = ["answer"]\nrounds = 5\n')
 
 
 def test_another_role_answers_the_questions_of_a_task(tmp_path):
-    script = {"worker": [("ask_owner", QUESTION), ("done", {})], "architect": [("answer", ANSWER)], "reviewer": [("go", {})]}
-    world, agent, engine = orchestrated(tmp_path, script, ARCHITECT)
+    script = {"worker": [("ask_owner", QUESTION), ("done", {})], "advisor": [("answer", ANSWER)], "reviewer": [("go", {})]}
+    world, agent, engine = orchestrated(tmp_path, script, ADVISOR)
     until(engine, tmp_path, lambda d: isinstance(d, Step) and d.name == "reviewer")
-    assert roles(agent)[:3] == ["worker", "architect", "worker"] and asked(tmp_path) == []
+    assert roles(agent)[:3] == ["worker", "advisor", "worker"] and asked(tmp_path) == []
     found = [e for e in entries(tmp_path) if e.get("step") == "orchestrator" and "result" in e]
-    assert [(e["result"], e["source"], e["role"]) for e in found] == [("answer", "architect", "architect")]
+    assert [(e["result"], e["source"], e["role"]) for e in found] == [("answer", "advisor", "advisor")]
     assert "Cache it, keyed by the arguments." in agent.started[2]["prompt"]
 
 
 def test_the_report_counts_the_answers_by_the_role_the_source_carries():
     at = "2026-12-07T10:00:00+00:00"
-    found = report.week({"a/b#1": [{"step": "orchestrator", "role": "architect", "result": "answer", "source": "architect", "at": at},
+    found = report.week({"a/b#1": [{"step": "orchestrator", "role": "advisor", "result": "answer", "source": "advisor", "at": at},
                                    {"step": "worker", "role": "worker", "result": "done", "source": "role", "at": at},
                                    {"step": "worker", "result": "retry", "source": "owner", "at": at}]}, "2026-W50", timezone.utc)
     assert found["orchestrator_answers"] == 1 and found["owner_answers"] == 1

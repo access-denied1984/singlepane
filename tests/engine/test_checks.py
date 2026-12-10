@@ -47,8 +47,8 @@ def started(tmp_path, body, answer):
 
 def test_the_shipped_registry_names_the_walk_check_for_qa_only(tmp_path):
     loaded = prompt.load(tmp_path)
-    assert set(checks.CHECKS) == {"walk"}
-    assert [r for r in loaded.names("roles") if loaded.value(f"roles.{r}.check")] == ["qa"]
+    assert set(checks.CHECKS) == {"walk", "cards"}
+    assert [r for r in loaded.names("roles") if loaded.value(f"roles.{r}.check")] == ["qa", "architect"]
 
 
 def test_a_role_with_a_check_that_is_not_in_the_registry_is_refused(tmp_path):
