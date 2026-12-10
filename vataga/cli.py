@@ -2150,9 +2150,17 @@ def run_engine_stop(args):
             wanted = [(engine, ref)]
         for engine, ref in wanted:
             try:
+                asked = False
                 if daemon.running(engine.state):
-                    api.post_local(engine.loaded, "/api/task/stop", {"ref": ref.text()})
-                else:
+                    try:
+                        api.ask_local(engine.loaded, "/api/task/stop", {"ref": ref.text()})
+                        asked = True
+                    except api.LocalRefused:
+                        raise
+                    except OSError as error:
+                        print(f"engine: the daemon is running but does not answer ({error}): stopping {ref.text()} on the state",
+                              file=sys.stderr)
+                if not asked:
                     inbox.stop_task(engine, ref)
             except (inbox.AnswerError, api.LocalRefused) as error:
                 print(f"engine: {ref.text()}: {error}", file=sys.stderr)

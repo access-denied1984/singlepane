@@ -412,11 +412,6 @@ def ask_local(loaded, path, body=None):
         raise OSError(f"the daemon's answer to {path} is not JSON: {error}") from None
 
 
-def post_local(loaded, path, body):
-    """`POST path` with the JSON `body` to the running daemon's local listener (`ask_local`)."""
-    return ask_local(loaded, path, body)
-
-
 def look(loaded, machine_folder, lang=None):
     """The `GET /api/look` answer (C2): the theme, the look settings and the strings of the language in force."""
     available = look_files.tables(machine_folder)

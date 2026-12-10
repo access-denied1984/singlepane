@@ -27,7 +27,7 @@ def use(monkeypatch, engine, running):
     monkeypatch.setattr(cli, "engines_of", lambda args: (LOADED, engine.state, {"a/b": engine}))
     monkeypatch.setattr(daemon, "running", lambda state: running)
     asked = []
-    monkeypatch.setattr(api, "post_local", lambda loaded, path, body: asked.append((path, body)) or {"ok": True})
+    monkeypatch.setattr(api, "ask_local", lambda loaded, path, body: asked.append((path, body)) or {"ok": True})
     return asked
 
 
@@ -82,7 +82,7 @@ def test_refusal_through_daemon_exit_1_names_ref(tmp_path, monkeypatch, capsys):
 
     def refuse(loaded, path, body):
         raise api.LocalRefused("already stopping")
-    monkeypatch.setattr(api, "post_local", refuse)
+    monkeypatch.setattr(api, "ask_local", refuse)
     assert cli.run(["engine", "stop", "a/b#3"]) == 1
     assert "a/b#3" in capsys.readouterr().err
 
@@ -100,3 +100,15 @@ def test_help_lists_stop():
     assert done.returncode == 0 and "stop" in done.stdout
     sub = subprocess.run([sys.executable, "-I", "-c", entry, "engine", "stop", "--help"], capture_output=True, text=True, timeout=60)
     assert sub.returncode == 0 and "--all" in sub.stdout
+
+
+def test_unanswering_daemon_falls_back_to_state_for_each(tmp_path, monkeypatch, capsys):
+    engine = world(tmp_path, {1: RUNNING, 3: RUNNING})
+    use(monkeypatch, engine, True)
+
+    def silent(loaded, path, body=None):
+        raise OSError("connection refused")
+    monkeypatch.setattr(api, "ask_local", silent)
+    assert cli.run(["engine", "stop", "--all"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["stopped a/b#1", "stopped a/b#3"]
+    assert "stopping" in last(tmp_path, 1) and "stopping" in last(tmp_path, 3)
