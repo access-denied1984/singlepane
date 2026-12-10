@@ -1,10 +1,10 @@
-"""Replay of a round onto a scheme (singlepane/engine/replay.py) and the journal facts (journal_facts.py)."""
+"""Replay of a round onto a scheme (vataga/engine/replay.py) and the journal facts (journal_facts.py)."""
 import pytest
 
-from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
-from singlepane.engine.fact_registry import FACTS
-from singlepane.engine.replay import Replay, Visit, replay
-from singlepane.engine.scheme import parse
+from vataga.engine import journal_facts  # noqa: F401  (registers the facts)
+from vataga.engine.fact_registry import FACTS
+from vataga.engine.replay import Replay, Visit, replay
+from vataga.engine.scheme import parse
 
 
 class FakeLive:

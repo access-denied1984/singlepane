@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import inbox, refs, run, settings
-from singlepane.engine.decisions import End, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Mention
-from singlepane.engine.works_on import SOURCES, WORKS_ON
+from vataga.engine import inbox, refs, run, settings
+from vataga.engine.decisions import End, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Mention
+from vataga.engine.works_on import SOURCES, WORKS_ON
 from tests.engine import test_run as base
 from tests.engine.test_run import REPOSITORY, label
 

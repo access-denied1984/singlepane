@@ -1,4 +1,4 @@
-"""Engine settings: the three layers, what each layer may hold, and `singlepane engine settings show`."""
+"""Engine settings: the three layers, what each layer may hold, and `vataga engine settings show`."""
 import json
 import os
 import tomllib
@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import settings
+from vataga import cli
+from vataga.engine import settings
 from tests.engine import schemes
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -24,7 +24,7 @@ class Home:
         (self.repo / "engine").mkdir(parents=True)
         self.machine.write_text(f'config_repo = "{self.repo}"\n')
 
-    def repository_layer(self, text, name="singlepane"):
+    def repository_layer(self, text, name="vataga"):
         (self.repo / "engine" / f"{name}.toml").write_text(text)
         return self.repo / "engine" / f"{name}.toml"
 
@@ -32,12 +32,12 @@ class Home:
         self.engine.write_text(text)
         return self.engine
 
-    def show(self, capsys, name="singlepane"):
+    def show(self, capsys, name="vataga"):
         code = cli.run(["--config", str(self.machine), "engine", "settings", "show", name])
         out = capsys.readouterr()
         return code, out.out, out.err
 
-    def load(self, name="singlepane"):
+    def load(self, name="vataga"):
         return settings.load(name, machine_file=self.machine)
 
 
@@ -73,7 +73,7 @@ to = "@owner"
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.delenv("HARNESS_CONFIG", raising=False)
     return Home(tmp_path)
 
@@ -135,16 +135,16 @@ def test_shipped_workflow_task_follows_the_epic(home):
 
 
 def test_no_repository_file_and_no_machine_file_is_shipped_only(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
-    loaded = settings.load("singlepane", machine_file=tmp_path / "none.toml")
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
+    loaded = settings.load("vataga", machine_file=tmp_path / "none.toml")
     assert loaded.layer("queue.parallel") == "shipped"
 
 
 @pytest.mark.parametrize("text,key", [
-    ('[repositories.singlepane]\ndelivery = "push"\n', "repositories.singlepane.delivery"),
-    ("[repositories.singlepane]\nmerge_without_owner = true\n", "repositories.singlepane.merge_without_owner"),
-    ('[repositories.singlepane]\ntoken_file = "/x"\n', "repositories.singlepane.token_file"),
-    ('[repositories.singlepane]\npath = "/x"\n', "repositories.singlepane.path"),
+    ('[repositories.vataga]\ndelivery = "push"\n', "repositories.vataga.delivery"),
+    ("[repositories.vataga]\nmerge_without_owner = true\n", "repositories.vataga.merge_without_owner"),
+    ('[repositories.vataga]\ntoken_file = "/x"\n', "repositories.vataga.token_file"),
+    ('[repositories.vataga]\npath = "/x"\n', "repositories.vataga.path"),
     ('[providers.codex]\ntoken_file = "/x"\n', "providers.codex.token_file"),
     ('[agent]\ncommand = "rm"\n', "agent.command"),
 ])
@@ -156,8 +156,8 @@ def test_machine_only_keys_are_refused_from_the_repository(home, text, key):
 
 
 def test_machine_only_keys_are_allowed_in_the_machine_layer(home):
-    home.machine_layer('[repositories.singlepane]\npath = "/x"\ndelivery = "push"\nmerge_without_owner = true\n')
-    assert home.load().layer("repositories.singlepane.delivery") == "machine"
+    home.machine_layer('[repositories.vataga]\npath = "/x"\ndelivery = "push"\nmerge_without_owner = true\n')
+    assert home.load().layer("repositories.vataga.delivery") == "machine"
 
 
 @pytest.mark.parametrize("text,key", [
@@ -255,7 +255,7 @@ def probe(home, tmp_path, monkeypatch, *args):
     monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log"))
-    monkeypatch.setattr("singlepane.engine.processes.STATE", tmp_path / "state")
+    monkeypatch.setattr("vataga.engine.processes.STATE", tmp_path / "state")
     folder = tmp_path / "f"
     folder.mkdir(exist_ok=True)
     code = cli.run(["--config", str(home.machine), "engine", "role-probe", "--model", "claude:sonnet",
@@ -365,9 +365,9 @@ def test_a_role_passes_only_its_own_verdicts(home):
 
 
 def test_stack_on_blockers_is_shipped_on_and_a_repository_may_turn_it_off(home):
-    assert home.load().repository_value("singlepane", "stack_on_blockers") is True
-    home.repository_layer("[repositories.singlepane]\nstack_on_blockers = false\n")
-    assert home.load().repository_value("singlepane", "stack_on_blockers") is False
+    assert home.load().repository_value("vataga", "stack_on_blockers") is True
+    home.repository_layer("[repositories.vataga]\nstack_on_blockers = false\n")
+    assert home.load().repository_value("vataga", "stack_on_blockers") is False
 
 
 def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_disabled(home):
@@ -390,7 +390,7 @@ def test_the_shipped_defaults_load_with_task_local_sharing_the_empty_prefix_and_
 def test_task_local_can_replace_task(home):
     home.machine_layer('[repository_defaults]\nworkflows = ["task local", "pr comments", "pr review", "mention"]\n')
     loaded = home.load()
-    assert loaded.repository_value("singlepane", "workflows")[0] == "task local"
+    assert loaded.repository_value("vataga", "workflows")[0] == "task local"
 
 
 def test_enabling_task_and_task_local_together_is_refused_naming_both(home):
@@ -401,7 +401,7 @@ def test_enabling_task_and_task_local_together_is_refused_naming_both(home):
 
 
 def test_a_task_workflow_and_an_epic_workflow_need_the_same_base_from(home, monkeypatch):
-    from singlepane.engine import works_on       # the registries have no epic yet: stand-ins
+    from vataga.engine import works_on       # the registries have no epic yet: stand-ins
     monkeypatch.setitem(works_on.WORKS_ON, "epic", works_on.WORKS_ON["task"])
     monkeypatch.setitem(works_on.SOURCES, "epics", works_on.Source("epic", works_on.tracker_queue))
     home.machine_layer('[repository_defaults]\nworkflows = ["task", "other"]\n'
@@ -421,7 +421,7 @@ def test_two_epic_workflows_refused_naming_repository(home, other):
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     text = str(error.value)
-    assert "singlepane.toml" in text and f"{other} and closing" in text and "works_on = 'epic'" in text
+    assert "vataga.toml" in text and f"{other} and closing" in text and "works_on = 'epic'" in text
 
 
 def test_a_repository_override_making_a_second_epic_workflow_is_refused_naming_the_repository(home):
@@ -679,9 +679,9 @@ def test_cards_confirm_other_than_owner_or_none_stops_loading(home, value):
 
 def test_a_scheme_condition_reads_cards_confirm(home):
     loaded = home.load()
-    assert loaded.repository_value("singlepane", "cards.confirm") == "owner"
+    assert loaded.repository_value("vataga", "cards.confirm") == "owner"
     home.repository_layer('[repository_defaults.cards]\nconfirm = "none"\n')
-    assert home.load().repository_value("singlepane", "cards.confirm") == "none"
+    assert home.load().repository_value("vataga", "cards.confirm") == "none"
 
 
 def test_an_unknown_input_stops_loading_with_the_key(tmp_path):

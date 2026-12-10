@@ -2,7 +2,7 @@
 
 An adapter is a program the engine starts and speaks **JSON lines** with: one JSON object per line on the program's stdin and stdout, UTF-8.
 It serves one or more *ports* (`tracker`, `host`, `notify`) for one repository (or, for notifications, for the machine). The engine's
-side is `singlepane/engine/bridge.py`; a working adapter is `examples/adapters/file-tracker/index.js` (Node.js, no dependencies; the
+side is `vataga/engine/bridge.py`; a working adapter is `examples/adapters/file-tracker/index.js` (Node.js, no dependencies; the
 tracker port over a JSON file).
 
 ## Settings (machine layer, `engine.toml`)
@@ -81,7 +81,7 @@ Taps are events, not `taps` results: `{"method": "tap", "params": {"qid", "optio
 
 ## Checking an adapter
 
-`singlepane engine adapter check <name> --repository <r> [--task N] [--pr N] [--write]` runs every read method of each port the adapter serves
+`vataga engine adapter check <name> --repository <r> [--task N] [--pr N] [--write]` runs every read method of each port the adapter serves
 for `<r>` (the tracker's, the code host's, `notify`'s `taps`) and checks each answer against `methods.json`. One line per method:
 `passed`, `failed` (with the path of the wrong value, e.g. `result.number: expected integer`) or `not exercised` (the object it needs is
 absent: no epic, no pull request, a code-host method the adapter does not list). The objects are `--task` / `--pr`, else the first entries of

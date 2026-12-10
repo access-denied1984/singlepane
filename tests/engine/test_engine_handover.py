@@ -1,5 +1,5 @@
 """The engine's side of the handover: it serves only a repository with `engine = "new"`; and the forbidden-words check of
-every outside write of a repository with `public = true` (singlepane/engine/guard.py)."""
+every outside write of a repository with `public = true` (vataga/engine/guard.py)."""
 import importlib.util
 import subprocess
 import sys
@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import daemon, guard, inbox, run, settings
-from singlepane.engine.decisions import Step
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Task
+from vataga.engine import daemon, guard, inbox, run, settings
+from vataga.engine.decisions import Step
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Task
 
 
 def sibling(name):
@@ -151,7 +151,7 @@ def test_a_closing_reason_with_a_forbidden_word_is_not_written(tmp_path):
 
 
 def test_a_missing_deny_list_refuses_every_write(tmp_path, monkeypatch):
-    monkeypatch.setenv("SINGLEPANE_DENY_TERMS", str(tmp_path / "nope.txt"))
+    monkeypatch.setenv("VATAGA_DENY_TERMS", str(tmp_path / "nope.txt"))
     world, agent, engine = runs.build(tmp_path, runs.SCRIPT)
     guard.protect(engine)
     outcome = runs.engine_step(engine)
@@ -159,13 +159,13 @@ def test_a_missing_deny_list_refuses_every_write(tmp_path, monkeypatch):
 
 
 def test_find_text_names_the_terms_found_ignoring_case():
-    from singlepane.core import deny_terms
+    from vataga.core import deny_terms
     assert deny_terms.find_text("A Quuxbert here", ["quuxbert", "zork"]) == ["quuxbert"]
     assert deny_terms.find_text("clean", ["quuxbert"]) == []
 
 
 def test_a_review_with_a_forbidden_word_is_not_posted(tmp_path):
-    from singlepane.engine import guard as g
+    from vataga.engine import guard as g
 
     class Inner:
         posted = []

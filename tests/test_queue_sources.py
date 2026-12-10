@@ -3,8 +3,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from singlepane import cli
-from singlepane.core import controls, items, queue_sources, queue_store
+from vataga import cli
+from vataga.core import controls, items, queue_sources, queue_store
 
 OPEN = dict(id='comment:1', subject='pr:7', source='conversation', ref='url', thread=None, author='owner',
             text='fix', created_at='now')

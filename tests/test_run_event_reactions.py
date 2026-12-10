@@ -9,9 +9,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_run_events as base  # noqa: E402
-from singlepane import cli  # noqa: E402
-from singlepane.core import events, kanban_run, queue_rule, queue_store, reactions, run_events  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import events, kanban_run, queue_rule, queue_store, reactions, run_events  # noqa: E402
+from vataga.settings import workflow  # noqa: E402
 
 PR = "https://pr/1"
 MERGED = {"state": "MERGED", "baseRefName": "master", "headRefOid": "h1", "number": 1}
@@ -425,7 +425,7 @@ class QueueEntries(Reacting):
         self.assertEqual(len(store.entries()), 1)
 
     def test_a_closed_card_leaves_the_queue_store_and_the_owner_s_queue(self):
-        from singlepane.core import queue_intents
+        from vataga.core import queue_intents
         controls_file = self.state_dir / "controls.json"
         store = queue_store.Store(queue_store.path_of(controls_file))
         queue_intents.save(queue_intents.of_machine(controls_file), [{"kind": "card", "project": "p", "number": 9},
@@ -439,7 +439,7 @@ class QueueEntries(Reacting):
         self.assertEqual([e["number"] for e in queue_intents.load(store)], [8])
 
     def test_a_closed_card_of_a_queue_entry_leaves_the_store_too(self):
-        from singlepane.core import queue_intents
+        from vataga.core import queue_intents
         controls_file = self.state_dir / "controls.json"
         entry = {"kind": "card", "project": "p", "number": 9}
         store = queue_store.Store(queue_store.path_of(controls_file))

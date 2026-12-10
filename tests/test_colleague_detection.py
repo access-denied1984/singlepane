@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from singlepane import cli
-from singlepane.adapters.github import colleague_reviews, comments_to_me
-from singlepane.core import queue_rule, queue_sources, queue_store
-from singlepane.settings import config, workflow
+from vataga import cli
+from vataga.adapters.github import colleague_reviews, comments_to_me
+from vataga.core import queue_rule, queue_sources, queue_store
+from vataga.settings import config, workflow
 
 SHA1, SHA2 = "a" * 40, "b" * 40
 ME = "owner"

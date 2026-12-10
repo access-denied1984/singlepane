@@ -10,11 +10,11 @@ import tomllib
 import pytest
 
 from fakes.github_server import Server, issue, pull
-from singlepane.adapters.forgejo.client import Forgejo, WorkflowForgejo
-from singlepane.adapters.github import issues_client
-from singlepane.ports.tracker import Found, NotFound, TrackerError, Unknown, card_record
+from vataga.adapters.forgejo.client import Forgejo, WorkflowForgejo
+from vataga.adapters.github import issues_client
+from vataga.ports.tracker import Found, NotFound, TrackerError, Unknown, card_record
 from conftest import CONFIG_REPO
-from singlepane.settings import config
+from vataga.settings import config
 
 FIELDS = {"number", "state", "state_reason", "status", "title_sha", "body_sha", "labels", "depends_on", "order",
           "updated"}
@@ -218,7 +218,7 @@ def test_a_card_with_no_rank_is_ordered_by_its_creation_when_the_project_says_so
 
 
 def project_ordered_by_creation(**base):
-    from singlepane.settings import workflow
+    from vataga.settings import workflow
     document = workflow.build(project={"limits": {"queue": {"order_fallback": "created"}}}, project_name="p")
     return config.Project(**{**dict(name="p", repo="/nowhere", key="SP", tracker="github", delivery="preview"), **base},
                           workflow=document)

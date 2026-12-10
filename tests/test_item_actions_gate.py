@@ -4,9 +4,9 @@ import unittest
 from unittest import mock
 
 import test_item_gates as base
-from singlepane.core import actions, kanban_run
-from singlepane.core.items import Store
-from singlepane.ports.tracker import TrackerError
+from vataga.core import actions, kanban_run
+from vataga.core.items import Store
+from vataga.ports.tracker import TrackerError
 
 DECISION = base.DECISION
 TASK = {'name': 'tracker_task', 'params': {'title': 'Ask the architect', 'body': 'Please look.'}}

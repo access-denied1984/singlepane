@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine.adapters.hermes_agent import HermesAgent
+from vataga.engine.adapters.hermes_agent import HermesAgent
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SESSION = "local-9ec31811bbfe6f737a0a00fc43e36993ffa817b2195aa9797ef0ad4a0751ac62"
@@ -78,8 +78,8 @@ def test_invalid_result_file_is_failed(env, monkeypatch, text):
 
 def test_old_result_file_is_not_this_runs_answer(env):
     tmp_path, folder = env
-    (folder / ".singlepane").mkdir()
-    (folder / ".singlepane" / "result.json").write_text('{"verdict": "go"}')
+    (folder / ".vataga").mkdir()
+    (folder / ".vataga" / "result.json").write_text('{"verdict": "go"}')
     adapter = agent(tmp_path)
     handle = adapter.start("reviewer", "p:m", str(folder), "x")
     wait_finished(adapter, handle)
@@ -119,13 +119,13 @@ def test_engine_restart_mid_run_reads_the_result_once(env, monkeypatch):
     wait_finished(restarted, handle)
     first = restarted.result(handle)
     assert first == {"verdict": "no_go", "data": {"why": "x"}, "session": SESSION, "usage": None}
-    (folder / ".singlepane" / "result.json").unlink()      # the stored answer does not depend on the file any more
+    (folder / ".vataga" / "result.json").unlink()      # the stored answer does not depend on the file any more
     assert agent(tmp_path).result(handle) == first
     assert len((tmp_path / "log").read_text().splitlines()) == 1     # the agent ran once
 
 
 def test_default_command_comes_from_settings():
-    from singlepane.engine.adapters.hermes_agent import default_command
+    from vataga.engine.adapters.hermes_agent import default_command
     assert default_command() == ("hermes -p {profile} chat -Q --in {folder} --format stream-json -m {model} "
                                   "--reasoning {effort} -q {prompt}")
 

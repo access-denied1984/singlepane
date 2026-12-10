@@ -13,10 +13,10 @@ from unittest import mock
 
 import pytest
 
-from singlepane import cli
-from singlepane.adapters.github import colleague_reviews, comments_to_me
-from singlepane.core import controls, kanban_run, queue_dispatch, queue_rule, queue_store, run_steps
-from singlepane.settings import config, workflow
+from vataga import cli
+from vataga.adapters.github import colleague_reviews, comments_to_me
+from vataga.core import controls, kanban_run, queue_dispatch, queue_rule, queue_store, run_steps
+from vataga.settings import config, workflow
 
 REAL_PIN = comments_to_me.corkboard_pin     # before any test replaces it
 SHA = "c" * 40

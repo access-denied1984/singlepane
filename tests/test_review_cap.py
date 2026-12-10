@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import review_cap  # noqa: E402
+from vataga.core import review_cap  # noqa: E402
 
 
 def call(task="t_1", tool="kanban_request_changes"):

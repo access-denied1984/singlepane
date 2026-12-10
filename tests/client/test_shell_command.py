@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from singlepane.client.shell_command import UNDER_XARGS, walk_text  # noqa: E402
+from vataga.client.shell_command import UNDER_XARGS, walk_text  # noqa: E402
 
 
 def commands(text):

@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import kanban_run  # noqa: E402
-from singlepane.settings import config  # noqa: E402
+from vataga.core import kanban_run  # noqa: E402
+from vataga.settings import config  # noqa: E402
 
 VERIFY = ".venv/bin/python -m pytest -q tests"
 PROJECT = config.Project(name="acme", repo="/r", key="ACME", verify=VERIFY)

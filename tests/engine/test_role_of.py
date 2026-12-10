@@ -1,7 +1,7 @@
 """`entries.role_of` / `token_of`, and the readers that moved to them (inbox, run, report)."""
 from datetime import timedelta, timezone
 
-from singlepane.engine import entries, inbox, report, run
+from vataga.engine import entries, inbox, report, run
 from tests.engine.test_scheme_roles import renamed, until
 from tests.engine.test_scheme_run import PROBE, REF, journal, probe
 
@@ -74,7 +74,7 @@ def probe_main(tmp_path):
 
 
 def test_a_command_start_carries_the_token_of_its_context(tmp_path, monkeypatch):
-    from singlepane.engine import command_node
+    from vataga.engine import command_node
     from tests.engine import test_command_node as cn
     real = command_node.run
 

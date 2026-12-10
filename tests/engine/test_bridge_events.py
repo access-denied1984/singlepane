@@ -7,9 +7,9 @@ import time
 
 import pytest
 
-from singlepane.engine import bridge, daemon, inbox, notify
-from singlepane.engine.ports import NotifyError
-from singlepane.engine.refs import Ref
+from vataga.engine import bridge, daemon, inbox, notify
+from vataga.engine.ports import NotifyError
+from vataga.engine.refs import Ref
 from tests.engine import test_daemon
 from tests.engine.test_bridge import Setup
 from tests.engine.test_bridge import setup as _setup  # noqa: F401  the fixture
@@ -66,7 +66,7 @@ def test_an_adapter_error_is_a_notify_error(setup):
 def test_an_item_with_a_forbidden_word_is_logged_and_not_sent(setup, tmp_path, monkeypatch):
     terms = tmp_path / "deny.txt"
     terms.write_text("quuxbert\n")
-    monkeypatch.setenv("SINGLEPANE_DENY_TERMS", str(terms))
+    monkeypatch.setenv("VATAGA_DENY_TERMS", str(terms))
     proxy, _ = notifier(setup)
     assert proxy.send({**ITEM, "title": "about Quuxbert"}, "") == []
     assert notes(setup) == [] and any("forbidden" in line and "quuxbert" not in line.lower() for line in setup.logs)
@@ -96,7 +96,7 @@ def test_a_tap_of_a_user_who_is_no_owner_is_refused(setup):
 
 
 def test_the_daemon_answers_a_tap_through_answer_tap_and_the_inbox(tmp_path, monkeypatch, setup):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = Machine(tmp_path, "")
     setup.more.update({"notes": str(tmp_path / "notes.jsonl"), "tap_user": 7})
     setup.extra = '[telegram]\nvia = "process:file"\nowners = [7]\n[web]\napi_url = "https://x.example"\n'
@@ -112,7 +112,7 @@ def test_the_daemon_answers_a_tap_through_answer_tap_and_the_inbox(tmp_path, mon
 
 
 def test_a_notifier_that_fails_to_start_is_logged_and_the_daemon_goes_on(tmp_path, monkeypatch, setup):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = Machine(tmp_path, "")
     setup.adapter["command"] = ["node", str(tmp_path / "missing.js")]
     setup.adapter["timeout"] = 3
@@ -136,7 +136,7 @@ def emitting(setup):
 @pytest.fixture
 def served(tmp_path, monkeypatch, setup):
     """A daemon over the fake tracker, and the example adapter's process for `demo` (the process that may say `changed`)."""
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = Machine(tmp_path, "")
     setup.wrapper(before=emitting(setup))
     setup.extra = "[queue]\nparallel = 3\n[daemon]\nsafety_interval = 100000000\npoll_interval = 1000\n"

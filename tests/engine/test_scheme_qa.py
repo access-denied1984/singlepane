@@ -1,8 +1,8 @@
 """Role `qa` in the shipped schemes `task` and `task local` (defaults.toml): where the gate sends a task, and how the walk's results route."""
 import pytest
 
-from singlepane.engine import interpret, run, scheme_check, settings
-from singlepane.engine.ports import Task
+from vataga.engine import interpret, run, scheme_check, settings
+from vataga.engine.ports import Task
 from tests.engine.cases import CHECKED, EARLY, PR, e, facts
 
 LOADED = settings.load(None, machine_text="")

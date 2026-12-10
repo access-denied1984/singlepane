@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from singlepane.adapters.github.issues_transport import Stats, Transport
-from singlepane.engine import api
-from singlepane.engine.adapters import github
+from vataga.adapters.github.issues_transport import Stats, Transport
+from vataga.engine import api
+from vataga.engine.adapters import github
 from tests.engine.test_daemon import REPOSITORY, machine  # noqa: F401  (fixture)
 
 API = "https://api.github.com"
@@ -95,8 +95,8 @@ def test_health_reports_the_github_requests(machine):
 
 # ---- the daemon: one list read per source, the reserve
 
-from singlepane.engine import inbox, works_on  # noqa: E402
-from singlepane.engine.journal import Journal  # noqa: E402
+from vataga.engine import inbox, works_on  # noqa: E402
+from vataga.engine.journal import Journal  # noqa: E402
 from tests.engine.test_daemon import Counting  # noqa: E402
 
 QUIET = "[queue]\nparallel = 1\n[daemon]\npoll_interval = 60\nquiet_poll_interval = 300\nsafety_interval = 100000000\n"
@@ -235,7 +235,7 @@ def test_a_second_identical_poll_over_github_makes_only_304s_and_a_poll_of_thirt
     monkeypatch.setattr(github, "fetch_of", lambda: repo)
     monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
     machine.set(QUIET + '[repositories.demo.statuses]\nqueue = "queue"\n')
-    machine.connect = lambda loaded, repository: __import__("singlepane.engine.run", fromlist=["x"]).Engine(
+    machine.connect = lambda loaded, repository: __import__("vataga.engine.run", fromlist=["x"]).Engine(
         loaded, repository, *github.connect(loaded, repository), machine.git, machine.agent, state=machine.state)
     found = machine.daemon(stats=Stats())
     found.poll()
@@ -252,7 +252,7 @@ def test_a_changed_entry_takes_its_task_and_open_pr_from_the_lists_of_the_poll(m
     monkeypatch.setattr(github, "fetch_of", lambda: repo)
     monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
     machine.set(QUIET + '[repositories.demo.statuses]\nqueue = "queue"\n')
-    machine.connect = lambda loaded, repository: __import__("singlepane.engine.run", fromlist=["x"]).Engine(
+    machine.connect = lambda loaded, repository: __import__("vataga.engine.run", fromlist=["x"]).Engine(
         loaded, repository, *github.connect(loaded, repository), machine.git, machine.agent, state=machine.state)
     found = machine.daemon(stats=Stats())
     found.poll()

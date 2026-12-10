@@ -4,7 +4,7 @@ import inspect
 
 import pytest
 
-from singlepane.engine import interpret, settings
+from vataga.engine import interpret, settings
 
 NAMES = ("owner yes on merge", "open PR", "checks", "merge base", "merge", "retarget", "split task", "base conflict",
          "round limit", "retry", "stop")

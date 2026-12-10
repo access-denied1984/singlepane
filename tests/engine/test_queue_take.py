@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import api, daemon, epics, events, settings, store
-from singlepane.engine.refs import Ref
-from singlepane.ports.tracker import TrackerError
+from vataga.engine import api, daemon, epics, events, settings, store
+from vataga.engine.refs import Ref
+from vataga.ports.tracker import TrackerError
 
 
 def load(name, file):
@@ -42,7 +42,7 @@ def queue_toml(take=None, order=(), parallel=9):
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     found = dfakes.Machine(tmp_path, queue_toml())
     found.tracker = Tracker()
     return found

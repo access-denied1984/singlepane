@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import run, settings
-from singlepane.engine.ports import Epic, Task
+from vataga.engine import run, settings
+from vataga.engine.ports import Epic, Task
 from tests.engine import test_run as base
 
 BODY = "## QA\nScenario: body walk\n  Given a calculator\n  When 2 is raised to 3\n  Then it shows 8\n"

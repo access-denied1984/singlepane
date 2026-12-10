@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, daemon, run, settings, store
-from singlepane.engine.journal import Journal
+from vataga import cli
+from vataga.engine import api, daemon, run, settings, store
+from vataga.engine.journal import Journal
 from tests.engine.test_daemon import REPOSITORY, Machine, machine  # noqa: F401  (fixture)
 
 
@@ -119,7 +119,7 @@ def test_a_closed_task_is_dropped_from_the_store_alone(machine):
 
 
 def test_the_store_round_trips_the_facts_and_the_pr(tmp_path):
-    from singlepane.engine.ports import Comment, Facts, Mention, Pr, Task, Thread
+    from vataga.engine.ports import Comment, Facts, Mention, Pr, Task, Thread
     facts = Facts(task=Task(1, "t", "open", "queue", "u", "b"), head="h", base="main", pr=3, checks="passed", closed=False,
                   blocked=(2, "why"), threads=(Thread("c", None, None, False, (Comment("1", "a", "x", "now", False),)),),
                   needs_work=(("t", "c", "u"),), mention=Mention("i", "issue", 1, "a", "b", "u", "now"), members_open=(1, 2))

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 from pytest_bdd import given, parsers, then, when
 
-from singlepane.engine import application, daemon, inbox
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Pr
+from vataga.engine import application, daemon, inbox
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Pr
 from tests.product.world import REPOSITORY, build
 
 REFERENCE = f"{REPOSITORY}#1"

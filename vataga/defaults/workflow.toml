@@ -1,0 +1,225 @@
+# The presets of the workflow document that ship with the package (settings/workflow.py reads the format). A project
+# starts from the preset it names (`preset = "<name>"` in its `[workflow]`, else the machine's `[defaults.workflow]`,
+# else `default`); the machine's `[defaults.workflow]` and the project's `[workflow]` override single keys of it.
+# A preset holds every key: `vataga workflow show` prints the effective document with the layer of each value.
+
+# default: the numbers the harness has always used.
+[presets.default.limits.events]
+backoff = [60, 300, 900, 3600]   # seconds before the 2nd..5th try of a failed event
+max_failures = 5                 # the failure after which an event is given up and told to the owner
+alarm_after = 2                  # the failure in a row after which the owner hears of an event, once, while it keeps retrying (at most max_failures: giving up always tells)
+keep_done = 86400                # seconds a handled event stays in the inbox
+
+[presets.default.limits.verify]
+max_fixes = 2                    # fix tasks a failed project check gets before the owner is asked
+
+[presets.default.limits.board]
+max_crash_unblocks = 3           # times a run whose session died is unblocked again
+max_retries = 3                  # board retries of a task the harness creates
+
+[presets.default.limits.workers]
+grace = 10.0                     # seconds a worker process has after SIGTERM
+kill_wait = 5.0                  # seconds to wait after SIGKILL
+
+[presets.default.limits.run_events]
+ignored_kept = 20                # events a run remembers it ignored
+
+[presets.default.limits.run_end]
+timeout = 120                    # seconds one `on_run_end` command of the project has
+retries = 3                      # passes a failing run end is tried before it goes to `orphans.on_unsafe`
+
+[presets.default.limits.reconcile]
+gap_factor = 2                   # a gap over this many intervals between two passes is a sleep
+
+[presets.default.limits.queue]
+order_fallback = "number"        # a card the tracker gives no rank is ordered by: number | created
+
+# Delivery grouping (core/group_delivery.py): `epic` merges a card into the group branch of its epic, `none` keeps one card per delivery.
+[presets.default.delivery]
+grouping = "epic"                # epic | none
+
+# The order the members of a group merge into its branch: the epic's order (its blockers, ties by number) or the card number.
+[presets.default.grouping]
+order = "epic"                   # epic | number
+
+# The queue rule (core/queue_rule.py): what starts when a slot frees.
+[presets.default.queue]
+rule = "kinds_then_order"        # the rule that picks the entry (the machine's value is the one in force)
+kinds = ["pr_fix", "comment_reply", "colleague_review", "card", "epic"]   # kind order; a kind left out never starts
+tiebreak = "queue_order"         # within a kind: queue_order | oldest
+intake = "on"                    # on | off: off starts nothing new for the project
+sources = ["card", "epic", "pr_fix", "comment_reply"]   # kinds the detections add entries for; `comment_reply` pins the comments to the owner (the job no longer does)
+
+# Colleagues' PRs as queue entries (core/queue_sources.py): one `colleague_review` entry per PR head, when `sources` names the kind.
+[presets.default.colleague_review]
+select = "requested_reviewer"    # requested_reviewer | any_open_pr | team (a requested team the owner belongs to)
+on_head_change = "supersede"     # supersede: the queued entry of a PR is replaced by the one of its new head | keep: both stay
+profile = ""                     # the Hermes profile that reviews; empty: the least busy eligible account, as for cards
+role = ""                        # a file of the config repository with the review role text; empty: the prompt of the cron job `pr-review-colleagues`
+
+# The merge condition (core/merge_condition.py). `mode` and `approver` stay the project's old keys (`approvals.merge` of the
+# controls, `merge_approval`) until a layer sets them here; the preset's values below are only what `workflow show` prints.
+[presets.default.merge]
+mode = "ask"                     # ask | auto: the owner's Yes before a merge
+approver = "run"                 # github: GitHub's reviews | run: the run's role results against `requires`
+requires = [["reviewer:go", "qa:pass"], ["orchestrator:accept", "qa:pass"]]   # OR of AND-groups of role:verdict
+after_push = "keep_if_clean_base_merge"                 # reset | keep_if_clean_base_merge
+on_reset = "reviewer:delta"                             # owner | <role>:delta | <role>:full
+after_merge = []                                        # event roles that run, in order, on the merged target (data: ["qa"])
+
+# The reactions (core/reactions.py): what an event does to a run. Rows are read in file order, the first whose event, phases
+# and `when` match wins; an event no row matches is only recorded on the run. `pr.opened`, `pr.head_moved` and
+# `pr.review_activity` have no row: they are recorded as handled. A project's rows for an event replace this preset's rows
+# of that event only.
+[[presets.default.reactions]]
+event = "board.task_done"
+phases = ["RUNNING", "VERIFY_FIX", "ITEMS_OPEN", "STATUS_PENDING"]
+do = ["deliver"]
+
+[[presets.default.reactions]]
+event = "board.task_done"
+do = ["record"]
+
+[[presets.default.reactions]]
+event = "run.resume"
+do = ["resume"]
+
+# A run that ended without a merge gives its card the status of the claim back (a sync or a fix of an open PR ends no card:
+# the journal skips it). Evaluated where a run owes it, by the handlers that follow every event of the run.
+[[presets.default.reactions]]
+event = "reconcile.subject"
+phases = ["DECLINED", "NO_CHANGES", "PREPARE_FAILED"]
+when = ["not merged"]
+do = ["status(restore_intent)"]
+
+[[presets.default.reactions]]
+event = "reconcile.subject"
+do = ["sync"]
+
+# What a human's change of the card's status during a run does (core/status_journal.py judges it and records it).
+[[presets.default.reactions]]
+event = "card.changed"
+when = ["human_change", "status_is(intent)"]
+do = ["owner_item(stop_run)", "status(hold)"]
+
+[[presets.default.reactions]]
+event = "card.changed"
+when = ["human_change", "status_is(closed)"]
+do = ["owner_item(stop_run)", "status(hold)"]
+
+[[presets.default.reactions]]
+event = "card.changed"
+when = ["human_change"]
+do = ["status(recompute)"]
+
+[[presets.default.reactions]]
+event = "card.closed"
+do = ["dequeue"]
+
+[[presets.default.reactions]]
+event = "card.deleted"
+do = ["orphans"]
+
+[[presets.default.reactions]]
+event = "pr.merged"
+when = ["merged"]
+do = ["follow_pr"]
+
+[[presets.default.reactions]]
+event = "pr.closed"
+when = ["not merged"]
+do = ["decline"]
+
+# What a role's card edits do (core/card_edits.py). `split.mode`: ask | auto, the owner's Yes before they are written.
+# A `create` that names no `blocked_by` / `queue` takes these.
+[presets.default.split]
+mode = "ask"
+
+[presets.default.card_edits]
+blocked_by = "current"           # current: the card of the run blocks the new one | none
+queue = "after_current"          # after_current | end | none: where the new card goes in the owner's queue
+
+# The roles of a preset (settings/roles.py reads the format). A machine file's or harness.toml's
+# `[role_presets.<name>.<role>]` replaces the preset of the same name; a project with no preset of its own uses
+# `default`. Briefs: a path in the config repository (`roles/<role>.md`), else the shipped file of that name under
+# defaults/roles/. A verdict is `{ name, effect }`; `on` says where each verdict leads (a role, `deliver`, `end` or
+# `owner`); a role finishes with a verdict and never blocks its board task.
+
+# default: the worker writes the change, the reviewer approves it or sends it back once; a second send-back is a round
+# past the limit and the orchestrator decides. A reviewer's `escalate` reaches the orchestrator at any count. An approval
+# (`go`, `accept`) goes to the qa, which checks the same head on a stand and passes or fails it. Whether the merge waits
+# for that is `[merge] requires`; a project that wants the check after the merge sets role qa `trigger = "route"`, the
+# approvals' `on` to `deliver`, a `requires` without `qa:pass` and `[merge] after_merge = ["qa"]`.
+[roles.default.worker]
+brief = "roles/worker.md"
+pool_rule = "least_busy"
+trigger = "chain"
+verdicts = [{ name = "done", effect = "positive" }, { name = "ask_owner", effect = "neutral" },
+            { name = "split", effect = "neutral" }]
+on = { done = "reviewer", ask_owner = "owner", split = "architect" }
+round_limit = 3
+on_limit = "owner"
+
+[roles.default.reviewer]
+brief = "roles/reviewer.md"
+pool_rule = "other_account"
+trigger = "chain"
+after = "worker"
+verdicts = [{ name = "go", effect = "positive" }, { name = "no_go", effect = "negative" },
+            { name = "escalate", effect = "neutral" }]
+on = { go = "qa", no_go = "worker", escalate = "orchestrator" }
+round_limit = 1
+on_limit = "orchestrator"
+
+[roles.default.qa]
+brief = "roles/qa.md"
+pool_rule = "least_busy"
+trigger = "chain"
+after = "reviewer"
+stand = true
+verdicts = [{ name = "pass", effect = "positive" }, { name = "fail", effect = "negative" }]
+on = { pass = "deliver", fail = "worker" }
+
+[roles.default.orchestrator]
+brief = "roles/orchestrator.md"
+pool_rule = "least_busy"
+trigger = "route"
+verdicts = [{ name = "fix_now", effect = "neutral" }, { name = "accept", effect = "positive" },
+            { name = "separate_card", effect = "neutral" }, { name = "ask_owner", effect = "neutral" }]
+on = { fix_now = "worker", accept = "qa", separate_card = "deliver", ask_owner = "owner" }
+requires_edits = { separate_card = ["create"] }
+round_limit = 3
+on_limit = "owner"
+
+# The architect narrows a card that is too big and creates the next one (`card_edits` of its result); a worker's `split`
+# leads here.
+[roles.default.architect]
+brief = "roles/architect.md"
+pool_rule = "least_busy"
+trigger = "route"
+verdicts = [{ name = "split_done", effect = "positive" }, { name = "refuse_split", effect = "neutral" }]
+on = { split_done = "worker", refuse_split = "worker" }
+requires_edits = { split_done = ["narrow", "create"] }
+round_limit = 3
+on_limit = "owner"
+
+# A card the tracker confirmed deleted (core/orphans.py). `remove` cleans up the run when every safety check holds (clean
+# worktree, nothing unpushed, the branch head reachable from the target or a kept remote ref, no active board task, no
+# dependent run); `ask` and every failed check go to `orphans.on_unsafe`: a workflow target, `owner` | `orchestrator`.
+[presets.default.reconcile]
+orphans = "ask"                  # ask | remove
+
+[presets.default.orphans]
+on_unsafe = "owner"              # owner | orchestrator
+
+# What happens to a stand lease whose status or release the stand does not confirm (ports/stand_leases.py).
+[presets.default.stand]
+on_unknown = "owner"             # owner: an owner item with the lease evidence (role targets come with the role routes)
+
+# What the owner's Stop does to the runs that already work for the project (the queue's `intake` is set off either way).
+[presets.default.stop]
+running = "finish"               # finish: running runs end by themselves | stop: they are ended through the single-card stop
+
+# When the version of vataga installed after a merge into its own repository (core/versions.py) becomes the one the command runs.
+[presets.default.update]
+apply = "between_runs"           # between_runs: when no lock, tick or running board task of a live run is held | manual: `vataga update --switch`

@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from singlepane.accounts import endpoint
-from singlepane.accounts.usage import Credits, Window, Windows
-from singlepane.engine import providers, settings, settings_view
+from vataga.accounts import endpoint
+from vataga.accounts.usage import Credits, Window, Windows
+from vataga.engine import providers, settings, settings_view
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 
@@ -27,7 +27,7 @@ def store(state, claude=None, codex=None):
 
 @pytest.fixture(autouse=True)
 def no_repo(monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
 
 
 def make(tmp_path, machine="", listener="local", repository=None, **readings):
@@ -80,7 +80,7 @@ def test_a_below_holding_a_secret_is_masked(tmp_path, monkeypatch):
     repo = tmp_path / "cfg"
     (repo / "engine" / "o").mkdir(parents=True)
     (repo / "engine" / "o" / "r.toml").write_text('[workflows.task.edges.x]\nfrom = "merge"\nto = "done"\n')
-    monkeypatch.setenv("SINGLEPANE_CONFIG", str(repo))
+    monkeypatch.setenv("VATAGA_CONFIG", str(repo))
     loaded = settings.load(None, tmp_path / "machine.toml")
     # a secret in a lower layer: the machine layer sets a plain reference above a (hypothetical) lower secret
     assert settings_view.secret(("agents", "claude", "env", "TOKEN"), "abc123")
@@ -169,7 +169,7 @@ def test_provider_layers_and_removable(tmp_path, monkeypatch):
     repo = tmp_path / "cfg"
     (repo / "engine" / "o").mkdir(parents=True)
     (repo / "engine" / "o" / "r.toml").write_text('[roles.worker]\nmodels = ["mine:m"]\n')
-    monkeypatch.setenv("SINGLEPANE_CONFIG", str(repo))
+    monkeypatch.setenv("VATAGA_CONFIG", str(repo))
     machine = ('[providers.claude.limits]\nweekly_max = 80\n[providers.mine]\nkind = "api_key"\nbudget = 5\nspent = 1\n'
                '[providers.free]\nkind = "api_key"\nbudget = 5\nspent = 1\n[repositories."o/r"]\npublic = true\n')
     found = make(tmp_path, machine)
@@ -208,7 +208,7 @@ def test_a_repository_adds_its_layer(tmp_path, monkeypatch):
     repo = tmp_path / "cfg"
     (repo / "engine" / "o").mkdir(parents=True)
     (repo / "engine" / "o" / "r.toml").write_text('[queue]\nparallel = 7\n')
-    monkeypatch.setenv("SINGLEPANE_CONFIG", str(repo))
+    monkeypatch.setenv("VATAGA_CONFIG", str(repo))
     found = make(tmp_path, '[repositories."o/r"]\npublic = true\n', repository="o/r")
     one = section(found, "queue.parallel")
     assert found["repository"] == "o/r" and (one["value"], one["layer"]) == (7, "repository")

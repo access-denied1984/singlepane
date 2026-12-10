@@ -18,5 +18,5 @@ wait = os.environ.get("FAKE_WAIT")
 while wait and not Path(wait).exists():
     time.sleep(0.05)
 if "FAKE_RESULT" in os.environ:
-    (folder / ".singlepane").mkdir(exist_ok=True)
-    (folder / ".singlepane" / "result.json").write_text(os.environ["FAKE_RESULT"])
+    (folder / ".vataga").mkdir(exist_ok=True)
+    (folder / ".vataga" / "result.json").write_text(os.environ["FAKE_RESULT"])

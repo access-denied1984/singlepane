@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 import test_kanban_run as base
-from singlepane.core import items, kanban_run, review_cap
-from singlepane.settings import roles as role_data
+from vataga.core import items, kanban_run, review_cap
+from vataga.settings import roles as role_data
 
 PR_TEXT = "## What changed\n- X is cached now.\n\n## Checks\n- Tests passed."
 CARD = {"op": "create", "title": "NT-8 The rest", "body": "## Goal\nThe rest."}
@@ -326,7 +326,7 @@ class Routes(unittest.TestCase):
     # ---- the roles of the project reach the choice of profiles and the briefs
 
     def test_the_pool_rules_of_the_projects_roles_reach_the_choice_of_profiles(self):
-        from singlepane import cli
+        from vataga import cli
         spec = self.lean()
         spec["checker"]["pool_rule"] = "least_busy"
         project = self.project_with(spec)
@@ -542,10 +542,10 @@ class Routes(unittest.TestCase):
         return base.git(Path(self.state()["worktree"]), "rev-parse", "HEAD")
 
     def condition_of(self, **merge):
-        from singlepane.settings import workflow
+        from vataga.settings import workflow
         document = workflow.build(project={"merge": {"approver": "run", "on_reset": "owner", **merge}}, project_name="p")
         self.project = dataclasses.replace(self.project, workflow=document)
-        from singlepane.core import merge_condition
+        from vataga.core import merge_condition
         return merge_condition.effective(self.project)
 
     def test_an_accept_is_stored_on_the_reviewed_head_and_meets_the_merge_condition(self):
@@ -622,17 +622,17 @@ class Routes(unittest.TestCase):
     def test_with_two_open_pools_the_orchestrator_runs_through_the_real_choice(self):
         from datetime import datetime, timedelta, timezone
         from types import SimpleNamespace
-        from singlepane.accounts.governor import Limits
-        from singlepane.accounts.usage import Window
-        from singlepane.settings.config import Pool
+        from vataga.accounts.governor import Limits
+        from vataga.accounts.usage import Window
+        from vataga.settings.config import Pool
         machine = SimpleNamespace(
             pools={"a": Pool("a", "claude", "claude", profile="worker"), "b": Pool("b", "codex", "codex", profile="reviewer")},
             limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10), projects={})
         self.start()
         now = datetime.now(timezone.utc)
         read = lambda pool, at: (Window(0, at + timedelta(hours=4)), Window(10 if pool.name == "a" else 20, at + timedelta(days=6)))
-        with mock.patch("singlepane.settings.config.load", return_value=machine), \
-                mock.patch("singlepane.accounts.usage.read_pool", read):
+        with mock.patch("vataga.settings.config.load", return_value=machine), \
+                mock.patch("vataga.accounts.usage.read_pool", read):
             self.board_set("t_1", "done", runs=[completed("reviewer", "escalate", FINDINGS)])
             self.assertEqual(self.deliver(pick=None), "RUNNING")
         create = self.creates()[-1]
@@ -653,7 +653,7 @@ class Routes(unittest.TestCase):
         self.assertFalse(kanban_run.pr_approved(self.project, self.state_dir, s, rejected, flow, pick=self.pick))
 
     def test_the_runs_approved_commit_is_the_reviewers_positive_verdict_and_a_refusal_cancels_it(self):
-        from singlepane.core import merge_condition
+        from vataga.core import merge_condition
         graph = role_data.parse_presets({"lean": self.lean()})["lean"]
         head = "abc123def456"
         runs = [("t_1", {"outcome": "completed", "metadata": {"approved_commit": head}, "at": "1"})]
@@ -721,7 +721,7 @@ class Routes(unittest.TestCase):
         self.task = self.state()["resets"]["b" * 40]["task"]
 
     def resume(self):
-        from singlepane.core import events, run_events
+        from vataga.core import events, run_events
         info = {"state": "OPEN", "headRefOid": "b" * 40, "baseRefName": "master", "reviewDecision": "", "reviews": []}
         handlers = run_events.Handlers([self.project], lambda repo: self.state_dir, lambda project: self.tracker,
                                        self.sent.append, pr_view=lambda repo, url: info, gate=lambda *a, **k: "no",
@@ -764,8 +764,8 @@ class Routes(unittest.TestCase):
     def hook(self, task):
         """The board-done hook for the task: the real `append_board_done` appends the event and the dispatcher handles
         it; no `run.resume` is appended or delivered."""
-        from singlepane import cli
-        from singlepane.core import events, run_events
+        from vataga import cli
+        from vataga.core import events, run_events
         payload = json.dumps({"hook_event_name": "kanban_task_completed", "extra": {"task_id": task}})
         machine = SimpleNamespace(projects={"p": self.project}, event_workers=1, owner_channel=None, language={})
         with mock.patch.object(cli, "state_dir_of", lambda repo: self.state_dir):

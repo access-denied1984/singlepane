@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import jsonschema
 import pytest
 
-from singlepane.engine import api, chat, daemon, events, machine_file, settings, watch
-from singlepane.engine.journal import Journal
+from vataga.engine import api, chat, daemon, events, machine_file, settings, watch
+from vataga.engine.journal import Journal
 from tests.engine.conftest import problems, schema, validator
 from tests.engine.test_inbox import CUSTOM, at_worker_question
 
@@ -51,7 +51,7 @@ def test_schemas_closed():
 
 @pytest.fixture
 def loaded(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n')
     return settings.load(None, machine_file=tmp_path / "machine.toml")
 

@@ -5,9 +5,9 @@ import dataclasses
 
 import pytest
 
-from singlepane.core import kanban_run, reactions, run_events, status_journal
-from singlepane.core.items import Store
-from singlepane.settings import config, workflow
+from vataga.core import kanban_run, reactions, run_events, status_journal
+from vataga.core.items import Store
+from vataga.settings import config, workflow
 from test_status_journal import EVENTS, Tracker, history, items, reload
 
 
@@ -103,7 +103,7 @@ def handle(world, tracker, record):
 
 
 def pr_closed():
-    from singlepane.core import events
+    from vataga.core import events
     return events.event("github", "pr.closed", "p", "pr:9", {"number": 9}, run="SP-7")
 
 
@@ -261,7 +261,7 @@ class Gone(Tracker):
         raise OSError("404")
 
     def read_card(self, number):
-        from singlepane.ports.tracker import NotFound, Unknown
+        from vataga.ports.tracker import NotFound, Unknown
         return NotFound() if self.gone else Unknown("outage")
 
 

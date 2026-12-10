@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane import cli
+from vataga import cli
 
 CLONE = Path(__file__).resolve().parent.parent
 
@@ -22,7 +22,7 @@ def test_doctor_has_no_old_paths_option(option, monkeypatch, capsys):
 
 
 def test_no_module_old_paths():
-    assert importlib.util.find_spec("singlepane.core.old_paths") is None
+    assert importlib.util.find_spec("vataga.core.old_paths") is None
     assert not (CLONE / "defaults" / "old-paths.txt").exists()
 
 

@@ -94,8 +94,8 @@
       },
       "comment_only": {
         "readers": {
-          "tests/engine/test_extracted.py": ["singlepane/*", "tests/*"],
-          "tests/engine/test_run_actions.py": ["singlepane/engine/run.py"]
+          "tests/engine/test_extracted.py": ["vataga/*", "tests/*"],
+          "tests/engine/test_run_actions.py": ["vataga/engine/run.py"]
         }
       },
       "coverage": {"collector": "python", "whole": ["tools/coverage/*"]}
@@ -195,15 +195,15 @@
           "tests/test_public_surface.py": ["*"],
           "tests/test_old_paths_removed.py": ["*"],
           "tests/test_versions.py": ["*"],
-          "tests/test_package.py": ["singlepane/*"],
-          "tests/test_notify_routing.py": ["singlepane/*"],
-          "tests/test_roles.py": ["singlepane/*"],
-          "tests/test_retro_collect.py": ["singlepane/retro/*"],
-          "tests/test_install_without_pip.py": ["singlepane/*"],
+          "tests/test_package.py": ["vataga/*"],
+          "tests/test_notify_routing.py": ["vataga/*"],
+          "tests/test_roles.py": ["vataga/*"],
+          "tests/test_retro_collect.py": ["vataga/retro/*"],
+          "tests/test_install_without_pip.py": ["vataga/*"],
           "tests/test_without_extras.py": ["tests/*"],
-          "tests/test_group_shared.py": ["singlepane/*", "tests/*"],
-          "tests/test_run_steps.py": ["singlepane/core/*"],
-          "tests/test_planning.py": ["singlepane/*"]
+          "tests/test_group_shared.py": ["vataga/*", "tests/*"],
+          "tests/test_run_steps.py": ["vataga/core/*"],
+          "tests/test_planning.py": ["vataga/*"]
         }
       },
       "coverage": {"collector": "python", "whole": ["tools/coverage/*"]}
@@ -217,9 +217,9 @@
       },
       "comment_only": {
         "readers": {
-          "plugins/singlepane/tests/test_package.py": ["plugins/*"],
-          "plugins/singlepane/tests/test_telegram_taps.py": ["plugins/*"],
-          "plugins/singlepane/tests/test_singlepane_core.py": ["plugins/*"]
+          "plugins/vataga/tests/test_package.py": ["plugins/*"],
+          "plugins/vataga/tests/test_telegram_taps.py": ["plugins/*"],
+          "plugins/vataga/tests/test_vataga_core.py": ["plugins/*"]
         }
       },
       "coverage": {"collector": "python", "whole": ["tools/coverage/*"]}
@@ -277,13 +277,13 @@
   "rules": [
     {"glob": "*", "suites": ["deny-terms"], "despite_ignore": true},
     {
-      "glob": "singlepane/*",
+      "glob": "vataga/*",
       "suites": ["engine", "client", "core", "plugins", "product"],
-      "except": ["singlepane/web/*"],
+      "except": ["vataga/web/*"],
       "despite_ignore": true
     },
     {
-      "glob": "singlepane/web/*",
+      "glob": "vataga/web/*",
       "suites": ["engine"],
       "files": [
         "tests/engine/test_web_page.py",
@@ -293,7 +293,7 @@
       ],
       "despite_ignore": true
     },
-    {"glob": "singlepane/web/*", "suites": ["core"], "files": ["tests/test_package.py", "tests/test_page_budget.py"], "despite_ignore": true},
+    {"glob": "vataga/web/*", "suites": ["core"], "files": ["tests/test_package.py", "tests/test_page_budget.py"], "despite_ignore": true},
     {"glob": "pyproject.toml", "suites": ["engine", "client", "core", "plugins", "product"]},
     {"glob": "tests/conftest.py", "suites": ["engine", "client", "core", "product"]},
     {"glob": "tests/timeout_stacks.py", "suites": ["engine", "client", "core", "product"]},
@@ -321,7 +321,7 @@
     {"glob": "product/*", "suites": ["product"]},
     {"glob": "plugins/*", "suites": ["plugins"]},
     {
-      "glob": "plugins/singlepane/desktop/plugin.js",
+      "glob": "plugins/vataga/desktop/plugin.js",
       "suites": ["core"],
       "files": ["tests/test_capacity_ui.py", "tests/test_controls_scope_ui.py"]
     },

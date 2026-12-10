@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "singlepane"
+name = "vataga"
 version = "0.1.0"
 description = "Runs tracker cards with separate agent role sessions under the subscription limits."
 requires-python = ">=3.11"
@@ -13,10 +13,11 @@ dependencies = ["gherkin-official>=43.1"]
 test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4", "pytest-bdd==9.0.1", "pyyaml"]
 
 [project.scripts]
-singlepane = "singlepane.cli:main"
+vataga = "vataga.cli:main"
+singlepane = "vataga.core.legacy:deprecated_main"
 
 [tool.setuptools.packages.find]
-include = ["singlepane*"]
+include = ["vataga*"]
 exclude = ["extras*"]
 # regular packages only: the PEP 420 finder walks every folder, symlinks included, and a task worktree's docs/agents
 # link loops back into the tree
@@ -33,4 +34,4 @@ timeout = 120                    # seconds per test; a machine overrides it with
 timeout_method = "signal"        # fails only that test; also stops a long regex, which `thread` cannot interrupt
 
 [tool.setuptools.package-data]
-singlepane = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.toml", "engine/*.json", "engine/roles/*.md", "web/*", "web/*/*", "web/vendor/*/*", "web/vendor/ionic/svg/*"]
+vataga = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.toml", "engine/*.json", "engine/roles/*.md", "web/*", "web/*/*", "web/vendor/*/*", "web/vendor/ionic/svg/*"]

@@ -14,14 +14,14 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_kanban_run as base  # noqa: E402
-from singlepane import cli  # noqa: E402
-from singlepane.adapters.github import git_tools  # noqa: E402
-from singlepane.adapters.github.git_tools import TargetError  # noqa: E402
-from singlepane.core.handoff import HandoffError  # noqa: E402
-from singlepane.core.items import Store  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.adapters.github import git_tools  # noqa: E402
+from vataga.adapters.github.git_tools import TargetError  # noqa: E402
+from vataga.core.handoff import HandoffError  # noqa: E402
+from vataga.core.items import Store  # noqa: E402
+from vataga.settings import workflow  # noqa: E402
 import subprocess  # noqa: E402
-from singlepane.core import events, kanban_run, run_events  # noqa: E402
+from vataga.core import events, kanban_run, run_events  # noqa: E402
 
 
 class RunEventCase(unittest.TestCase):
@@ -309,7 +309,7 @@ class Triggers(Setup):
             self.assertEqual(cli.run_board_done(), 0)
         shown.assert_called_with("{}")
         self.assertEqual(self.inbox_kinds(), ["board.task_done"])
-        self.assertIn([sys.executable, "-m", "singlepane", "events", "run"], started)
+        self.assertIn([sys.executable, "-m", "vataga", "events", "run"], started)
 
 
 class Commands(Setup):
@@ -613,18 +613,18 @@ class Config(Setup):
             os.environ.pop("HARNESS_SWEEP", None)
             cli.run_board_done("/etc/other/machine.toml")
         loaded.assert_called_with("/etc/other/machine.toml")
-        self.assertIn([sys.executable, "-m", "singlepane", "--config", "/etc/other/machine.toml", "events", "run"], started)
+        self.assertIn([sys.executable, "-m", "vataga", "--config", "/etc/other/machine.toml", "events", "run"], started)
 
     def test_the_scheduled_retry_runs_with_the_config_of_the_command_that_asked(self):
         with mock.patch.object(cli.event_inbox, "schedule_run") as scheduled:
             cli.event_scheduler("/etc/other/machine.toml")(T0)
-        scheduled.assert_called_once_with(T0, argv=[sys.executable, "-m", "singlepane", "--config", "/etc/other/machine.toml",
+        scheduled.assert_called_once_with(T0, argv=[sys.executable, "-m", "vataga", "--config", "/etc/other/machine.toml",
                                                     "events", "run"])
 
 
 class Settings(unittest.TestCase):
     def test_event_workers_is_a_machine_setting_from_one_to_eight_default_two(self):
-        from singlepane.settings import config
+        from vataga.settings import config
         fields = {f.name: f for f in config.fields(config.Machine)}
         self.assertEqual(fields["event_workers"].default, 2)
         for bad in (0, 9, "2", True):
@@ -634,7 +634,7 @@ class Settings(unittest.TestCase):
 
     def test_the_machine_file_sets_it_and_a_shared_file_may_not(self):
         import tempfile
-        from singlepane.settings import config
+        from vataga.settings import config
         with tempfile.TemporaryDirectory() as raw:
             machine, shared = Path(raw) / "machine.toml", Path(raw) / "harness.toml"
             machine.write_text('event_workers = 3\n[pools.c]\nclient = "claude"\n')

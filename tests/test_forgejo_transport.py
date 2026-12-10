@@ -15,9 +15,9 @@ from typing import cast
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.ports import tracker
-from singlepane.settings.config import Project
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.ports import tracker
+from vataga.settings.config import Project
 
 TOKEN = "test-scope-token"
 HOST = "tracker.example.invalid"
@@ -171,7 +171,7 @@ class ForgejoTransport(unittest.TestCase):
         self.assertEqual(git.call_args.args[0], ["git", "-C", "/git-dir", "remote", "get-url", "origin"])
 
     def test_multipart_body_and_type_are_sent_verbatim(self):
-        from singlepane.adapters.forgejo.forgejo_transport import multipart
+        from vataga.adapters.forgejo.forgejo_transport import multipart
 
         self.server.replies[:] = [ok({"id": 1})]
         data, content_type = multipart("attachment", "report.txt", b"payload\x00\xff")

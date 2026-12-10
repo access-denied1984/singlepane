@@ -12,11 +12,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.adapters.forgejo import forgejo_issues
-from singlepane.ports import tracker
-from singlepane.adapters.forgejo.forgejo_issues import Issues, PartialUpload, Refused, UploadFailed
-from singlepane.adapters.forgejo.forgejo_transport import ForgejoError, Transport
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.adapters.forgejo import forgejo_issues
+from vataga.ports import tracker
+from vataga.adapters.forgejo.forgejo_issues import Issues, PartialUpload, Refused, UploadFailed
+from vataga.adapters.forgejo.forgejo_transport import ForgejoError, Transport
 
 TOKEN = "issues-test-token"
 BASE = datetime(2026, 11, 20, 12, 0, 0, tzinfo=timezone.utc)

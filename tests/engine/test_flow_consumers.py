@@ -1,11 +1,11 @@
-"""The inbox, `works_on`, the daemon and the settings read a workflow only through the `Flow` facade (singlepane/engine/flow.py)."""
+"""The inbox, `works_on`, the daemon and the settings read a workflow only through the `Flow` facade (vataga/engine/flow.py)."""
 from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import daemon, inbox, run, settings as settings_module, works_on
-from singlepane.engine.ports import Facts, IncompleteRead, Pr, Task
-from singlepane.engine.refs import Ref
+from vataga.engine import daemon, inbox, run, settings as settings_module, works_on
+from vataga.engine.ports import Facts, IncompleteRead, Pr, Task
+from vataga.engine.refs import Ref
 from tests.engine import staged
 
 
@@ -102,8 +102,8 @@ def test_check_host_uses_the_flows_needs_host(monkeypatch):
     monkeypatch.setattr(settings_module.Settings, "repository_value", lambda self, repository, key, default=None: "forge")
     monkeypatch.setattr(settings_module.Settings, "is_scheme", lambda self, repository, name: True)
     monkeypatch.setattr(settings_module.Settings, "scheme", lambda self, repository, name: "a scheme")
-    monkeypatch.setattr("singlepane.engine.scheme_check.needs_host", lambda scheme: StubFlow().needs_host())
-    monkeypatch.setattr("singlepane.engine.refs.enabled", lambda loaded, repository: ["task"])
-    monkeypatch.setattr("singlepane.engine.trackers.host_supports", lambda loaded, repository: {"checks"})
+    monkeypatch.setattr("vataga.engine.scheme_check.needs_host", lambda scheme: StubFlow().needs_host())
+    monkeypatch.setattr("vataga.engine.refs.enabled", lambda loaded, repository: ["task"])
+    monkeypatch.setattr("vataga.engine.trackers.host_supports", lambda loaded, repository: {"checks"})
     found.check_host("demo")
     assert len(failed) == 1 and "stubbed_method" in failed[0] and "'task'" in failed[0]

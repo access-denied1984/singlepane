@@ -12,9 +12,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.core import controls, owner_stop, queue_rule, workers  # noqa: E402
-from singlepane.settings import config, workflow  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import controls, owner_stop, queue_rule, workers  # noqa: E402
+from vataga.settings import config, workflow  # noqa: E402
 
 MACHINE = ('# the machine\n[pools.c]\nclient = "claude"\n[projects.alpha]\nrepo = "/a"\nkey = "A"\ndelivery = "push"\n'
            '[projects.beta]\nrepo = "/b"\nkey = "B"\ndelivery = "push"\n')

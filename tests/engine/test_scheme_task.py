@@ -6,8 +6,8 @@ import tomllib
 
 import pytest
 
-from singlepane.engine import interpret, scheme
-from singlepane.engine.decisions import Ask, End, Step, Wait
+from vataga.engine import interpret, scheme
+from vataga.engine.decisions import Ask, End, Step, Wait
 from tests.engine import staged
 from tests.engine.cases import CASES, CHECKED, EARLY, PR, ROUND_LIMIT, e, facts
 
@@ -514,8 +514,8 @@ def test_the_conflict_runs_of_a_moved_base_count_up_to_the_conflict_limit(name):
 
 # ---- the architect role decides a worker's split (the shipped scheme, through the engine)
 
-from singlepane.engine import run
-from singlepane.engine.journal import Journal
+from vataga.engine import run
+from vataga.engine.journal import Journal
 from tests.engine import test_qa_prompt as prompt
 from tests.engine import test_run as base
 

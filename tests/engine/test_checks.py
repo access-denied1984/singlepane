@@ -3,8 +3,8 @@ import types
 
 import pytest
 
-from singlepane.engine import checks, run, settings
-from singlepane.engine.ports import Task
+from vataga.engine import checks, run, settings
+from vataga.engine.ports import Task
 from tests.engine import test_live_check as live_check
 from tests.engine import test_qa_prompt as prompt
 from tests.engine import test_run as base

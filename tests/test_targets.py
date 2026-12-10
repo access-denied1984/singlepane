@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.adapters.github import git_tools  # noqa: E402
+from vataga.adapters.github import git_tools  # noqa: E402
 
 
 def git(repo, *args):

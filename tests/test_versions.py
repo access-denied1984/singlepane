@@ -1,5 +1,5 @@
-"""singlepane runs from installed versions: a merge into its own clone installs the next one beside the running one,
-and the command switches to it only when singlepane is idle."""
+"""vataga runs from installed versions: a merge into its own clone installs the next one beside the running one,
+and the command switches to it only when vataga is idle."""
 import fcntl
 import os
 import subprocess
@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.core import events, versions
-from singlepane.core.run_events import Handlers
-from singlepane.settings import workflow
+from vataga.core import events, versions
+from vataga.core.run_events import Handlers
+from vataga.settings import workflow
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
 
@@ -22,7 +22,7 @@ def git(cwd, *args):
 
 
 class World:
-    """A clone of singlepane, the install root, the bin dir and one project (the clone) with its state dir."""
+    """A clone of vataga, the install root, the bin dir and one project (the clone) with its state dir."""
 
     def __init__(self, tmp_path):
         self.clone = tmp_path / "clone"
@@ -30,15 +30,15 @@ class World:
         self.state = tmp_path / "state"
         self.sweep = tmp_path / "sweep.lock"
         git(tmp_path, "init", "-q", "-b", "master", str(self.clone))
-        (self.clone / "singlepane").mkdir()
-        (self.clone / "singlepane" / "__init__.py").write_text("VERSION = 1\n")
-        (self.clone / "singlepane" / "__main__.py").write_text("from . import VERSION\nprint('version', VERSION)\n")
+        (self.clone / "vataga").mkdir()
+        (self.clone / "vataga" / "__init__.py").write_text("VERSION = 1\n")
+        (self.clone / "vataga" / "__main__.py").write_text("from . import VERSION\nprint('version', VERSION)\n")
         self.commit("one")
         self.project = SimpleNamespace(name="p", repo=str(self.clone))
 
     def commit(self, text):
-        (self.clone / "singlepane" / "__init__.py").write_text(f"VERSION = {len(text)}\n") if text != "one" else None
-        git(self.clone, "add", "singlepane")
+        (self.clone / "vataga" / "__init__.py").write_text(f"VERSION = {len(text)}\n") if text != "one" else None
+        git(self.clone, "add", "vataga")
         git(self.clone, "commit", "-q", "--allow-empty", "-m", text)
         return git(self.clone, "rev-parse", "HEAD")
 
@@ -46,12 +46,12 @@ class World:
         return self.state
 
     def install_first(self):
-        commit = versions.install(self.clone, self.root, self.bin, "singlepane")
-        versions.switch(self.root, commit, self.bin, "singlepane")
+        commit = versions.install(self.clone, self.root, self.bin, "vataga")
+        versions.switch(self.root, commit, self.bin, "vataga")
         return commit
 
     def runs_from(self):
-        link = self.bin / "singlepane"
+        link = self.bin / "vataga"
         return link.resolve().parent.parent.name
 
     def merge(self, apply="between_runs", **idle):
@@ -72,16 +72,16 @@ def world(tmp_path):
 def test_an_installed_version_is_the_commit_in_its_own_venv_and_the_command_runs_it(world):
     first = world.install_first()
     version = world.root / "versions" / first
-    assert (version / "venv" / "bin" / "python").exists() and (version / "src" / "singlepane" / "__init__.py").exists()
-    assert (world.bin / "singlepane").is_symlink() and world.runs_from() == first
-    done = subprocess.run([str(world.bin / "singlepane")], capture_output=True, text=True, cwd=world.root)
+    assert (version / "venv" / "bin" / "python").exists() and (version / "src" / "vataga" / "__init__.py").exists()
+    assert (world.bin / "vataga").is_symlink() and world.runs_from() == first
+    done = subprocess.run([str(world.bin / "vataga")], capture_output=True, text=True, cwd=world.root)
     assert (done.returncode, done.stdout.strip()) == (0, "version 1"), done.stderr
 
 
 def test_a_version_never_changes_when_the_clone_does(world):
     first = world.install_first()
     world.commit("changed clone")
-    done = subprocess.run([str(world.bin / "singlepane")], capture_output=True, text=True, cwd=world.root)
+    done = subprocess.run([str(world.bin / "vataga")], capture_output=True, text=True, cwd=world.root)
     assert done.stdout.strip() == "version 1" and world.runs_from() == first
 
 
@@ -138,24 +138,24 @@ def test_the_symlink_switch_is_an_atomic_rename_over_the_existing_link(world, mo
     renames = []
     real = os.replace
     monkeypatch.setattr(versions.os, "replace", lambda a, b: (renames.append((os.readlink(a), str(b), os.path.lexists(b))), real(a, b)))
-    versions.switch(world.root, new, world.bin, "singlepane")
+    versions.switch(world.root, new, world.bin, "vataga")
     current = str(world.root / "current")
     assert (str(world.root / "versions" / new), current, True) in renames    # the old link was there when it was replaced
     assert world.runs_from() == new and old != new
 
 
 def test_the_switch_replaces_a_plain_wrapper_file_of_an_older_install(world):
-    commit = versions.install(world.clone, world.root, world.bin, "singlepane")
+    commit = versions.install(world.clone, world.root, world.bin, "vataga")
     world.bin.mkdir(parents=True)
-    (world.bin / "singlepane").write_text("#!/bin/sh\nold wrapper\n")
-    versions.switch(world.root, commit, world.bin, "singlepane")
-    assert (world.bin / "singlepane").is_symlink() and world.runs_from() == commit
+    (world.bin / "vataga").write_text("#!/bin/sh\nold wrapper\n")
+    versions.switch(world.root, commit, world.bin, "vataga")
+    assert (world.bin / "vataga").is_symlink() and world.runs_from() == commit
 
 
 def test_switching_to_a_version_that_is_not_installed_fails_and_changes_nothing(world):
     old = world.install_first()
     with pytest.raises(FileNotFoundError):
-        versions.switch(world.root, "0" * 40, world.bin, "singlepane")
+        versions.switch(world.root, "0" * 40, world.bin, "vataga")
     assert world.runs_from() == old
 
 
@@ -194,7 +194,7 @@ def write_run(world, name, **fields):
 
 def board_of(monkeypatch, statuses):
     """`kanban_run.board_task` answering from `statuses` (task id -> status); an id missing is a task the board does not know."""
-    from singlepane.core import kanban_run
+    from vataga.core import kanban_run
     asked = []
 
     def show(task_id):
@@ -260,7 +260,7 @@ def test_old_versions_are_pruned_but_the_running_and_waiting_ones_stay(world):
     commits = [first]
     for number in range(5):
         world.commit("x" * (number + 5))
-        commits.append(versions.install(world.clone, world.root, world.bin, "singlepane"))
+        commits.append(versions.install(world.clone, world.root, world.bin, "vataga"))
         os.utime(world.root / "versions" / commits[-1], (1_000_000 + number, 1_000_000 + number))
     versions.prune(world.root)
     left = {d.name for d in (world.root / "versions").iterdir()}
@@ -297,7 +297,7 @@ def test_a_clone_left_behind_installs_nothing(world):
     assert seen == [] and len(told) == 1
 
 
-# ─── the tick and `singlepane update` ─────────────────────────────────────────
+# ─── the tick and `vataga update` ─────────────────────────────────────────
 
 def machine_of(world, apply="between_runs"):
     project = SimpleNamespace(name="p", repo=str(world.clone), workflow=workflow.build(project={"update": {"apply": apply}}, project_name="p"))
@@ -306,7 +306,7 @@ def machine_of(world, apply="between_runs"):
 
 @pytest.fixture
 def cli_world(world, monkeypatch):
-    from singlepane import cli
+    from vataga import cli
     monkeypatch.setattr(cli, "state_dir_of", world.state_dir_of)
     monkeypatch.setattr(versions, "default_root", lambda: world.root)
     monkeypatch.setattr(versions, "sweep_lock_path", lambda: world.sweep)
@@ -380,7 +380,7 @@ def test_a_tick_that_switched_starts_over_from_the_command(cli_world, monkeypatc
     monkeypatch.setattr(cli.workers, "reconcile", lambda *a, **k: pytest.fail("the old code went on"))
     with pytest.raises(Reached):
         cli.run_tick(machine_of(world), lambda text: None, False, world.root / "mode.json", lock_fd=9)
-    link = str(world.bin / "singlepane")
+    link = str(world.bin / "vataga")
     assert calls == [(link, [link, "--config", "/m.toml", "tick", "--lock-fd", "9"])]
 
 
@@ -513,44 +513,44 @@ def run_in_version(root, commit, code, tmp_path):
                           cwd=tmp_path, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
 
 
-BUILD = ("from singlepane.ports.registry import Registry; found = Registry().build('tracker', {'adapter': 'real', 'option': 7}, None); "
+BUILD = ("from vataga.ports.registry import Registry; found = Registry().build('tracker', {'adapter': 'real', 'option': 7}, None); "
          "print(type(found).__module__, found.settings, found.answer)")
 
 
 def test_a_version_keeps_the_adapter_and_its_dependency_installed_in_the_python_that_installed_it(adapter_python, tmp_path):
-    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", python=str(adapter_python))
+    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "vataga", python=str(adapter_python))
     done = run_in_version(tmp_path / "share", commit, BUILD, tmp_path)
     assert (done.returncode, done.stdout.strip()) == (0, "real_adapter {'option': 7} 42"), done.stderr
 
 
 def test_the_adapter_survives_the_switch_to_the_next_version(adapter_python, tmp_path):
     root, bin_dir = tmp_path / "share", tmp_path / "bin"
-    first = versions.install(REPO, root, bin_dir, "singlepane", python=str(adapter_python))
-    versions.switch(root, first, bin_dir, "singlepane")
+    first = versions.install(REPO, root, bin_dir, "vataga", python=str(adapter_python))
+    versions.switch(root, first, bin_dir, "vataga")
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", str(REPO), str(clone)], check=True, capture_output=True)
     git(clone, "commit", "-q", "--allow-empty", "-m", "next")
-    # the installing python is now a version of singlepane itself: it passes on the sites its first install recorded
+    # the installing python is now a version of vataga itself: it passes on the sites its first install recorded
     installed = root / "current" / "venv" / "bin" / "python"
-    second = versions.install(clone, root, bin_dir, "singlepane", python=str(installed))
-    versions.switch(root, second, bin_dir, "singlepane")
+    second = versions.install(clone, root, bin_dir, "vataga", python=str(installed))
+    versions.switch(root, second, bin_dir, "vataga")
     assert second != first
     done = run_in_version(root, second, BUILD, tmp_path)
     assert (done.returncode, done.stdout.strip()) == (0, "real_adapter {'option': 7} 42"), done.stderr
 
 
 def test_a_version_without_those_directories_does_not_find_the_adapter(adapter_python, tmp_path):
-    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "singlepane", python=str(adapter_python), sites=[])
+    commit = versions.install(REPO, tmp_path / "share", tmp_path / "bin", "vataga", python=str(adapter_python), sites=[])
     done = run_in_version(tmp_path / "share", commit, BUILD, tmp_path)
     assert done.returncode != 0 and "unknown adapter" in done.stderr
 
 
 def test_the_sites_default_to_those_of_the_installing_python_and_are_recorded(world):
     import importlib.util
-    commit = versions.install(world.clone, world.root, world.bin, "singlepane")
+    commit = versions.install(world.clone, world.root, world.bin, "vataga")
     recorded = versions.layout(world.root)["sites"]
     assert recorded and str(Path(importlib.util.find_spec("pytest").origin).parent.parent) in recorded
-    pth = next((world.root / "versions" / commit / "venv").glob("lib/python*/site-packages/singlepane-adapters.pth")).read_text()
+    pth = next((world.root / "versions" / commit / "venv").glob("lib/python*/site-packages/vataga-adapters.pth")).read_text()
     assert all(site in pth for site in recorded)
 
 
@@ -564,7 +564,7 @@ def test_a_python_that_is_an_installed_version_passes_on_the_recorded_sites(worl
 
 # ─── no process starts between the check and the switch ──────────────────────
 
-CHILD = "import sys; from singlepane.core import versions; versions.enter_activity(sys.argv[1]); print('entered', flush=True)"
+CHILD = "import sys; from vataga.core import versions; versions.enter_activity(sys.argv[1]); print('entered', flush=True)"
 
 
 def child(path, tmp_path):
@@ -637,9 +637,9 @@ def test_a_process_that_works_keeps_a_switch_from_starting(world, tmp_path):
 # ─── what starts a process starts the installed command ──────────────────────
 
 def test_the_command_to_start_is_the_installed_one_or_this_python(world):
-    assert versions.command_argv(world.root) == [sys.executable, "-m", "singlepane"]
+    assert versions.command_argv(world.root) == [sys.executable, "-m", "vataga"]
     world.install_first()
-    assert versions.command_argv(world.root) == [str(world.bin / "singlepane")]
+    assert versions.command_argv(world.root) == [str(world.bin / "vataga")]
 
 
 def test_a_child_does_not_inherit_the_path_of_the_version_that_starts_it(world):
@@ -652,7 +652,7 @@ def test_a_child_does_not_inherit_the_path_of_the_version_that_starts_it(world):
 def test_the_command_started_after_a_switch_runs_the_new_version(world):
     old = world.install_first()
     new = world.merge(apply="manual")
-    versions.switch(world.root, new, world.bin, "singlepane")
+    versions.switch(world.root, new, world.bin, "vataga")
     env = versions.child_env({**os.environ, "PYTHONPATH": str(world.root / "versions" / old / "src")}, world.root)
     done = subprocess.run(versions.command_argv(world.root), capture_output=True, text=True, cwd=world.root, env=env)
     assert done.stdout.strip() == "version 4"
@@ -667,7 +667,7 @@ def installed(cli_world):
 
 def test_the_inbox_runner_the_tick_and_the_hooks_start_the_installed_command(installed, monkeypatch, tmp_path):
     cli, world = installed
-    link = str(world.bin / "singlepane")
+    link = str(world.bin / "vataga")
     assert cli.events_argv("/m.toml") == [link, "--config", "/m.toml", "events", "run"]
     started = []
 
@@ -695,7 +695,7 @@ def test_a_process_that_started_from_a_replaced_version_starts_over_from_the_com
     cli, world = installed
     old = versions.current(world.root)
     new = world.merge(apply="manual")
-    versions.switch(world.root, new, world.bin, "singlepane")
+    versions.switch(world.root, new, world.bin, "vataga")
     monkeypatch.setattr(versions, "own_version", lambda root=None: old)
     monkeypatch.setenv("PYTHONPATH", str(world.root / "versions" / old / "src"))
     calls = []
@@ -704,7 +704,7 @@ def test_a_process_that_started_from_a_replaced_version_starts_over_from_the_com
     cli.work_under_current_version(["--config", "/m.toml", "tick", "--lock-fd", "9"], 9)
     assert calls[0] == ("inheritable", 9, True)
     path, argv, env = calls[1]
-    assert (path, argv) == (str(world.bin / "singlepane"), [str(world.bin / "singlepane"), "--config", "/m.toml", "tick", "--lock-fd", "9"])
+    assert (path, argv) == (str(world.bin / "vataga"), [str(world.bin / "vataga"), "--config", "/m.toml", "tick", "--lock-fd", "9"])
     assert "PYTHONPATH" not in env and not versions._shared
 
 
@@ -734,7 +734,7 @@ def test_the_tick_the_reconcile_and_events_run_take_the_activity_lock_first_and_
 
 
 def test_a_tick_from_an_installed_version_does_not_restart_when_the_clone_moves(monkeypatch):
-    from singlepane import cli
+    from vataga import cli
     monkeypatch.setattr(cli, "own_repo", lambda machine: "/the/clone")
     monkeypatch.setattr(versions, "own_version", lambda root=None: None)
     assert cli.own_checkout(None) == "/the/clone"
@@ -745,27 +745,27 @@ def test_a_tick_from_an_installed_version_does_not_restart_when_the_clone_moves(
 # ─── a real tracker adapter and a real start over ───────────────────────────
 
 def adapter_package():
-    """(package folder, tracker kind) of an external tracker adapter, or None. `SINGLEPANE_ADAPTER_SRC` (the package folder) and
-    `SINGLEPANE_ADAPTER_KIND` name it; else a checkout `singlepane-<kind>` beside this repository holding `singlepane_<kind>`."""
-    named, kind = os.environ.get("SINGLEPANE_ADAPTER_SRC"), os.environ.get("SINGLEPANE_ADAPTER_KIND")
+    """(package folder, tracker kind) of an external tracker adapter, or None. `VATAGA_ADAPTER_SRC` (the package folder) and
+    `VATAGA_ADAPTER_KIND` name it; else a checkout `vataga-<kind>` beside this repository holding `vataga_<kind>`."""
+    named, kind = os.environ.get("VATAGA_ADAPTER_SRC"), os.environ.get("VATAGA_ADAPTER_KIND")
     if named and kind:
         path = Path(named)
         return (path, kind) if (path / "__init__.py").is_file() else None
     for base in REPO.parents[:3]:
-        for checkout in sorted(base.glob("singlepane-*")):
-            kind = checkout.name.removeprefix("singlepane-")
-            if (checkout / f"singlepane_{kind}" / "__init__.py").is_file():
-                return checkout / f"singlepane_{kind}", kind
+        for checkout in sorted(base.glob("vataga-*")):
+            kind = checkout.name.removeprefix("vataga-")
+            if (checkout / f"vataga_{kind}" / "__init__.py").is_file():
+                return checkout / f"vataga_{kind}", kind
     return None
 
 
 ADAPTER_BUILD = (
-    "import sys, json; from pathlib import Path; from types import SimpleNamespace; import singlepane\n"
-    "from singlepane.ports import tracker\n"
+    "import sys, json; from pathlib import Path; from types import SimpleNamespace; import vataga\n"
+    "from vataga.ports import tracker\n"
     "tracker.load_plugins([sys.argv[1]])\n"
     "Path(sys.argv[2]).write_text('key')\n"
     "found = tracker.build(SimpleNamespace(name='p', tracker=sys.argv[3], token_file=sys.argv[2], project_id='x', api='http://127.0.0.1:1', tracker_public=False))\n"
-    "print(json.dumps([type(found).__name__, type(found).__module__, singlepane.__file__, found.project_id]))\n")
+    "print(json.dumps([type(found).__name__, type(found).__module__, vataga.__file__, found.project_id]))\n")
 
 
 def build_adapter_in(root, commit, tmp_path, package, kind):
@@ -780,12 +780,12 @@ def build_adapter_in(root, commit, tmp_path, package, kind):
 def install_two_versions(tmp_path, root=None):
     """The repository's HEAD installed and switched to, then the next commit of a clone of it installed beside it."""
     root, bin_dir = root or tmp_path / "share", tmp_path / "bin"
-    first = versions.install(REPO, root, bin_dir, "singlepane")
-    versions.switch(root, first, bin_dir, "singlepane")
+    first = versions.install(REPO, root, bin_dir, "vataga")
+    versions.switch(root, first, bin_dir, "vataga")
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", "-q", str(REPO), str(clone)], check=True, capture_output=True)
     git(clone, "commit", "-q", "--allow-empty", "-m", "next")
-    second = versions.install(clone, root, bin_dir, "singlepane", python=str(root / "current" / "venv" / "bin" / "python"))
+    second = versions.install(clone, root, bin_dir, "vataga", python=str(root / "current" / "venv" / "bin" / "python"))
     assert second != first
     return root, bin_dir, first, second
 
@@ -793,12 +793,12 @@ def install_two_versions(tmp_path, root=None):
 def test_a_real_tracker_adapter_is_built_by_the_installed_version_and_by_the_next_one_after_the_switch(tmp_path):
     found = adapter_package()
     if found is None:
-        pytest.skip("no adapter package here: put a `singlepane-<kind>` checkout beside this repository, or set SINGLEPANE_ADAPTER_SRC and SINGLEPANE_ADAPTER_KIND")
+        pytest.skip("no adapter package here: put a `vataga-<kind>` checkout beside this repository, or set VATAGA_ADAPTER_SRC and VATAGA_ADAPTER_KIND")
     package, kind = found
     root, bin_dir, first, second = install_two_versions(tmp_path)
     for commit in (first, second):
         if commit == second:
-            versions.switch(root, second, bin_dir, "singlepane")
+            versions.switch(root, second, bin_dir, "vataga")
         name, module, where, project_id = build_adapter_in(root, commit, tmp_path, package, kind)
         assert (name, module.split(".")[0], project_id) == (kind.capitalize(), package.name, "x")
         assert where.startswith(str(root / "versions" / commit))
@@ -806,15 +806,15 @@ def test_a_real_tracker_adapter_is_built_by_the_installed_version_and_by_the_nex
 
 TRACE_PLUGIN = (
     "import os, sys\n"
-    "import singlepane\n"
+    "import vataga\n"
     "with open(os.environ['TRACE_FILE'], 'a') as trace:\n"
-    "    trace.write(f'{os.getpid()} {singlepane.__file__} {\" \".join(sys.argv[1:])}\\n')\n")
+    "    trace.write(f'{os.getpid()} {vataga.__file__} {\" \".join(sys.argv[1:])}\\n')\n")
 
 
 def test_a_real_reconcile_switches_and_the_new_version_goes_on_with_the_same_process_lock_and_config(tmp_path):
     home = tmp_path / "home"
     (home / ".hermes").mkdir(parents=True)
-    root, bin_dir, first, second = install_two_versions(tmp_path, root=home / ".local" / "share" / "singlepane")     # where the command looks
+    root, bin_dir, first, second = install_two_versions(tmp_path, root=home / ".local" / "share" / "vataga")     # where the command looks
     config_repo = tmp_path / "config"
     (config_repo / "projects").mkdir(parents=True)
     (config_repo / "harness.toml").write_text("")
@@ -823,7 +823,7 @@ def test_a_real_reconcile_switches_and_the_new_version_goes_on_with_the_same_pro
     machine.write_text(f'config_repo = "{config_repo}"\ntrackers = ["{tmp_path / "trace.py"}"]\n[pools.c]\nclient = "claude"\n')
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TRACE_FILE": str(tmp_path / "trace"), "HARNESS_SWEEP_LOCK": str(tmp_path / "locks" / "sweep.lock"),
            "HARNESS_SWEEP_LOG": str(tmp_path / "sweep.log")}
-    done = subprocess.run([str(bin_dir / "singlepane"), "--config", str(machine), "reconcile"], capture_output=True, text=True, cwd=tmp_path,
+    done = subprocess.run([str(bin_dir / "vataga"), "--config", str(machine), "reconcile"], capture_output=True, text=True, cwd=tmp_path,
                           env=env, timeout=120)
     assert "reconcile crashed" not in done.stdout + done.stderr, done.stdout + done.stderr       # the new version ran the pass
     lines = [line.split(" ", 2) for line in (tmp_path / "trace").read_text().splitlines()]

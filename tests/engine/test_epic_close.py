@@ -2,8 +2,8 @@
 on the head of the target when it has a `## QA` section; what a `pass` and a `close anyway` count for is the epic's member set."""
 import pytest
 
-from singlepane.engine import interpret, scheme_check, settings
-from singlepane.engine.ports import Epic, Facts
+from vataga.engine import interpret, scheme_check, settings
+from vataga.engine.ports import Epic, Facts
 from tests.engine.cases import e
 
 WORKFLOW = "epic close"

@@ -6,9 +6,9 @@ import subprocess
 
 import pytest
 
-from singlepane.engine import bridge, settings, trackers
-from singlepane.engine.adapters import github
-from singlepane.engine.ports import StaleHead
+from vataga.engine import bridge, settings, trackers
+from vataga.engine.adapters import github
+from vataga.engine.ports import StaleHead
 from tests.engine.test_bridge import EXAMPLE, Setup
 from tests.engine.test_bridge import setup as _setup  # noqa: F401  the fixture
 
@@ -166,7 +166,7 @@ def test_a_host_that_has_every_method_enables_every_shipped_workflow(hosted):
 
 
 def test_code_host_unset_is_github_as_before(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text('[repositories.demo]\nengine = "new"\ntracker = "github:acme/demo"\n')
     loaded = settings.load("demo", tmp_path / "machine.toml")
@@ -176,7 +176,7 @@ def test_code_host_unset_is_github_as_before(tmp_path, monkeypatch):
 
 
 def test_an_unknown_code_host_is_named(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text('[repositories.demo]\nengine = "new"\ntracker = "github:acme/demo"\ncode_host = "nope"\n')
     loaded = settings.load("demo", tmp_path / "machine.toml")

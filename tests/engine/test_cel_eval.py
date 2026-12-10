@@ -1,7 +1,7 @@
-"""The condition language checker and evaluator (singlepane/engine/cel.py): types, guards, enums, short-circuit."""
+"""The condition language checker and evaluator (vataga/engine/cel.py): types, guards, enums, short-circuit."""
 import pytest
 
-from singlepane.engine.cel import CelError, Sig, check, evaluate, parse
+from vataga.engine.cel import CelError, Sig, check, evaluate, parse
 
 NAMES = {
     ("n",): Sig("int"),

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class WeeklyReport(unittest.TestCase):
     def test_it_writes_three_groupings_of_the_seven_day_report_to_the_days_file(self):
-        from singlepane.core import weekly_report
+        from vataga.core import weekly_report
         calls = []
 
         def fake_main(argv):
@@ -39,7 +39,7 @@ class WeeklyReport(unittest.TestCase):
         self.assertIn("rows --config m.toml report --days 7 --by role,effort", text)
 
     def test_a_failing_report_lands_in_the_file(self):
-        from singlepane.core import weekly_report
+        from vataga.core import weekly_report
 
         def fake_main(argv):
             print("harness: no config", file=sys.stderr)
@@ -52,7 +52,7 @@ class WeeklyReport(unittest.TestCase):
     def test_the_command_is_wired_and_prints_the_file(self):
         with tempfile.TemporaryDirectory() as raw:
             env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT)}
-            done = subprocess.run([sys.executable, "-m", "singlepane", "weekly-report"], capture_output=True,
+            done = subprocess.run([sys.executable, "-m", "vataga", "weekly-report"], capture_output=True,
                                   text=True, env=env, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
             written = Path(done.stdout.strip())

@@ -4,7 +4,7 @@ name: pages
 on:
   push:
     branches: [master]
-    paths: ["singlepane/web/**", "stories/**", ".github/workflows/pages.yml"]
+    paths: ["vataga/web/**", "stories/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 permissions:
   contents: write
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python scripts/build_pages.py singlepane/web _site
+      - run: python scripts/build_pages.py vataga/web _site
       - uses: actions/setup-node@v4
         with:
           node-version: 24

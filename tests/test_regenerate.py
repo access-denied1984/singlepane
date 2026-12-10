@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import regenerate  # noqa: E402
+from vataga.core import regenerate  # noqa: E402
 
 RULES = ({"paths": ("pnpm-lock.yaml", "**/yarn.lock"), "command": "echo regenerated > pnpm-lock.yaml"},)
 

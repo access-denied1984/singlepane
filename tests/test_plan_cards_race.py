@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 ROOT = str(Path(__file__).resolve().parent.parent)
 sys.path.insert(0, ROOT)
-from singlepane import cli  # noqa: E402
-from singlepane.settings import config  # noqa: E402
-from singlepane.core import queue_intents  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.settings import config  # noqa: E402
+from vataga.core import queue_intents  # noqa: E402
 
 
 def card(number):

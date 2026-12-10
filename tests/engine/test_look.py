@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import api, settings
+from vataga.engine import api, settings
 from tests.engine.test_settings_api import FakeDaemon, folder, put  # noqa: F401  (fixtures)
 
 WEB = Path(api.__file__).resolve().parent.parent / "web"

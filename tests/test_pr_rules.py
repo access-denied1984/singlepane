@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import pr_rules  # noqa: E402
+from vataga.core import pr_rules  # noqa: E402
 
 AREAS = [
     {"name": "backend", "reviewers": ["be-lead"],

@@ -1,4 +1,4 @@
-"""The page (singlepane/web): its sections, the fields it reads against the API's shapes, the offline text, the packaging,
+"""The page (vataga/web): its sections, the fields it reads against the API's shapes, the offline text, the packaging,
 the local listener serving it, and `engine open`. No JS runtime: the page is read as text."""
 import json
 import re
@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, api_json, chat, daemon, run, settings
-from singlepane.engine.inbox import Item
-from singlepane.engine.journal import Journal
-from singlepane.engine.refs import Ref
+from vataga import cli
+from vataga.engine import api, api_json, chat, daemon, run, settings
+from vataga.engine.inbox import Item
+from vataga.engine.journal import Journal
+from vataga.engine.refs import Ref
 from tests.engine.test_api_server import ask, loaded, server  # noqa: F401  (fixtures)
 
 WEB = Path(api.__file__).resolve().parent.parent / "web"
@@ -89,7 +89,7 @@ def test_offline_text_in_api_js():
     text = (WEB / "api.js").read_text()
     for key in ("api.offline", "api.last_answer", "api.no_answer", "api.reopen", "api.http_error"):     # the texts are keys
         assert f'"{key}"' in text, key
-    assert "singlepane is offline" not in text
+    assert "vataga is offline" not in text
     assert "EventSource(base + \"/api/events?auth=\" + encodeURIComponent(state.auth))" in text
     assert "replaceState" in text
     for kind in ("journal", "queue", "chat", "settings", "reset"):    # events.frame names each event by its kind: onmessage never sees them
@@ -99,8 +99,8 @@ def test_offline_text_in_api_js():
 
 def test_package_data_includes_web():
     data = tomllib.loads(Path(api.__file__).resolve().parents[2].joinpath("pyproject.toml").read_text())
-    assert {"web/*", "web/*/*", "web/vendor/*/*"} <= set(data["tool"]["setuptools"]["package-data"]["singlepane"])
-    assert "web/*" in data["tool"]["setuptools"]["package-data"]["singlepane"]
+    assert {"web/*", "web/*/*", "web/vendor/*/*"} <= set(data["tool"]["setuptools"]["package-data"]["vataga"])
+    assert "web/*" in data["tool"]["setuptools"]["package-data"]["vataga"]
     assert data["project"]["dependencies"] == ["gherkin-official>=43.1"]  # the page adds none; the QA scenario reader parses Gherkin
 
 
@@ -313,7 +313,7 @@ def test_mini_app_link(tmp_path):
     import shutil
     import subprocess
     from urllib.parse import parse_qs, unquote
-    from singlepane.engine import notify
+    from vataga.engine import notify
     from tests.engine.test_notify import SET_UP, load
     node = shutil.which("node")
     if node is None:

@@ -3,11 +3,11 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from singlepane.engine import providers, run, settings
-from singlepane.engine.agent import FINISHED, UNKNOWN
-from singlepane.engine.decisions import Ask, End, Wait
-from singlepane.engine.ports import Pr, Task
-from singlepane.engine.refs import Ref
+from vataga.engine import providers, run, settings
+from vataga.engine.agent import FINISHED, UNKNOWN
+from vataga.engine.decisions import Ask, End, Wait
+from vataga.engine.ports import Pr, Task
+from vataga.engine.refs import Ref
 from tests.engine.numbered import Numbered
 
 

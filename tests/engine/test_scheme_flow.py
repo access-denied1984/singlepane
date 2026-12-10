@@ -1,13 +1,13 @@
-"""`SchemeFlow` (singlepane/engine/scheme_flow.py) and the choice of flow in `run.step` and the daemon."""
+"""`SchemeFlow` (vataga/engine/scheme_flow.py) and the choice of flow in `run.step` and the daemon."""
 import copy
 from types import SimpleNamespace
 
-from singlepane.engine import daemon, flow as flow_module, pin, run, scheme_check
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Facts, Task
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import daemon, flow as flow_module, pin, run, scheme_check
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Facts, Task
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_run import REPOSITORY, TASK, build, journal as task_journal
 
 TABLE = {

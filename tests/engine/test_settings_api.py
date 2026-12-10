@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import agents, api, events, machine_file, settings, settings_view
+from vataga.engine import agents, api, events, machine_file, settings, settings_view
 
 
 class FakeDaemon:
@@ -28,7 +28,7 @@ class FakeDaemon:
 
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "state" / "api.token"}"\n\n[queue]\nparallel = 2  # two\n')
     return tmp_path
 
@@ -46,7 +46,7 @@ def test_the_server_fixture_never_touches_the_real_state_folder(folder, monkeypa
     def refuse():
         raise AssertionError("events.state_root() was read: the server would use the real state folder")
     monkeypatch.setattr(events, "state_root", refuse)
-    monkeypatch.setattr("singlepane.engine.journal.state_root", refuse)
+    monkeypatch.setattr("vataga.engine.journal.state_root", refuse)
     daemon = FakeDaemon(folder / "machine.toml")
     found = api.Server(daemon, daemon.loaded, ports=(0, 0))
     found.start()

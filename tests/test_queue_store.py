@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import queue_store  # noqa: E402
+from vataga.core import queue_store  # noqa: E402
 
 LIMITS = dict(machine_limit=2, project_limit=None)
 

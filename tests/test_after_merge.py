@@ -11,8 +11,8 @@ from unittest import mock
 import test_kanban_run as base
 import test_local_delivery as local
 import test_review_limit as limit
-from singlepane.core import events, items, kanban_run, run_events, run_steps
-from singlepane.settings import config, workflow as workflow_doc
+from vataga.core import events, items, kanban_run, run_events, run_steps
+from vataga.settings import config, workflow as workflow_doc
 
 git = base.git
 

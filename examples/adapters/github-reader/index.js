@@ -17,7 +17,7 @@ class Failure extends Error {
 
 async function api(path) {
   const {slug, token_file: tokenFile} = config.settings;
-  const headers = {accept: "application/vnd.github+json", "user-agent": "singlepane-github-reader"};
+  const headers = {accept: "application/vnd.github+json", "user-agent": "vataga-github-reader"};
   if (tokenFile) headers.authorization = `Bearer ${fs.readFileSync(tokenFile.replace(/^~/, process.env.HOME), "utf8").trim()}`;
   const response = await fetch(`https://api.github.com${path.replace("{repo}", `/repos/${slug}`)}`, {headers});
   if (response.status === 404) throw new Failure(`${path}: not found`, "not_found");

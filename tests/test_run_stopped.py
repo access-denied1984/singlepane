@@ -1,10 +1,10 @@
 from types import SimpleNamespace
-from singlepane.settings import workflow
+from vataga.settings import workflow
 
 import pytest
 
-from singlepane import cli
-from singlepane.core import blocked_hook, kanban_run, language, local_delivery
+from vataga import cli
+from vataga.core import blocked_hook, kanban_run, language, local_delivery
 
 
 def run(tasks=None):

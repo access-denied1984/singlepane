@@ -17,9 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.adapters.github import watch  # noqa: E402
-from singlepane.retro import collect, dir_store, events, registry  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.adapters.github import watch  # noqa: E402
+from vataga.retro import collect, dir_store, events, registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 FAKE_GH = '''#!%(python)s
@@ -276,7 +276,7 @@ class Status(Fixture):
         self.assertTrue(item["collected_at"])
 
     def test_review_rounds_the_real_producer_wrote_are_pending_until_a_finding_names_them(self):
-        from singlepane.client import review_rounds
+        from vataga.client import review_rounds
         shown = {"task": {"title": "t"}, "events": [{"kind": "review_requested"}],
                  "runs": [{"profile": "w", "outcome": "review_requested"}, {"profile": "r", "outcome": "completed"}]}
         for task in ("t1", "t2", "t3"):
@@ -320,13 +320,13 @@ class CliFixture(Fixture):
     def setUp(self):
         super().setUp()
         registry._store_registry.clear()
-        self.machine = self.tmp / ".config" / "singlepane" / "machine.toml"      # where HOME=tmp finds it
+        self.machine = self.tmp / ".config" / "vataga" / "machine.toml"      # where HOME=tmp finds it
         self.machine.parent.mkdir(parents=True)
         self.machine.write_text('[pools.c]\nclient = "claude"\n[retro]\ntype = "dir"\npath = "%s"\n'
                                 '[projects.proj]\nrepo = "%s"\nkey = "P"\ndelivery = "push"\n' % (self.tmp / "data", self.tmp))
 
     def run_cli(self, *args):
-        out, err = subprocess.run([sys.executable, "-m", "singlepane", "--config", str(self.machine), "retro", *args],
+        out, err = subprocess.run([sys.executable, "-m", "vataga", "--config", str(self.machine), "retro", *args],
                                   capture_output=True, text=True, cwd=ROOT,
                                   env={**os.environ, "HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}), None
         return out
@@ -369,7 +369,7 @@ class Command(CliFixture):
         self.assertEqual(done.returncode, 1)
 
     def test_path_defaults_prints_the_defaults_directory_with_the_retro_files(self):
-        done = subprocess.run([sys.executable, "-m", "singlepane", "path", "defaults"], capture_output=True,
+        done = subprocess.run([sys.executable, "-m", "vataga", "path", "defaults"], capture_output=True,
                               text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)})
         defaults = Path(done.stdout.strip())
         self.assertTrue((defaults / "retro" / "procedure.md").is_file())
@@ -395,7 +395,7 @@ class Acceptance20(CliFixture):
 
     def network_up(self):
         env = {**os.environ, "HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}
-        return subprocess.run([sys.executable, "-m", "singlepane", "--config", str(self.machine), "hook", "network-up"],
+        return subprocess.run([sys.executable, "-m", "vataga", "--config", str(self.machine), "hook", "network-up"],
                               capture_output=True, text=True, cwd=ROOT, env=env)
 
     def test_with_the_store_away_the_row_waits_in_the_outbox_and_arrives_on_the_next_trigger(self):
@@ -422,14 +422,14 @@ class WatchFire(unittest.TestCase):
         with mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run:
             watch.fire("/etc/m.toml")
         commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(commands, [watch.HOOK, [sys.executable, "-m", "singlepane", "--config", "/etc/m.toml",
+        self.assertEqual(commands, [watch.HOOK, [sys.executable, "-m", "vataga", "--config", "/etc/m.toml",
                                                  "poll", "--force"],
-                                    [sys.executable, "-m", "singlepane", "--config", "/etc/m.toml", "retro", "collect"]])
+                                    [sys.executable, "-m", "vataga", "--config", "/etc/m.toml", "retro", "collect"]])
 
     def test_without_a_configuration_collect_takes_the_default(self):
         with mock.patch.object(watch.subprocess, "run", return_value=self.done()) as run:
             watch.fire()
-        self.assertEqual(run.call_args_list[2].args[0], [sys.executable, "-m", "singlepane", "retro", "collect"])
+        self.assertEqual(run.call_args_list[2].args[0], [sys.executable, "-m", "vataga", "retro", "collect"])
 
     def test_run_hands_its_configuration_to_the_collect(self):
         machine = mock.Mock(projects={})
@@ -449,7 +449,7 @@ class WatchFire(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 watch.run(machine, sleep=sleep, config="/etc/m.toml", clock=lambda: now[0])
         self.assertEqual(run.call_args_list[-1].args[0],
-                         [sys.executable, "-m", "singlepane", "--config", "/etc/m.toml", "retro", "collect"])
+                         [sys.executable, "-m", "vataga", "--config", "/etc/m.toml", "retro", "collect"])
 
     def test_a_failing_collect_is_reported_with_its_error_and_the_watch_goes_on(self):
         with mock.patch.object(watch.subprocess, "run", side_effect=[self.done(), self.done(), self.done(1, b"harness: gh failed: boom")]), \
@@ -470,7 +470,7 @@ class Workflow(CliFixture):
 
     def retro(self, *args, stdin=""):
         env = {**os.environ, "HOME": str(self.tmp), "PYTHONPATH": str(ROOT)}
-        return subprocess.run([sys.executable, "-m", "singlepane", "--config", str(self.machine), "retro", *args],
+        return subprocess.run([sys.executable, "-m", "vataga", "--config", str(self.machine), "retro", *args],
                               input=stdin, capture_output=True, text=True, cwd=ROOT, env=env)
 
     def test_sources_are_set_up_on_a_fresh_store_and_read_back(self):
@@ -512,7 +512,7 @@ class Workflow(CliFixture):
 
 class NoBypass(unittest.TestCase):
     def test_collect_never_writes_to_the_store_or_reads_the_data_directory_variable(self):
-        source = (ROOT / "singlepane" / "retro" / "collect.py").read_text()
+        source = (ROOT / "vataga" / "retro" / "collect.py").read_text()
         code = re.sub(r'""".*?"""', "", source, flags=re.S)
         for forbidden in (r"store\w*\.append\(", r"ledger_put", r"report_put", r"\.write\(", r"write_text", r"open\(", r"AGENT_DATA_DIR",
                           r"agent-data", r"environ", r"getenv"):
@@ -528,10 +528,10 @@ class NoBypass(unittest.TestCase):
 
     def test_the_procedure_and_the_skill_name_the_commands_and_places(self):
         procedure = (ROOT / "defaults/retro/procedure.md").read_text()
-        self.assertIn("singlepane retro collect", procedure)
-        self.assertIn("singlepane retro status", procedure)
+        self.assertIn("vataga retro collect", procedure)
+        self.assertIn("vataga retro status", procedure)
         skill = (ROOT / "skills/retro/SKILL.md").read_text()
-        for needle in ("$(singlepane path defaults)/retro/", "config_repo", "retro_store", "core/", "stacks/", "projects/"):
+        for needle in ("$(vataga path defaults)/retro/", "config_repo", "retro_store", "core/", "stacks/", "projects/"):
             self.assertIn(needle, skill)
 
 

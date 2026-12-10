@@ -1,4 +1,4 @@
-"""`engine step`: one step of a task, read from facts and the journal, recorded before and after (singlepane/engine/run.py).
+"""`engine step`: one step of a task, read from facts and the journal, recorded before and after (vataga/engine/run.py).
 
 Everything outside is a fake: tracker, code host, git and agent. The journal is a real one in a temporary folder.
 """
@@ -13,14 +13,14 @@ from pathlib import Path
 import pytest
 
 from tests.engine.numbered import Numbered
-from singlepane.engine import providers, run, settings
-from singlepane.engine.adapters.git import status_outside
-from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Pr, RemoteMoved, StaleHead, Task
-from singlepane.engine.refs import Ref
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import providers, run, settings
+from vataga.engine.adapters.git import status_outside
+from vataga.engine.agent import FINISHED, RUNNING, UNKNOWN
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Pr, RemoteMoved, StaleHead, Task
+from vataga.engine.refs import Ref
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine import schemes
 
 REPOSITORY = "demo"
@@ -311,7 +311,7 @@ def test_the_next_worker_is_told_what_the_reviewer_found(tmp_path):
     first, second = [m["prompt"] for m in agent.started if m["role"] == "worker"]
     assert "power(0, 0) is not defined" not in first and "power(0, 0) is not defined" in second
     assert "calc: add power" in first and "the body" in first
-    assert ".singlepane/result.json" in first and "done" in first
+    assert ".vataga/result.json" in first and "done" in first
     assert agent.started[0]["model"] == "claude:sonnet" and agent.started[0]["effort"] == "medium"
 
 
@@ -467,7 +467,7 @@ def test_every_action_the_shipped_schemes_name_is_in_the_registry():
 
 
 def test_the_cli_refuses_a_reference_without_a_task(capsys):
-    from singlepane import cli
+    from vataga import cli
     assert cli.run(["engine", "step", "demo"]) == 2
     assert "'demo' is not <repository>#<reference>" in capsys.readouterr().err
 
@@ -607,7 +607,7 @@ def test_merge_without_owner_does_not_skip_review_and_checks_on_a_new_head(tmp_p
 # ---- checks by the repository's command
 
 def command_engine(tmp_path, command, checks_from="command", script=None):
-    from singlepane.engine.adapters.command_check import CommandCheck
+    from vataga.engine.adapters.command_check import CommandCheck
     (tmp_path / "engine.toml").write_text(
         f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
     world, agent, engine = build(tmp_path, script or SCRIPT)
@@ -723,7 +723,7 @@ def test_the_open_pr_body_is_the_template_filled_from_the_journal(tmp_path):
 
 
 def test_a_field_with_nothing_to_say_reads_none_and_leaves_no_placeholder():
-    from singlepane.engine import pr_body
+    from vataga.engine import pr_body
     task = Task(7, "t", "open", "queue", "https://t/7", "")
     body = pr_body.render(LOADED.value("repository_defaults.pr_body"), [], "h", task, "", 20, "/w", "/h", run.flow_of_settings(LOADED, "task"))
     assert body == "none\n\n## Checks\nnone\n\n## Review\nnone\n\nTask: https://t/7\n"
@@ -731,7 +731,7 @@ def test_a_field_with_nothing_to_say_reads_none_and_leaves_no_placeholder():
 
 
 def test_the_checks_field_carries_the_command_and_only_the_last_lines_of_its_tail():
-    from singlepane.engine import pr_body
+    from vataga.engine import pr_body
     entries = [{"step": "checks", "result": "failed", "head": "h",
                 "data": {"command": "pytest", "exit": 1, "tail": "\n".join(f"line {i}" for i in range(10))}}]
     text = pr_body.checks_of(run.flow_of_settings(LOADED, "task"), entries, "h", 3)
@@ -752,7 +752,7 @@ def test_a_new_head_writes_the_body_once_and_the_same_text_is_not_written_again(
 
 
 def test_a_forbidden_word_in_the_body_refuses_the_write(tmp_path):
-    from singlepane.engine import guard
+    from vataga.engine import guard
     world, agent, engine = build(tmp_path, {"worker": [("done", {"summary": "see secretword"})], "reviewer": [("go", {})]})
     guard.protect(engine, lambda: ["secretword"])
     drive(engine, 10)
@@ -761,7 +761,7 @@ def test_a_forbidden_word_in_the_body_refuses_the_write(tmp_path):
 
 
 def _body_of(entries):
-    from singlepane.engine import pr_body
+    from vataga.engine import pr_body
     task = Task(7, "t", "open", "queue", "https://t/7", "")
     return pr_body.render("{summary}|{checks}|{review}", entries, "h", task, "", 20, "/home/u/projects/x-wt/sp-1", "/home/u", run.flow_of_settings(LOADED, "task"))
 
@@ -787,7 +787,7 @@ def test_a_summary_and_a_finding_with_the_worktree_path_get_a_dot():
 
 
 def test_text_without_paths_is_unchanged():
-    from singlepane.engine import pr_body
+    from vataga.engine import pr_body
     assert pr_body.local_paths_out("added power() in calc.py", "/w", "/home/u") == "added power() in calc.py"
 
 
@@ -1143,7 +1143,7 @@ def test_stop_during_both_mode_command(tmp_path):
 # ---- the step `setup`: a command run in the new worktree before every role
 
 def setup_engine(tmp_path, command, script=None, extra=""):
-    from singlepane.engine.adapters.command_check import CommandCheck
+    from vataga.engine.adapters.command_check import CommandCheck
     setting = f"setup = {json.dumps(command)}\n" if command is not None else ""
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\n{setting}{extra}')
     world, agent, engine = build(tmp_path, script or SCRIPT)
@@ -1184,7 +1184,7 @@ def test_setup_marker(tmp_path):
     assert until_setup_done(engine).result == "ok"
     entry = setup_entries(tmp_path)[-1]
     assert entry["result"] == "ok" and "setup" not in entry.get("per", {})        # the marker file holds the value, the scheme's node has no `per`
-    assert (tmp_path / "sp-7" / ".singlepane" / "setup").read_text() == sha("echo prepared")
+    assert (tmp_path / "sp-7" / ".vataga" / "setup").read_text() == sha("echo prepared")
     assert label(engine_step(engine)) == ("merge base", "ok")
 
 
@@ -1193,7 +1193,7 @@ def test_setup_replay_through_decide(tmp_path):
     drive(engine, 3)
     until_setup_done(engine)
     assert label(engine_step(engine)) == ("merge base", "ok")
-    (tmp_path / "sp-7" / ".singlepane" / "setup").unlink()                  # the worktree was recreated
+    (tmp_path / "sp-7" / ".vataga" / "setup").unlink()                  # the worktree was recreated
     assert label(engine_step(engine)) == ("setup", "started")
     assert until_setup_done(engine).result == "ok"
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nsetup = "echo other"\n')
@@ -1202,13 +1202,13 @@ def test_setup_replay_through_decide(tmp_path):
 
 
 def test_answer_not_stale_on_setup_only(tmp_path):
-    from singlepane.engine import inbox
+    from vataga.engine import inbox
     world, agent, engine = setup_engine(tmp_path, "echo prepared")
     drive(engine, 3)
     until_setup_done(engine)
     asked = {"asked": "worker", "options": {}, "head": None, "commit": world.local, "per": {"setup": sha("echo prepared")}, "source": "role"}
     journal(tmp_path).append(asked)
-    (tmp_path / "sp-7" / ".singlepane" / "setup").unlink()                   # setup is stale now, nothing else changed
+    (tmp_path / "sp-7" / ".vataga" / "setup").unlink()                   # setup is stale now, nothing else changed
     ref = TASK
     assert inbox.stale_fact(engine, ref, asked, journal(tmp_path).read()) is None
     world.local = "c-other"
@@ -1219,7 +1219,7 @@ def test_setup_before_conflict_route(tmp_path):
     world, agent, engine = setup_engine(tmp_path, "echo prepared", script={"worker": [("done", {})] * 3, "reviewer": [("go", {})] * 3})
     drive(engine, 3)
     until_setup_done(engine)
-    (tmp_path / "sp-7" / ".singlepane" / "setup").unlink()
+    (tmp_path / "sp-7" / ".vataga" / "setup").unlink()
     world.conflict = True                                                   # a base conflict is active and the marker is missing
     assert label(engine_step(engine)) == ("setup", "started")
     assert until_setup_done(engine).result == "ok"
@@ -1235,12 +1235,12 @@ def test_setup_in_linked_worktree(tmp_path):
     world, agent, engine = setup_engine(tmp_path, "echo prepared")
     drive(engine, 3)
     assert until_setup_done(engine).result == "ok"
-    assert (tmp_path / "sp-7" / ".singlepane" / "setup").exists()
+    assert (tmp_path / "sp-7" / ".vataga" / "setup").exists()
     assert subprocess.run(["git", "-C", str(tmp_path / "sp-7"), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip() == ""
 
 
 def test_setup_survives_daemon_restart(tmp_path):
-    from singlepane.engine.adapters.command_check import CommandCheck
+    from vataga.engine.adapters.command_check import CommandCheck
     world, agent, engine = setup_engine(tmp_path, "sleep 1; echo x >> $PWD/../runs.txt")
     drive(engine, 3)
     assert engine_step(engine).decision == Wait("setup")                    # running
@@ -1298,7 +1298,7 @@ def test_setup_failure_tail(tmp_path):
     assert until_setup_done(engine).result == "failed"
     tail = setup_entries(tmp_path)[-1]["data"]["tail"].splitlines()
     assert tail == [str(n) for n in range(81, 101)]                         # `daemon.output_tail_lines` = 20
-    assert not (tmp_path / "sp-7" / ".singlepane" / "setup").exists()
+    assert not (tmp_path / "sp-7" / ".vataga" / "setup").exists()
     (tmp_path / "again").mkdir()
     world, agent, engine = setup_engine(tmp_path / "again", "seq 1 100; exit 3", extra="")
     (tmp_path / "again" / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[daemon]\noutput_tail_lines = 5\n[repositories.{REPOSITORY}]\nsetup = "seq 1 100; exit 3"\n')
@@ -1383,16 +1383,16 @@ def test_reviewer_commit_is_changed(tmp_path):
 def test_untracked_file_is_changed(tmp_path):
     def scribble(folder, world):
         (Path(folder) / "notes.txt").write_text("x\n")
-        (Path(folder) / ".singlepane").mkdir(exist_ok=True)
-        (Path(folder) / ".singlepane" / "result.json").write_text("{}")
+        (Path(folder) / ".vataga").mkdir(exist_ok=True)
+        (Path(folder) / ".vataga" / "result.json").write_text("{}")
     world, outcome, entry = reviewer_data(tmp_path, scribble)
     assert entry["result"] == "changed" and entry["data"] == {"head": world.local, "paths": ["notes.txt"]}
 
 
 def test_result_file_ignored(tmp_path):
     def result_only(folder, world):
-        (Path(folder) / ".singlepane").mkdir(exist_ok=True)
-        (Path(folder) / ".singlepane" / "result.json").write_text("{}")
+        (Path(folder) / ".vataga").mkdir(exist_ok=True)
+        (Path(folder) / ".vataga" / "result.json").write_text("{}")
     world, outcome, entry = reviewer_data(tmp_path, result_only)
     assert entry["result"] == "no_go"
 

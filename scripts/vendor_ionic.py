@@ -1,4 +1,4 @@
-"""Vendor Ionic into singlepane/web/vendor: download @ionic/core with `npm pack`, copy its web components, the bundled stylesheet,
+"""Vendor Ionic into vataga/web/vendor: download @ionic/core with `npm pack`, copy its web components, the bundled stylesheet,
 the class-based dark palette and the named icons, and write LOCK (a sha256 of every file).
 
 The page loads nothing remote, so everything it needs of Ionic is committed. Re-run it to change the version or the icons.
@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VENDOR = Path(__file__).resolve().parent.parent / "singlepane" / "web" / "vendor"
+VENDOR = Path(__file__).resolve().parent.parent / "vataga" / "web" / "vendor"
 
 
 def pack(package, directory):

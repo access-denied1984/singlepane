@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HOOK = [sys.executable, "-m", "singlepane", "hook", "command-gate", "test-run"]
+HOOK = [sys.executable, "-m", "vataga", "hook", "command-gate", "test-run"]
 
 
 class TestRunGate(unittest.TestCase):

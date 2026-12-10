@@ -1,4 +1,4 @@
-"""`singlepane hook <name>` runs every client hook; `singlepane connect` writes those lines into the clients' settings."""
+"""`vataga hook <name>` runs every client hook; `vataga connect` writes those lines into the clients' settings."""
 import json
 import os
 import shutil
@@ -12,7 +12,7 @@ from unittest import mock
 from conftest import CONFIG_REPO
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HARNESS = [sys.executable, "-m", "singlepane"]
+HARNESS = [sys.executable, "-m", "vataga"]
 NAMES = ["blocked", "review-cap", "test-gate", "owner-decision", "command-gate", "output-gate", "question-first",
          "rebuild-agents-md", "notify-done", "session-end", "network-up", "review-round"]
 BARE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}   # no HARNESS_CONFIG, no machine.toml
@@ -20,7 +20,7 @@ BARE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin"}   # no HARNESS_CONFIG, no ma
 
 def harness(*args, stdin="", env=None, **kw):
     return subprocess.run([*HARNESS, *args], input=stdin, capture_output=True, text=True, timeout=30, cwd=ROOT,
-                          env={**(BARE_ENV if env is None else env), "SINGLEPANE_PROG": "singlepane"}, **kw)
+                          env={**(BARE_ENV if env is None else env), "VATAGA_PROG": "vataga"}, **kw)
 
 
 def bash(command):
@@ -29,7 +29,7 @@ def bash(command):
 
 class HookRegistry(unittest.TestCase):
     def test_every_named_hook_is_registered(self):
-        from singlepane.client import hooks
+        from vataga.client import hooks
         self.assertEqual(sorted(hooks.HOOKS), sorted(NAMES))
 
     def test_unknown_hook_is_refused_with_the_known_names(self):
@@ -77,16 +77,16 @@ class ClientHooksNeedNoMachineConfig(unittest.TestCase):
 
 class NetworkUpAndSessionEnd(unittest.TestCase):
     def test_network_up_retries_the_outbox(self):
-        from singlepane.client import hooks
-        with mock.patch("singlepane.retro.events.flush") as flush, \
-                mock.patch("singlepane.client.owner_corrections.bind_store"):
+        from vataga.client import hooks
+        with mock.patch("vataga.retro.events.flush") as flush, \
+                mock.patch("vataga.client.owner_corrections.bind_store"):
             self.assertEqual(hooks.HOOKS["network-up"]([]), 0)
         flush.assert_called_once_with()
 
     def test_session_end_retries_the_outbox_and_reads_stdin(self):
-        from singlepane.client import hooks
-        with mock.patch("singlepane.retro.events.flush") as flush, mock.patch("sys.stdin") as stdin, \
-                mock.patch("singlepane.client.owner_corrections.bind_store"):
+        from vataga.client import hooks
+        with mock.patch("vataga.retro.events.flush") as flush, mock.patch("sys.stdin") as stdin, \
+                mock.patch("vataga.client.owner_corrections.bind_store"):
             stdin.read.return_value = json.dumps({"session_id": "s"})
             self.assertEqual(hooks.HOOKS["session-end"]([]), 0)
         flush.assert_called_once_with()
@@ -99,10 +99,10 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         bindir = base / "bin"
         bindir.mkdir()
-        shim = bindir / "singlepane"
-        # the console script `singlepane = singlepane.cli:main`, run from the caller's own directory
-        shim.write_text(f'#!/bin/sh\nSINGLEPANE_PROG=singlepane PYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
-                        "'import sys; from singlepane.cli import main; sys.exit(main())' \"$@\"\n")
+        shim = bindir / "vataga"
+        # the console script `vataga = vataga.cli:main`, run from the caller's own directory
+        shim.write_text(f'#!/bin/sh\nVATAGA_PROG=vataga PYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
+                        "'import sys; from vataga.cli import main; sys.exit(main())' \"$@\"\n")
         shim.chmod(0o755)
         self.env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(base), "HARNESS_CONFIG": str(CONFIG_REPO)}
         self.base = base
@@ -144,9 +144,9 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         root = self.project("p")
         self.connect(root)
         self.assertEqual(sorted(self.commands(root)), sorted([
-            "singlepane hook command-gate git-add wait test-run", "singlepane hook output-gate claude",
-            "singlepane hook output-gate claude", "singlepane hook question-first", "singlepane hook rebuild-agents-md"]))
-        self.assertIn("singlepane hook output-gate codex", self.commands(root, "hooks.json", ".codex"))
+            "vataga hook command-gate git-add wait test-run", "vataga hook output-gate claude",
+            "vataga hook output-gate claude", "vataga hook question-first", "vataga hook rebuild-agents-md"]))
+        self.assertIn("vataga hook output-gate codex", self.commands(root, "hooks.json", ".codex"))
 
     def test_claude_gate_failure_blocks(self):
         root = self.project("p")
@@ -176,16 +176,16 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         path = root / ".claude" / "settings.local.json"
         path.parent.mkdir()
         path.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": "singlepane hook command-gate git-add wait"}]}]}}))
+            {"type": "command", "command": "vataga hook command-gate git-add wait"}]}]}}))
         self.connect(root)
         self.assertEqual([c for c in self.commands(root) if "command-gate" in c],
-                         ["singlepane hook command-gate git-add wait test-run"])
+                         ["vataga hook command-gate git-add wait test-run"])
 
     def test_committed_mode_writes_the_settings_files_a_project_keeps_in_git(self):
         root = self.project("p", hooks="committed")
         self.connect(root)
-        self.assertIn("singlepane hook command-gate git-add wait test-run", self.commands(root, "settings.json"))
-        self.assertIn("singlepane hook command-gate git-add wait test-run", self.commands(root, "hooks.json", ".codex"))
+        self.assertIn("vataga hook command-gate git-add wait test-run", self.commands(root, "settings.json"))
+        self.assertIn("vataga hook command-gate git-add wait test-run", self.commands(root, "hooks.json", ".codex"))
         self.assertFalse((root / ".claude" / "settings.local.json").exists())
 
     def test_acceptance_8_guards_refuse_git_add_dot_in_a_connected_project(self):
@@ -289,7 +289,7 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         root = self.project("p")
         path = root / ".claude" / "settings.local.json"
         path.parent.mkdir()
-        foreign = {"type": "command", "command": "singlepane hook notify-done Claude"}
+        foreign = {"type": "command", "command": "vataga hook notify-done Claude"}
         path.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [foreign]}]}}))
         self.connect(root)
         self.connect(root)
@@ -300,7 +300,7 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         path = root / ".claude" / "settings.local.json"
         path.parent.mkdir()
         mine = {"type": "command", "command": "mine.sh", "timeout": 3}
-        old = {"type": "command", "command": "singlepane hook question-first", "timeout": 10}
+        old = {"type": "command", "command": "vataga hook question-first", "timeout": 10}
         legacy = {"type": "command", "command": "python3 -I /x/playbook/hooks/rebuild_agents_md.py"}
         path.write_text(json.dumps({"hooks": {
             "UserPromptSubmit": [{"matcher": "x", "hooks": [old, mine]}],
@@ -311,8 +311,8 @@ class ConnectWritesHarnessHooks(unittest.TestCase):
         self.assertIn({"matcher": "x", "hooks": [mine]}, hooks["UserPromptSubmit"])
         self.assertIn({"hooks": [mine]}, hooks["SessionStart"])
         commands = self.commands(root)
-        self.assertEqual(commands.count("singlepane hook question-first"), 1)
-        self.assertEqual(commands.count("singlepane hook rebuild-agents-md"), 1)
+        self.assertEqual(commands.count("vataga hook question-first"), 1)
+        self.assertEqual(commands.count("vataga hook rebuild-agents-md"), 1)
         self.assertFalse([c for c in commands if "playbook/hooks" in c])
         self.assertEqual(commands.count("mine.sh"), 2)
 

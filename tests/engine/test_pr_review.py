@@ -2,9 +2,9 @@
 import subprocess
 from pathlib import Path
 
-from singlepane.engine import ports, refs, run, settings
-from singlepane.engine.decisions import End, Step
-from singlepane.engine.works_on import SOURCES, WORKS_ON
+from vataga.engine import ports, refs, run, settings
+from vataga.engine.decisions import End, Step
+from vataga.engine.works_on import SOURCES, WORKS_ON
 
 REPOSITORY = "o/r"
 HEAD = "a" * 40
@@ -120,11 +120,11 @@ def test_a_reviewed_head_starts_no_round_with_starts_when_unreviewed(tmp_path):
 
 import pytest
 
-from singlepane.engine import inbox, providers
-from singlepane.engine.agent import FINISHED, UNKNOWN
-from singlepane.engine.decisions import Ask, End, Wait
-from singlepane.engine.inbox import AnswerError
-from singlepane.engine.journal import Journal
+from vataga.engine import inbox, providers
+from vataga.engine.agent import FINISHED, UNKNOWN
+from vataga.engine.decisions import Ask, End, Wait
+from vataga.engine.inbox import AnswerError
+from vataga.engine.journal import Journal
 
 NEW = "b" * 40
 DRAFT = {"event": "REQUEST_CHANGES", "body": "the loop never ends", "comments": [{"path": "a.py", "line": 3, "body": "off by one"},

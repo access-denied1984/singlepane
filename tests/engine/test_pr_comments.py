@@ -9,10 +9,10 @@ import pytest
 from tests.engine.numbered import Numbered
 from tests.engine.pr_comments_trim import trimmed
 from tests.engine import schemes
-from singlepane.engine import refs, run, settings, works_on
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Comment, Facts, IncompleteRead, Pr, Task, Thread
-from singlepane.engine.works_on import SOURCES, WORKS_ON
+from vataga.engine import refs, run, settings, works_on
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Comment, Facts, IncompleteRead, Pr, Task, Thread
+from vataga.engine.works_on import SOURCES, WORKS_ON
 
 REPOSITORY = "demo"
 ME = "me"
@@ -66,7 +66,7 @@ class Git:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = tmp_path / "machine.toml"
     machine.write_text("")
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\n')
@@ -291,10 +291,10 @@ def test_threads_are_not_read_again_inside_the_quiet_poll_interval(tmp_path, mon
 
 import subprocess
 
-from singlepane.engine import inbox, providers
-from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.ports import RemoteMoved
+from vataga.engine import inbox, providers
+from vataga.engine.agent import FINISHED, RUNNING, UNKNOWN
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.ports import RemoteMoved
 
 PR = 12
 
@@ -644,7 +644,7 @@ def test_an_edit_while_the_push_question_waits_makes_an_answer_to_it_stale(flow)
     flow.say("t1", id="c1")
     flow.drive()
     flow.say("t1", id="c1", body="edited")
-    from singlepane.engine.inbox import AnswerError
+    from vataga.engine.inbox import AnswerError
     with pytest.raises(AnswerError, match="stale: threads changed"):
         inbox.answer(flow.engine, flow.ref, "yes")
     assert flow.remote == "r0"
@@ -839,9 +839,9 @@ def test_an_unchanged_world_takes_every_step_exactly_once(flow):
 
 
 def test_unseen_is_true_for_a_comment_no_run_of_a_role_in_the_round_was_shown():
-    from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
-    from singlepane.engine.fact_registry import fact
-    from singlepane.engine.replay import Replay
+    from vataga.engine import journal_facts  # noqa: F401  (registers the facts)
+    from vataga.engine.fact_registry import fact
+    from vataga.engine.replay import Replay
     scheme = settings.load(None, machine_file=Path("/nonexistent/machine.toml")).scheme(None, "pr comments")
     facts = Facts(None, None, "main", None, "none", False, needs_work=(("t1", "c1", "u1"),))
     unseen = lambda entries: fact("unseen").read(Replay(scheme, entries, None), facts=facts)

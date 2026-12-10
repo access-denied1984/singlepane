@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from singlepane import cli
-from singlepane.settings import config
-from singlepane.core import controls, kanban_run
+from vataga import cli
+from vataga.settings import config
+from vataga.core import controls, kanban_run
 
 PREVIEW = config.Project(name="seen", repo="/seen", key="SEE", delivery="preview")
 ACTING = config.Project(name="acts", repo="/acts", key="ACT", delivery="pr")

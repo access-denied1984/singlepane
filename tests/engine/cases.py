@@ -1,6 +1,6 @@
 """The CASES of the old decider tests, copied: facts and journals with the decision the old decider gave (a scheme's tests compare them)."""
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.ports import Facts, Task
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.ports import Facts, Task
 
 ROUND_LIMIT = {"one more round": "worker", "accept": "checks", "stop": "end"}
 

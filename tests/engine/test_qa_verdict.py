@@ -1,10 +1,10 @@
 """The QA verdict check (C6): what makes the data of a role with `check = "walk"` an `invalid verdict`."""
 import pytest
 
-from singlepane.engine import checks, run, settings
-from singlepane.engine.walk import verdict as qa_verdict
-from singlepane.engine.ports import Task
-from singlepane.engine.walk.scenarios import Scenario, Step
+from vataga.engine import checks, run, settings
+from vataga.engine.walk import verdict as qa_verdict
+from vataga.engine.ports import Task
+from vataga.engine.walk.scenarios import Scenario, Step
 from tests.engine import test_live_check as live_check
 from tests.engine import test_qa_prompt as prompt
 from tests.engine import test_run as base

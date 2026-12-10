@@ -66,7 +66,7 @@ weekly_buffer = 10
 """)
 
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, "-m", "singlepane", "--config", str(self.config), *args],
+        return subprocess.run([sys.executable, "-m", "vataga", "--config", str(self.config), *args],
                               capture_output=True, text=True, timeout=60, cwd=ROOT)
 
     def test_json_lists_each_pool_with_windows_and_verdict(self):

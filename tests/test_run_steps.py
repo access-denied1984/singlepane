@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 import test_kanban_run as tk  # noqa: E402
-from singlepane.core import kanban_run, run_events, run_steps  # noqa: E402
+from vataga.core import kanban_run, run_events, run_steps  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
 
@@ -102,7 +102,7 @@ class Rows(unittest.TestCase):
     def test_the_step_is_read_from_the_file_after_a_restart(self):
         s = run_file(self.dir, "acme-1", phase="RUNNING", step=step("agent:worker", expect="board.task_done"))
         kanban_run.write(self.dir, s, step="merging", expect="merge.done")
-        code = ("import sys, json; from singlepane.core import run_steps; "
+        code = ("import sys, json; from vataga.core import run_steps; "
                 "print(json.dumps(run_steps.rows('acme', sys.argv[1])))")
         done = subprocess.run([sys.executable, "-c", code, str(self.dir)], capture_output=True, text=True, cwd=ROOT)
         [row] = json.loads(done.stdout)
@@ -327,7 +327,7 @@ class RealPaths(unittest.TestCase):
         return self.seen.read_text().splitlines() if self.seen.exists() else []
 
     def test_the_hook_is_what_the_command_line_installs(self):
-        from singlepane import cli
+        from vataga import cli
         installed = []
         kanban_run.STEP_HOOK = None
         with mock.patch.object(cli, "run", lambda argv=None: installed.append(kanban_run.STEP_HOOK) or 0):
@@ -380,7 +380,7 @@ class RealPaths(unittest.TestCase):
         code = ("import sys\n"
                 "from pathlib import Path\n"
                 "from types import SimpleNamespace\n"
-                "from singlepane.core import kanban_run, run_events\n"
+                "from vataga.core import kanban_run, run_events\n"
                 "assert kanban_run.STEP_HOOK is None\n"
                 "state = Path(sys.argv[1])\n"
                 "import pickle\n"
@@ -403,7 +403,7 @@ class Expects(unittest.TestCase):
         import re
         found = set()
         for name in ("kanban_run.py", "local_delivery.py", "run_events.py"):
-            found |= set(re.findall(r'expect=(f?"[^"]*")', (ROOT / "singlepane" / "core" / name).read_text()))
+            found |= set(re.findall(r'expect=(f?"[^"]*")', (ROOT / "vataga" / "core" / name).read_text()))
         names = {f.lstrip("f").strip('"') for f in found}
         self.assertTrue(names)
         self.assertEqual(names - set(kanban_run.EXPECTS), set())
@@ -415,7 +415,7 @@ class Expects(unittest.TestCase):
 
 
 class Status(unittest.TestCase):
-    """`singlepane status --json` / `status` in a fresh process over a project with runs on disk."""
+    """`vataga status --json` / `status` in a fresh process over a project with runs on disk."""
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="run-steps-status-")).resolve()
@@ -440,7 +440,7 @@ key = "AC"
 ''')
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, "-m", "singlepane", "--config", str(self.config), *args],
+        return subprocess.run([sys.executable, "-m", "vataga", "--config", str(self.config), *args],
                               capture_output=True, text=True, timeout=60, cwd=ROOT)
 
     def test_json_has_the_pools_and_the_runs(self):

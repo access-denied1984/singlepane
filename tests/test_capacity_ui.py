@@ -5,7 +5,7 @@ from conftest import node_binary
 
 
 def test_capacity_project_selection_and_writes():
-    js = Path('plugins/singlepane/desktop/plugin.js').read_text()
+    js = Path('plugins/vataga/desktop/plugin.js').read_text()
     start = js.index('function CapacityTab(')
     end = js.index('\n// cards the harness never takes', start)
     code = '''

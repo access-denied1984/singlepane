@@ -9,8 +9,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.ports import tracker  # noqa: E402
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.ports import tracker  # noqa: E402
 
 REQUESTS = []
 
@@ -105,7 +105,7 @@ class Registry(unittest.TestCase):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / "mytracker.py"
-            module.write_text("from singlepane.ports import tracker\n\n@tracker.register('mine')\n"
+            module.write_text("from vataga.ports import tracker\n\n@tracker.register('mine')\n"
                               "def build(project):\n    return ('mine', project.name)\n")
             self.addCleanup(tracker.FACTORIES.pop, "mine", None)
             tracker.load_plugins([module])
@@ -127,7 +127,7 @@ class Registry(unittest.TestCase):
 
 
 
-REGISTERING = "from singlepane.ports import tracker\n\n@tracker.register({name!r})\ndef build(project):\n    return ({name!r}, project.name)\n"
+REGISTERING = "from vataga.ports import tracker\n\n@tracker.register({name!r})\ndef build(project):\n    return ({name!r}, project.name)\n"
 
 
 class Plugins(unittest.TestCase):

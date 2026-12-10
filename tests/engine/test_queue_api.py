@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import api, daemon, events
+from vataga.engine import api, daemon, events
 
 
 def load(name, file):
@@ -42,7 +42,7 @@ class RecordingTracker(dfakes.FakeTracker):
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     found = dfakes.Machine(tmp_path, "[queue]\nparallel = 1\n")
     found.tracker = RecordingTracker()
     return found

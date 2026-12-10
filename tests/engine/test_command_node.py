@@ -1,4 +1,4 @@
-"""The `command` node (singlepane/engine/command_node.py): real `python -c` processes on the fakes of test_run.py."""
+"""The `command` node (vataga/engine/command_node.py): real `python -c` processes on the fakes of test_run.py."""
 import ast
 import json
 import os
@@ -7,9 +7,9 @@ import time
 
 import pytest
 
-from singlepane.engine import interpret, processes, run, scheme, settings
-from singlepane.engine.adapters.command_check import CommandCheck
-from singlepane.engine.refs import Ref
+from vataga.engine import interpret, processes, run, scheme, settings
+from vataga.engine.adapters.command_check import CommandCheck
+from vataga.engine.refs import Ref
 from tests.engine.test_run import REPOSITORY, Crash, build
 
 REF = Ref(REPOSITORY, "cmd", "7", "c-")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`singlepane reconcile`: every live subject re-checked through events, the timer that runs it and the detection of
+"""`vataga reconcile`: every live subject re-checked through events, the timer that runs it and the detection of
 a machine that slept through its interval (SP-27)."""
 import json
 import os
@@ -14,10 +14,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_run_events as base  # noqa: E402
-from singlepane import cli  # noqa: E402
-from singlepane.adapters.github import watch  # noqa: E402
-from singlepane.core import controls, events, kanban_run, queue_intents, reconcile, run_events  # noqa: E402
-from singlepane.settings import config  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.adapters.github import watch  # noqa: E402
+from vataga.core import controls, events, kanban_run, queue_intents, reconcile, run_events  # noqa: E402
+from vataga.settings import config  # noqa: E402
 
 # `hermes cron list` as the real command printed it for a job with a schedule of 15 minutes (colour codes removed).
 LISTED = """
@@ -144,7 +144,7 @@ class QueuedEntries(Reconciling):
 
 
 class Command:
-    """`singlepane reconcile` is the pass the old timer ran, under the tick's lock, with the same stop on a merge into
+    """`vataga reconcile` is the pass the old timer ran, under the tick's lock, with the same stop on a merge into
     this checkout."""
 
     @staticmethod
@@ -196,7 +196,7 @@ def test_the_command_gives_the_sweep_the_queue_and_the_closed_card_check(tmp_pat
 def test_the_command_gives_the_sweep_a_queue_the_enqueue_action_adds_to(tmp_path, monkeypatch):
     import test_tick_reexec as ticks
     from types import SimpleNamespace
-    from singlepane.core import queue_store
+    from vataga.core import queue_store
     monkeypatch.setenv("HARNESS_SWEEP_LOCK", str(tmp_path / "lock"))
     tick = ticks.Tick(tmp_path)
     given = {}
@@ -305,7 +305,7 @@ class Timer(base.Setup):
     def test_the_script_the_job_runs_calls_reconcile(self):
         text = reconcile.script_text()
         self.assertTrue(text.startswith("#!/bin/sh"))
-        self.assertIn("singlepane reconcile", text)
+        self.assertIn("vataga reconcile", text)
         self.assertNotIn("tick", text)
 
     def test_the_interval_is_a_setting_of_the_machine_from_one_minute_to_a_day(self):

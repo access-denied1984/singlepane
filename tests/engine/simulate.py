@@ -6,8 +6,8 @@ left for it (a wait included) or after `limit` decisions. The script is read, ne
 """
 from dataclasses import dataclass
 
-from singlepane.engine.decisions import Ask, End, Step
-from singlepane.engine.interpret import decide
+from vataga.engine.decisions import Ask, End, Step
+from vataga.engine.interpret import decide
 
 SOURCES = {"role": "role", "command": "engine", "action": "engine"}
 

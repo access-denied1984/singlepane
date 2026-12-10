@@ -1,7 +1,7 @@
 """The engine's GitHub adapter: facts of a task and its PR, read afresh; `open_pr` and `merge` check first.
 
 Reads replay `fixtures/github/recorded.json`: answers of real `api.github.com` calls (the commands are listed in the
-file's `recorded_by`) for access-denied1984/singlepane: open task #162, closed task #158, PR #170 and its head. The
+file's `recorded_by`) for access-denied1984/vataga: open task #162, closed task #158, PR #170 and its head. The
 check runs of that PR are empty (the repository has no CI), so the other outcomes are built here and marked so.
 """
 import json
@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from singlepane import cli
-from singlepane.adapters.github.issues_transport import Transport
-from singlepane.engine import ports, settings
-from singlepane.engine.adapters import github
-from singlepane.ports.tracker import TrackerError
+from vataga import cli
+from vataga.adapters.github.issues_transport import Transport
+from vataga.engine import ports, settings
+from vataga.engine.adapters import github
+from vataga.ports.tracker import TrackerError
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "github" / "recorded.json").read_text())
 REPO = RECORDED["repository"]
@@ -317,26 +317,26 @@ def test_github_queue_falls_back_without_summary():
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(
-        f'[repositories.singlepane]\ntracker = "github:{REPO}"\nbase = "master"\n'
-        '[repositories.singlepane.statuses]\nqueue = "ready"\ntaken = "working"\ndone = "done"\n')
+        f'[repositories.vataga]\ntracker = "github:{REPO}"\nbase = "master"\n'
+        '[repositories.vataga.statuses]\nqueue = "ready"\ntaken = "working"\ndone = "done"\n')
     return tmp_path / "machine.toml"
 
 
 def test_statuses_are_read_from_the_repository_settings(home):
-    loaded = settings.load("singlepane", home)
-    assert github.statuses_of(loaded, "singlepane") == STATUSES
+    loaded = settings.load("vataga", home)
+    assert github.statuses_of(loaded, "vataga") == STATUSES
 
 
 def test_a_status_must_be_a_non_empty_string(home):
-    (home.parent / "engine.toml").write_text('[repositories.singlepane.statuses]\nqueue = 3\n')
-    with pytest.raises(settings.SettingsError, match="repositories.singlepane.statuses.queue"):
-        settings.load("singlepane", home)
+    (home.parent / "engine.toml").write_text('[repositories.vataga.statuses]\nqueue = 3\n')
+    with pytest.raises(settings.SettingsError, match="repositories.vataga.statuses.queue"):
+        settings.load("vataga", home)
 
 
 def test_the_repository_is_resolved_from_the_tracker_setting(home):
-    assert github.slug_of(settings.load("singlepane", home), "singlepane") == REPO
+    assert github.slug_of(settings.load("vataga", home), "vataga") == REPO
 
 
 # ---- the command
@@ -345,7 +345,7 @@ def test_engine_facts_prints_the_facts_of_a_task(home, monkeypatch, capsys):
     replay = Replay()
     monkeypatch.setattr(github, "fetch_of", lambda: replay)
     monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
-    code = cli.run(["--config", str(home), "engine", "facts", "singlepane#158", "--branch", BRANCH])
+    code = cli.run(["--config", str(home), "engine", "facts", "vataga#158", "--branch", BRANCH])
     out = capsys.readouterr()
     assert code == 0, out.err
     lines = dict(line.split(": ", 1) for line in out.out.splitlines())
@@ -355,7 +355,7 @@ def test_engine_facts_prints_the_facts_of_a_task(home, monkeypatch, capsys):
 
 
 def test_engine_facts_with_a_bad_reference_is_a_usage_error(home, capsys):
-    assert cli.run(["--config", str(home), "engine", "facts", "singlepane"]) == 2
+    assert cli.run(["--config", str(home), "engine", "facts", "vataga"]) == 2
     assert "<repository>#<reference>" in capsys.readouterr().err
 
 
@@ -370,20 +370,20 @@ def test_merge_sends_the_configured_merge_method():
 
 def test_connect_passes_the_settings_merge_method_and_status_prefix(home, tmp_path):
     (home.parent / "engine.toml").write_text(
-        f'[repositories.singlepane]\ntracker = "github:{REPO}"\nmerge_method = "rebase"\nstatus_prefix = "st: "\n')
-    tracker, host = github.connect(settings.load("singlepane", home), "singlepane")
+        f'[repositories.vataga]\ntracker = "github:{REPO}"\nmerge_method = "rebase"\nstatus_prefix = "st: "\n')
+    tracker, host = github.connect(settings.load("vataga", home), "vataga")
     assert host.merge_method == "rebase" and tracker.prefix == "st: "
 
 
 def test_connect_defaults_are_merge_and_status_slash(home):
-    tracker, host = github.connect(settings.load("singlepane", home), "singlepane")
+    tracker, host = github.connect(settings.load("vataga", home), "vataga")
     assert host.merge_method == "merge" and tracker.prefix == "status/"
 
 
 def test_a_merge_method_outside_the_three_is_refused(home):
-    (home.parent / "engine.toml").write_text('[repositories.singlepane]\nmerge_method = "fast-forward"\n')
-    with pytest.raises(settings.SettingsError, match="repositories.singlepane.merge_method"):
-        settings.load("singlepane", home)
+    (home.parent / "engine.toml").write_text('[repositories.vataga]\nmerge_method = "fast-forward"\n')
+    with pytest.raises(settings.SettingsError, match="repositories.vataga.merge_method"):
+        settings.load("vataga", home)
 
 
 def test_set_status_and_task_use_the_configured_prefix():
@@ -399,20 +399,20 @@ def test_set_status_and_task_use_the_configured_prefix():
 # ---- the command's failures are messages
 
 def test_engine_facts_without_a_gh_login_is_a_message_and_exit_1(home, monkeypatch, capsys):
-    from singlepane.ports.tracker import TrackerError
+    from vataga.ports.tracker import TrackerError
 
     def no_login(path):
         raise TrackerError("GitHub: no login for `gh`; run `gh auth login`")
     monkeypatch.setattr(github, "token_of", no_login)
     monkeypatch.setattr(github, "fetch_of", lambda: Replay())
-    assert cli.run(["--config", str(home), "engine", "facts", "singlepane#158"]) == 1
+    assert cli.run(["--config", str(home), "engine", "facts", "vataga#158"]) == 1
     assert "no login for `gh`" in capsys.readouterr().err
 
 
 def test_engine_facts_with_a_missing_token_file_is_a_message_and_exit_1(home, capsys):
     (home.parent / "engine.toml").write_text(
-        f'[repositories.singlepane]\ntracker = "github:{REPO}"\ntoken_file = "{home.parent}/nope"\n')
-    assert cli.run(["--config", str(home), "engine", "facts", "singlepane#158"]) == 1
+        f'[repositories.vataga]\ntracker = "github:{REPO}"\ntoken_file = "{home.parent}/nope"\n')
+    assert cli.run(["--config", str(home), "engine", "facts", "vataga#158"]) == 1
     assert "nope" in capsys.readouterr().err
 
 
@@ -458,9 +458,9 @@ def test_the_login_token_is_asked_once_within_its_lifetime(home, monkeypatch):
     asked, now = [], [100.0]
     monkeypatch.setattr(github, "token_of", lambda path: asked.append(path) or "t0ken")
     monkeypatch.setattr(github, "clock", lambda: now[0])
-    loaded = settings.load("singlepane", home)
+    loaded = settings.load("vataga", home)
     lifetime = loaded.value("daemon.token_lifetime")
-    http = github.transport_of(loaded, "singlepane")
+    http = github.transport_of(loaded, "vataga")
     assert [http.token() for _ in range(5)] == ["t0ken"] * 5
     assert len(asked) == 1
     now[0] += lifetime - 1
@@ -639,7 +639,7 @@ def test_me_without_a_login_is_an_error():
 
 ME = "access-denied1984"
 HEAD21 = "1dd13025be37784f43863e4a518b9298f800481b"
-MARKER = "<!-- singlepane access-denied1984/harness-sandbox#review-21 pr reviewer 1 0 -->"
+MARKER = "<!-- vataga access-denied1984/harness-sandbox#review-21 pr reviewer 1 0 -->"
 MY_REVIEWS = [6203682986, 6203683129, 6203683245, 6203822032, 6203979021]   # recorded in the sandbox, PR #21
 
 
@@ -696,7 +696,7 @@ def test_post_review_returns_my_review_that_holds_the_marker_without_posting():
 
 
 def test_post_review_with_the_same_body_but_another_marker_posts():
-    other = "<!-- singlepane access-denied1984/harness-sandbox#review-21 pr reviewer 2 0 -->"
+    other = "<!-- vataga access-denied1984/harness-sandbox#review-21 pr reviewer 2 0 -->"
     host, seen = review_host({f"{REVIEWS_URL}?per_page=100": (200, fixture("reviews"), None),
                               REVIEWS_URL: (200, fixture("review_post"), None)})
     assert host.post_review(21, HEAD21, {**DRAFT, "body": "first look"}, other) == "6203981300"
@@ -789,9 +789,9 @@ def test_the_fork_pr_names_its_own_repository_and_lists_the_requested_reviewers(
 
 # ---- replies and resolving (recorded in the sandbox, PR #21: reply_review, reply_conversation, resolve)
 
-from singlepane.engine import guard      # noqa: E402
+from vataga.engine import guard      # noqa: E402
 
-REPLY_MARKER = "<!-- singlepane o/r#pr-21 reply in threads 1 T -->"
+REPLY_MARKER = "<!-- vataga o/r#pr-21 reply in threads 1 T -->"
 FIRST_THREAD, SECOND_THREAD = "PRRT_kwDOV0xIv87AHO09", "PRRT_kwDOV0xIv87AHO16"
 FIRST_COMMENT = 4811483217
 ME_USER = {("GET", f"{API}/user"): (200, fixture("user"))}
@@ -925,7 +925,7 @@ def test_epic_of_asks_the_repository_of_the_tracker():
 
 
 def test_epic_of_a_failed_read_is_a_tracker_error():
-    from singlepane.ports.tracker import TrackerError
+    from vataga.ports.tracker import TrackerError
     tracker, _ = sandbox_tracker(lambda variables: {"data": None, "errors": [{"type": "NOT_FOUND"}]})
     with pytest.raises(TrackerError):
         tracker.epic_of(23)
@@ -1109,7 +1109,7 @@ def test_all_pages_read():
 
 
 def test_failed_page_raises():
-    from singlepane.ports.tracker import TrackerError
+    from vataga.ports.tracker import TrackerError
     routes = listed_routes()
     routes[SECOND] = (502, {"message": "Bad Gateway"}, None)
     tracker, _ = marked_tracker(routes)

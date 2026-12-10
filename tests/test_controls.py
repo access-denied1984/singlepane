@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import controls  # noqa: E402
+from vataga.core import controls  # noqa: E402
 
 
 class Store(unittest.TestCase):
@@ -18,7 +18,7 @@ class Store(unittest.TestCase):
     def test_concurrent_changes_from_processes_lose_nothing(self):
         import subprocess
         code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
-                "from singlepane.core import controls\n"
+                "from vataga.core import controls\n"
                 "for n in range(15):\n"
                 "    controls.update(sys.argv[2], jobs={sys.argv[3]: bool(n % 2)})\n")
         root = str(Path(__file__).resolve().parent.parent)

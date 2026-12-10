@@ -3,12 +3,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import funnel, settings
+from vataga.engine import funnel, settings
 
 
 @pytest.fixture
 def loaded(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     return settings.load(None, machine_file=tmp_path / "machine.toml")
 
 
@@ -45,7 +45,7 @@ def test_the_funnel_is_off_by_default(loaded):
 
 
 def test_funnel_keys_are_machine_layer_only(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     repo = tmp_path / "repo"
     (repo / "engine").mkdir(parents=True)
     (repo / "engine" / "acme.toml").write_text("[funnel]\nenabled = true\n")
@@ -55,7 +55,7 @@ def test_funnel_keys_are_machine_layer_only(tmp_path, monkeypatch):
 
 
 def test_the_daemon_logs_a_failing_tailscale_and_goes_on(tmp_path):
-    from singlepane.engine import daemon
+    from vataga.engine import daemon
     logged = []
     found = SimpleNamespace(loaded=settings.load(None, machine_file=tmp_path / "machine.toml"), log=logged.append,
                             funnel_run=lambda command: SimpleNamespace(returncode=1, stderr="not logged in", stdout=""))

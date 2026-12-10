@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from conftest import CONFIG_REPO, SHARED_REPO
-from singlepane.settings import config
+from vataga.settings import config
 
 ROOT = Path(__file__).resolve().parent.parent
 POOL = '[pools.c]\nclient = "claude"\n'
@@ -35,7 +35,7 @@ class Resolution(unittest.TestCase):
         self.assertEqual(config.resolve_repo(machine_path=machine, environ={config.ENV_CONFIG: str(CONFIG_REPO)}), CONFIG_REPO)
 
     def test_a_repository_named_by_neither_stops_with_what_to_set(self):
-        with self.assertRaisesRegex(config.ConfigError, "SINGLEPANE_CONFIG.*config_repo"):
+        with self.assertRaisesRegex(config.ConfigError, "VATAGA_CONFIG.*config_repo"):
             config.resolve_repo(machine_path=self.machine_text(POOL), environ={})
         with self.assertRaisesRegex(config.ConfigError, "no config repository"):
             config.resolve_repo(machine_path=self.dir / "absent.toml", environ={})
@@ -136,7 +136,7 @@ class CleanImport(unittest.TestCase):
         """HOME is a folder of its own holding a valid machine file that names no config repository."""
         self.home = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, self.home, ignore_errors=True)
-        machine = self.home / ".config" / "singlepane" / "machine.toml"
+        machine = self.home / ".config" / "vataga" / "machine.toml"
         machine.parent.mkdir(parents=True)
         machine.write_text(ACME)
 
@@ -146,23 +146,23 @@ class CleanImport(unittest.TestCase):
                               cwd=tempfile.gettempdir())
 
     def test_the_client_modules_import_without_the_variable(self):
-        code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import singlepane.client.build_agents_md, singlepane.client.connect_project"
+        code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import vataga.client.build_agents_md, vataga.client.connect_project"
         done = self.run_clean("-c", code)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_the_operation_without_a_repository_says_what_to_set(self):
         runs = {"build_agents_md": lambda root: ["-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
-                                                 f"from singlepane.client import build_agents_md; build_agents_md.main([{root!r}])"],
+                                                 f"from vataga.client import build_agents_md; build_agents_md.main([{root!r}])"],
                 "harness connect": lambda root: ["-c", f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
-                                                 f"from singlepane.cli import main; sys.exit(main(['connect', {root!r}]))"]}
+                                                 f"from vataga.cli import main; sys.exit(main(['connect', {root!r}]))"]}
         for script, args in runs.items():
             with self.subTest(script=script), tempfile.TemporaryDirectory() as root:
                 (Path(root) / ".agents").mkdir()
                 (Path(root) / ".agents" / "project.json").write_text('{"title": "t"}')
                 done = self.run_clean(*args(root))
                 self.assertNotEqual(done.returncode, 0)
-                self.assertIn("no config repository: set SINGLEPANE_CONFIG (or HARNESS_CONFIG) or `config_repo` in", done.stderr)
-                self.assertIn(str(self.home / ".config" / "singlepane" / "machine.toml"), done.stderr)
+                self.assertIn("no config repository: set VATAGA_CONFIG (or HARNESS_CONFIG) or `config_repo` in", done.stderr)
+                self.assertIn(str(self.home / ".config" / "vataga" / "machine.toml"), done.stderr)
                 self.assertNotIn("Traceback", done.stderr)
 
 

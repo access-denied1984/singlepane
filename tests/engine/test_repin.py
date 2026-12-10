@@ -1,10 +1,10 @@
-"""The owner's `repin` of a task asking under an older pin (singlepane/engine/repin.py)."""
+"""The owner's `repin` of a task asking under an older pin (vataga/engine/repin.py)."""
 import pytest
 
-from singlepane import cli
-from singlepane.engine import inbox, pin, repin, run, settings
-from singlepane.engine.scheme import digest, parse
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga import cli
+from vataga.engine import inbox, pin, repin, run, settings
+from vataga.engine.scheme import digest, parse
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_replay import FakeLive
 from tests.engine.test_report import week
 from tests.engine.test_run import LOADED, NUMBER, REPOSITORY, TASK, build, journal

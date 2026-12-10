@@ -1,12 +1,12 @@
 """`acme`, a neutral tracker for the tests that are not about one real tracker.
 
 Registered by the tests that need it (the `acme_tracker` fixture of conftest.py). It keeps cards, blockers and
-notifications in memory and offers the planning port of `singlepane.core.planning` over them.
+notifications in memory and offers the planning port of `vataga.core.planning` over them.
 """
 from collections import Counter
 
-from singlepane.core.planning import Access, Blocker, Card, Member
-from singlepane.ports import tracker
+from vataga.core.planning import Access, Blocker, Card, Member
+from vataga.ports import tracker
 
 NAME = "acme"
 

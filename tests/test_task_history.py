@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from singlepane.core import task_history
+from vataga.core import task_history
 
 PROJECT = SimpleNamespace(name="p", key="P")
 PR_URL = "https://forge.example/own/repo/pulls/7"
@@ -330,9 +330,9 @@ class Command(Case):
         import io
         from contextlib import redirect_stdout
         from unittest import mock
-        from singlepane import cli
-        from singlepane.core import kanban_run
-        from singlepane.settings import config
+        from vataga import cli
+        from vataga.core import kanban_run
+        from vataga.settings import config
 
         project = config.Project(name="p", repo="/p", key="P", delivery="local")
         machine = config.Machine({}, {}, None, {"p": project})

@@ -6,11 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.adapters.forgejo import workflow_data
-from singlepane.adapters.forgejo.forgejo_workflow import Workflow
-from singlepane.core import deny_terms, public_guard
-from singlepane.settings import config
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.adapters.forgejo import workflow_data
+from vataga.adapters.forgejo.forgejo_workflow import Workflow
+from vataga.core import deny_terms, public_guard
+from vataga.settings import config
 from test_forgejo_workflow import FLOW_RAW, FlowCase
 
 TERM = "acme-secret"

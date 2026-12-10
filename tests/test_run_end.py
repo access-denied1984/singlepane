@@ -15,9 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_kanban_run as base  # noqa: E402
 import test_run_events as events_base  # noqa: E402
-from singlepane.core import events, kanban_run, run_end  # noqa: E402
-from singlepane.core.items import Store  # noqa: E402
-from singlepane.settings import config, workflow  # noqa: E402
+from vataga.core import events, kanban_run, run_end  # noqa: E402
+from vataga.core.items import Store  # noqa: E402
+from vataga.settings import config, workflow  # noqa: E402
 
 git = base.git
 
@@ -104,7 +104,7 @@ class RunEnd(RunEndCase):
         s = self.start()
         self.end(s, "DECLINED")
         again = lambda: [e for e in events.read(self.state_dir)[0] if e["kind"] == "reconcile.subject"]
-        from singlepane.core import run_events
+        from vataga.core import run_events
         run_events.enqueue_reconcile([self.project], lambda repo: self.state_dir, generation="g1")
         self.assertEqual(len(again()), 1)
         self.reconcile()
@@ -232,7 +232,7 @@ class OrphanCleanup(RunEndCase):
     def test_a_removed_run_is_not_reconciled_again(self):
         self.clean_run()
         self.deleted()
-        from singlepane.core import run_events
+        from vataga.core import run_events
         run_events.enqueue_reconcile([self.project], lambda repo: self.state_dir, generation="g")
         self.assertEqual([e for e in events.read(self.state_dir)[0] if e["kind"] == "reconcile.subject"], [])
 

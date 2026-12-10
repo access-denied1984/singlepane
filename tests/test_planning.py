@@ -14,12 +14,12 @@ from collections import Counter
 from types import SimpleNamespace
 
 from conftest import CONFIG_REPO
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane import cli
-from singlepane.settings import config, workflow as workflow_doc
-from singlepane.core import controls, delivery, planning, queue_intents
-from singlepane.ports import tracker
-from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga import cli
+from vataga.settings import config, workflow as workflow_doc
+from vataga.core import controls, delivery, planning, queue_intents
+from vataga.ports import tracker
+from vataga.adapters.forgejo.forgejo_plan import ForgejoPort
 from fakes.acme_tracker import Acme, AcmePort
 from test_forgejo_workflow import FlowCase
 

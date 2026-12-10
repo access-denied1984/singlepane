@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import agents, processes, run, settings
-from singlepane.engine.adapters import claude_agent, codex_agent, hermes_agent
+from vataga.engine import agents, processes, run, settings
+from vataga.engine.adapters import claude_agent, codex_agent, hermes_agent
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CLAUDE_SESSION = "4a0839da-7fc3-4761-99f1-5403e0a68758"
@@ -18,7 +18,7 @@ HERMES_SESSION = "local-9ec31811bbfe6f737a0a00fc43e36993ffa817b2195aa9797ef0ad4a
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log"))
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "done", "data": {"n": 1}}')
@@ -52,7 +52,7 @@ def test_claude_gets_the_shipped_command_for_a_worker_and_its_session_is_read(en
     assert result == {"verdict": "done", "data": {"n": 1}, "session": CLAUDE_SESSION, "usage": None}
     assert argv == ["-p", "--output-format", "stream-json", "--verbose", "--model", "sonnet", "--effort", "high",
                     "--permission-mode", "bypassPermissions", "--", "go"]
-    assert (folder / ".singlepane" / "result.json").exists()            # the folder was its working directory
+    assert (folder / ".vataga" / "result.json").exists()            # the folder was its working directory
     assert (tmp_path / "envlog").read_text().strip() == str(Path("~/.claude").expanduser())
 
 
@@ -162,7 +162,7 @@ def test_an_old_key_is_an_error_naming_the_new_one(tmp_path, text, key):
 
 
 def test_command_lines_are_machine_only(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "cfg" / "engine").mkdir(parents=True)
     (tmp_path / "cfg" / "engine" / "r.toml").write_text('[agents.claude]\ncommand = "rm"\n')
     (tmp_path / "machine.toml").write_text(f'config_repo = "{tmp_path / "cfg"}"\n')
@@ -305,7 +305,7 @@ import json
 import signal
 import subprocess
 
-from singlepane.engine.adapters.command_check import CommandCheck
+from vataga.engine.adapters.command_check import CommandCheck
 
 
 def until(condition, seconds=10):
@@ -412,7 +412,7 @@ def test_launch_env_kept(runner, monkeypatch):
     monkeypatch.setenv("FROM_DAEMON", "d")
     agent = runner("agent", env={"AGENT_VAR": "{role}"})
     out = runner.tmp / "env.txt"
-    handle = start(agent, "a", f'echo "$AGENT_VAR $AGENT_DIR $FROM_DAEMON $SINGLEPANE_RUN" > {out}', runner.folder)
+    handle = start(agent, "a", f'echo "$AGENT_VAR $AGENT_DIR $FROM_DAEMON $VATAGA_RUN" > {out}', runner.folder)
     until(lambda: agent.poll(handle) == "finished")
     token = info_of(agent, "a")["run_token"]
     assert out.read_text().split() == ["worker", str(agent.state / "a"), "d", token]
@@ -420,7 +420,7 @@ def test_launch_env_kept(runner, monkeypatch):
     assert agent.result("a")["verdict"] == "failed"       # it left no result.json, as before: only the exit file is read
     check = runner("check")
     out2 = runner.tmp / "env2.txt"
-    start(check, "c", f'echo "$RUN_DIR $SINGLEPANE_RUN" > {out2}', runner.folder)
+    start(check, "c", f'echo "$RUN_DIR $VATAGA_RUN" > {out2}', runner.folder)
     until(lambda: check.poll("c") == "finished")
     assert out2.read_text().split() == [str(check.state / "c"), info_of(check, "c")["run_token"]]
     assert check.result("c")["exit"] == 0
@@ -438,7 +438,7 @@ def test_wrapper_owned_while_waiting_for_go_and_between_children(runner, monkeyp
     start(agent, "w", "true", runner.folder)
     token = info_of(agent, "w")["run_token"]
     wrapper_pid = info_of(agent, "w")["pid"]
-    assert b"SINGLEPANE_RUN=" + token.encode() in Path(f"/proc/{wrapper_pid}/environ").read_bytes()      # in /proc while it waits for `go`
+    assert b"VATAGA_RUN=" + token.encode() in Path(f"/proc/{wrapper_pid}/environ").read_bytes()      # in /proc while it waits for `go`
     assert agent.stop("w") == "signalled"
     until(lambda: agent.stop("w") == "gone")
     monkeypatch.undo()
@@ -569,8 +569,8 @@ def no_real_cgroup(tmp_path, monkeypatch):
 
 def fake_cgroup(tmp_path, monkeypatch, pids):
     own = tmp_path / "self-cgroup"
-    own.write_text("0::/user.slice/user@1000.service/app.slice/singlepane-engine.service\n")
-    procs = tmp_path / "root" / "user.slice/user@1000.service/app.slice/singlepane-engine.service"
+    own.write_text("0::/user.slice/user@1000.service/app.slice/vataga-engine.service\n")
+    procs = tmp_path / "root" / "user.slice/user@1000.service/app.slice/vataga-engine.service"
     procs.mkdir(parents=True)
     monkeypatch.setattr(processes, "SELF_CGROUP", own)
     monkeypatch.setattr(processes, "CGROUP_ROOT", tmp_path / "root")
@@ -650,7 +650,7 @@ def output_of(found, handle):
 def test_role_gets_tmpdir_in_its_folder(runner):
     found = runner()
     start(found, "h", "echo $TMPDIR", runner.folder)
-    wanted = runner.folder.resolve() / ".singlepane" / "tmp"
+    wanted = runner.folder.resolve() / ".vataga" / "tmp"
     assert output_of(found, "h") == str(wanted)
     assert wanted.is_dir()
 
@@ -664,7 +664,7 @@ def test_adapter_env_tmpdir_wins(runner):
 def test_check_command_gets_tmpdir(runner):
     found = runner("check")
     start(found, "h", "echo $TMPDIR", runner.folder)
-    assert output_of(found, "h") == str(runner.folder.resolve() / ".singlepane" / "tmp")
+    assert output_of(found, "h") == str(runner.folder.resolve() / ".vataga" / "tmp")
 
 
 def test_tmpdir_is_ignored_by_git(runner):
@@ -673,6 +673,6 @@ def test_tmpdir_is_ignored_by_git(runner):
     found = runner()
     start(found, "h", "touch $TMPDIR/x", runner.folder)
     output_of(found, "h")
-    assert (runner.folder / ".singlepane" / "tmp" / "x").exists()
+    assert (runner.folder / ".vataga" / "tmp" / "x").exists()
     status = subprocess.run(["git", "-C", str(runner.folder), "status", "--porcelain"], capture_output=True, text=True).stdout
-    assert ".singlepane" not in status
+    assert ".vataga" not in status

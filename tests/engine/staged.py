@@ -3,8 +3,8 @@ import tomllib
 from functools import lru_cache
 from pathlib import Path
 
-from singlepane.engine import interpret, scheme, scheme_check, settings
-from singlepane.engine.ports import Facts
+from vataga.engine import interpret, scheme, scheme_check, settings
+from vataga.engine.ports import Facts
 
 SCHEMES = {name: Path(__file__).parents[1] / "schemes" / f"{name.replace(' ', '_')}.toml"
            for name in ("mention", "pr review", "pr comments", "task local", "epic local", "epic", "task")}

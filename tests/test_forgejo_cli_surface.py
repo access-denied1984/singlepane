@@ -4,9 +4,9 @@ card, and the failure behind a stopped multi-write change."""
 import pickle
 import unittest
 
-from singlepane.adapters.forgejo.forgejo_issues import Refused
-from singlepane.adapters.forgejo.forgejo_relations import ClaimLost
-from singlepane.adapters.forgejo.forgejo_workflow import PartialTransition
+from vataga.adapters.forgejo.forgejo_issues import Refused
+from vataga.adapters.forgejo.forgejo_relations import ClaimLost
+from vataga.adapters.forgejo.forgejo_workflow import PartialTransition
 from test_forgejo_workflow import GOAL, LIVE, FlowCase  # noqa: F401
 
 

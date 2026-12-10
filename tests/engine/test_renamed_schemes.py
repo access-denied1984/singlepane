@@ -4,7 +4,7 @@ A literal of the engine's code that names a shipped id makes the renamed run fai
 import re
 import tomllib
 
-from singlepane.engine import settings
+from vataga.engine import settings
 
 CONDITIONS = ("when", "until", "done_when", "again_when", "starts_when")
 NODE_CALLS = "data|result|visits|passed|visited|stale|came_from|limit_reached|role_answers|after_abort"
@@ -123,13 +123,13 @@ def toml_text(table):
 # ---- the runs ----
 import pytest
 
-from singlepane.engine import run
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.interpret import decide
-from singlepane.engine.journal import Journal
-from singlepane.engine.per import PER
-from singlepane.engine.ports import Facts, Task
-from singlepane.engine.refs import Ref
+from vataga.engine import run
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.interpret import decide
+from vataga.engine.journal import Journal
+from vataga.engine.per import PER
+from vataga.engine.ports import Facts, Task
+from vataga.engine.refs import Ref
 from tests.engine import test_run as base
 
 WORKFLOWS = ("task", "task local", "epic", "epic local", "pr review", "pr comments")

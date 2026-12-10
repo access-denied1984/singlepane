@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import scheme_check, settings, settings_view
-from singlepane.engine.scheme import Scheme
+from vataga.engine import scheme_check, settings, settings_view
+from vataga.engine.scheme import Scheme
 from tests.engine.test_daemon import Machine, machine  # noqa: F401  (fixture)
 from tests.engine.test_settings import Home, home  # noqa: F401  (fixture)
 
@@ -59,13 +59,13 @@ def test_a_machine_layer_edge_leaf_changes_only_that_leaf(home):
     mine = {p: layer for p, (_, layer) in loaded.values.items() if p.startswith("workflows.flowx.")}
     assert {layer for p, layer in mine.items() if p != path} == {settings.REPOSITORY}
     assert f'{path} = "done"  (machine)' in loaded.lines()
-    assert [e.to for e in loaded.scheme("singlepane", "flowx").edges if e.id == "reviewer: no_go"] == ["done"]
+    assert [e.to for e in loaded.scheme("vataga", "flowx").edges if e.id == "reviewer: no_go"] == ["done"]
 
 
 def test_disabled_removes_an_edge_of_a_lower_layer(home):
     home.repository_layer(SCHEME)
     home.machine_layer('[workflows.flowx.edges."reviewer: no_go"]\ndisabled = true\n')
-    found = home.load().scheme("singlepane", "flowx")
+    found = home.load().scheme("vataga", "flowx")
     assert "reviewer: no_go" not in {e.id for e in found.edges} and "reviewer: go" in {e.id for e in found.edges}
 
 
@@ -112,7 +112,7 @@ def test_the_schema_file_equals_schema():
 
 
 def test_settings_view_lists_the_scheme_leaves_with_their_layer(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(SCHEME)
     found = settings_view.view(tmp_path / "machine.toml", None, "local")
     by_path = {s["path"]: s for s in found["sections"]}

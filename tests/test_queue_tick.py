@@ -13,9 +13,9 @@ from unittest.mock import patch
 
 import pytest
 
-from singlepane import cli
-from singlepane.core import controls, events as inbox, queue_dispatch, queue_intents, queue_store, run_events
-from singlepane.settings import config, workflow
+from vataga import cli
+from vataga.core import controls, events as inbox, queue_dispatch, queue_intents, queue_store, run_events
+from vataga.settings import config, workflow
 
 OLD_PRIORITY = ['pr_fix', 'comment_reply', 'colleague_review', 'card', 'epic']
 

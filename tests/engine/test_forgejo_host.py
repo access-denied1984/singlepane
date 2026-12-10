@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import ports, run, settings, trackers
-from singlepane.engine.adapters import forgejo
-from singlepane.ports.tracker import TrackerError
+from vataga.engine import ports, run, settings, trackers
+from vataga.engine.adapters import forgejo
+from vataga.ports.tracker import TrackerError
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "host_recorded.json").read_text())
 N = RECORDED["numbers"]
@@ -338,7 +338,7 @@ def test_supports_lists_every_method_but_resolve():
 
 
 def machine(tmp_path, monkeypatch, workflows):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "token").write_text("t0ken\n")
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text(

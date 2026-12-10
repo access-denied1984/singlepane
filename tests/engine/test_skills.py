@@ -1,14 +1,14 @@
-"""Skill sets: roles are told to load working practices through the `Skills` port (singlepane/engine/skills.py), chosen by settings."""
+"""Skill sets: roles are told to load working practices through the `Skills` port (vataga/engine/skills.py), chosen by settings."""
 import json
 import os
 from pathlib import Path
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import settings, skills
-from singlepane.engine.decisions import Wait
-from singlepane.engine.journal import Journal
+from vataga import cli
+from vataga.engine import settings, skills
+from vataga.engine.decisions import Wait
+from vataga.engine.journal import Journal
 
 from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, build, drive, engine_step
 
@@ -104,7 +104,7 @@ def test_where_an_agent_keeps_its_skills_is_data_of_the_adapter(tmp_path):
 
 def test_the_shipped_places_hold_every_agent_of_the_registry():
     loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
-    from singlepane.engine.agents import AGENTS
+    from vataga.engine.agents import AGENTS
     for agent in AGENTS:
         assert loaded.value(f"skills.superpowers.{agent}.dirs")
 
@@ -119,7 +119,7 @@ def test_an_unknown_adapter_is_a_settings_error_listing_the_registry(tmp_path):
 def test_role_probe_shows_the_skills_each_role_gets_and_whether_they_are_installed(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PATH", f"{FIXTURES}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
-    monkeypatch.setattr("singlepane.engine.processes.STATE", tmp_path / "state")
+    monkeypatch.setattr("vataga.engine.processes.STATE", tmp_path / "state")
     install(tmp_path / "skills", ["receiving-code-review"])
     (tmp_path / "engine.toml").write_text(f'[skills.superpowers.claude]\ndirs = ["{tmp_path}/skills"]\n')
     folder = tmp_path / "f"

@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.adapters.github import pr_events  # noqa: E402
-from singlepane.core import events  # noqa: E402
+from vataga.adapters.github import pr_events  # noqa: E402
+from vataga.core import events  # noqa: E402
 
 SLUG = "acme/widgets"
 HEAD1, HEAD2 = "a" * 40, "b" * 40
@@ -370,9 +370,9 @@ class PollAll(unittest.TestCase):
         from unittest import mock
         polled, reconciled = [], []
         poller = lambda name, slug, state, reconcile: SimpleNamespace_poll(polled, name, slug, reconcile)      # noqa: E731
-        with mock.patch("singlepane.adapters.github.watch.repo_slug", side_effect=slug), \
-                mock.patch("singlepane.core.kanban_run.state_dir_of", side_effect=lambda repo: Path(repo)), \
-                mock.patch("singlepane.core.run_events.enqueue_reconcile",
+        with mock.patch("vataga.adapters.github.watch.repo_slug", side_effect=slug), \
+                mock.patch("vataga.core.kanban_run.state_dir_of", side_effect=lambda repo: Path(repo)), \
+                mock.patch("vataga.core.run_events.enqueue_reconcile",
                            side_effect=lambda projects, state_dir_of, generation=None: reconciled.append(
                                ([p.name for p in projects], generation))):
             done = pr_events.poll_all(self.machine(), make=poller, outages=outages)

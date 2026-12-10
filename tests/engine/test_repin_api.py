@@ -1,11 +1,11 @@
-"""`POST /api/repin` and the task page's `pin` and `actions` (singlepane/engine/api.py, api_json.py)."""
+"""`POST /api/repin` and the task page's `pin` and `actions` (vataga/engine/api.py, api_json.py)."""
 import json
 from types import SimpleNamespace
 
-from singlepane import cli
-from singlepane.engine import api, daemon, pin, repin, run, settings
-from singlepane.engine.scheme import digest
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga import cli
+from vataga.engine import api, daemon, pin, repin, run, settings
+from vataga.engine.scheme import digest
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_repin import LOADED, NEW, OLD, REF, REPOSITORY, TASK, asking
 from tests.engine.test_replay import FakeLive
 from tests.engine.test_run import NUMBER

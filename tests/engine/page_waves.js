@@ -1,4 +1,4 @@
-// Runs singlepane/web/app.js with its real screens against a stub page and a stub SP that holds every read, and prints for each
+// Runs vataga/web/app.js with its real screens against a stub page and a stub SP that holds every read, and prints for each
 // screen the waves of reads one `refresh()` makes: a wave is what is asked before any answer arrives. usage: node page_waves.js <web directory>
 "use strict";
 const fs = require("fs");

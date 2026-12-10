@@ -1,14 +1,14 @@
-"""The target branch of a repository and every remote contact are settings (singlepane/engine/targets.py, C1)."""
+"""The target branch of a repository and every remote contact are settings (vataga/engine/targets.py, C1)."""
 import subprocess
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from singlepane.engine import run, settings, targets
-from singlepane.engine.adapters.git import GitAdapter
-from singlepane.engine.journal import Journal
-from singlepane.engine.targets import NoTarget, resolve
+from vataga.engine import run, settings, targets
+from vataga.engine.adapters.git import GitAdapter
+from vataga.engine.journal import Journal
+from vataga.engine.targets import NoTarget, resolve
 from tests.engine import test_run as base
 from tests.engine.test_git_adapter import commit, run as git_run, world  # noqa: F401  (fixture)
 
@@ -86,7 +86,7 @@ def test_a_commit_date_alone_picks_the_newest_commit():
 # ---- the settings
 
 def loaded_with(tmp_path, monkeypatch, text):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(text)
     return settings.load("demo", tmp_path / "machine.toml")
 

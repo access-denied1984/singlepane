@@ -12,8 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from unittest import mock  # noqa: E402
-from singlepane.core import alarms, events  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from vataga.core import alarms, events  # noqa: E402
+from vataga.settings import workflow  # noqa: E402
 
 T0 = 1_800_000_000.0
 LIMITS = workflow.build().limits.events

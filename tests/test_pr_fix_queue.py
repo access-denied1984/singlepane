@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from singlepane.core import controls, kanban_run, pr_fix_queue
+from vataga.core import controls, kanban_run, pr_fix_queue
 
 
 def thread(tid, *authors):
@@ -86,7 +86,7 @@ class Restore(unittest.TestCase):
 class OldWorktree(unittest.TestCase):
     def test_a_clean_old_worktree_is_removed_and_a_dirty_one_is_not(self):
         import subprocess
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         with tempfile.TemporaryDirectory() as tmp:
             repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
             run = lambda *a, cwd=repo: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
@@ -132,7 +132,7 @@ class MovedBranch(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_a_branch_that_moved_is_merged_and_pushed(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         (self.theirs / "b.txt").write_text("b\n")
         self.run_git(self.theirs, "add", "."); self.run_git(self.theirs, "commit", "-qm", "b"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
         (self.mine / "c.txt").write_text("c\n")
@@ -141,7 +141,7 @@ class MovedBranch(unittest.TestCase):
         self.assertEqual(self.run_git(self.remote, "log", "--format=%s", "feat").count("\n"), 3)   # a, b, c, merge
 
     def test_the_merge_of_the_moved_branch_is_recorded_on_the_run(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         (self.theirs / "b.txt").write_text("b\n")
         self.run_git(self.theirs, "add", "."); self.run_git(self.theirs, "commit", "-qm", "b"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
         theirs = self.run_git(self.theirs, "rev-parse", "HEAD")
@@ -155,7 +155,7 @@ class MovedBranch(unittest.TestCase):
         self.assertEqual(record["base"], "feat")       # the PR's own branch, never its base: it keeps no approval
 
     def test_a_regenerated_conflict_of_the_moved_branch_is_recorded_as_one(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         self.project = type("P", (), {"verify": None, "regenerate_on_conflict": (
             {"paths": ("a.txt",), "command": "echo regenerated > a.txt"},)})()
         (self.theirs / "a.txt").write_text("theirs\n")
@@ -166,7 +166,7 @@ class MovedBranch(unittest.TestCase):
         self.assertEqual([(r["conflicts"], r["regenerated"]) for r in self.s["base_merges"]], [(True, True)])
 
     def test_a_conflict_with_the_new_commits_goes_back_to_the_worker(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         (self.theirs / "a.txt").write_text("theirs\n")
         self.run_git(self.theirs, "commit", "-qam", "t"); self.run_git(self.theirs, "push", "-q", "origin", "HEAD:feat")
         (self.mine / "a.txt").write_text("mine\n")
@@ -177,7 +177,7 @@ class MovedBranch(unittest.TestCase):
         self.assertEqual(self.run_git(self.mine, "status", "--porcelain"), "")      # the merge was aborted
 
     def test_a_lock_only_conflict_with_the_new_commits_is_regenerated_and_pushed(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         self.project = type("P", (), {"verify": None, "regenerate_on_conflict": (
             {"paths": ("a.txt",), "command": "echo regenerated > a.txt"},)})()
         (self.theirs / "a.txt").write_text("theirs\n")
@@ -191,8 +191,8 @@ class MovedBranch(unittest.TestCase):
 class FixCountsForTheInterval(unittest.TestCase):
     def test_a_started_fix_sets_the_last_start_of_the_work_mode(self):
         from unittest import mock
-        from singlepane import cli
-        from singlepane.core import modes
+        from vataga import cli
+        from vataga.core import modes
         project = mock.Mock(delivery="pr", key="nt", repo="/r")
         project.name = "p"
         machine = mock.Mock(projects={"p": project})
@@ -216,7 +216,7 @@ class FixCountsForTheInterval(unittest.TestCase):
 class Leftovers(unittest.TestCase):
     def test_a_directory_git_no_longer_knows_is_deleted_not_removed_as_a_worktree(self):
         import subprocess
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         with tempfile.TemporaryDirectory() as tmp:
             repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
             repo.mkdir()
@@ -249,7 +249,7 @@ class RunningProcess(unittest.TestCase):
 
     def test_a_known_worktree_with_a_running_daemon_is_removed(self):
         import subprocess
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         with tempfile.TemporaryDirectory() as tmp:
             repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
             run = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
@@ -266,7 +266,7 @@ class RunningProcess(unittest.TestCase):
 
     def test_a_directory_git_does_not_know_with_a_running_daemon_is_deleted(self):
         import subprocess
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         with tempfile.TemporaryDirectory() as tmp:
             repo, wt = Path(tmp) / "repo", Path(tmp) / "wt"
             repo.mkdir()
@@ -278,7 +278,7 @@ class RunningProcess(unittest.TestCase):
             self.assertIsNotNone(process.poll())
 
     def test_a_process_in_a_sibling_directory_with_the_same_prefix_is_left_alone(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         with tempfile.TemporaryDirectory() as tmp:
             import subprocess
             repo, wt, sibling = Path(tmp) / "repo", Path(tmp) / "nt-pr49", Path(tmp) / "nt-pr491"
@@ -321,11 +321,11 @@ class OwnerQuestion(unittest.TestCase):
            "said": {"T1": "alena: Use a   map here (apps/api/src/a.ts:3)", "T2": "alena: " + "word " * 100 + " (b.ts:9)"}}
 
     def text(self, assessment, run=None):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         return kanban_run.publish_question(run or self.RUN, assessment)
 
     def test_the_title_names_the_pr_and_the_action(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         title = kanban_run.publish_title(self.RUN)
         self.assertIn("PR #492", title)
         self.assertIn("prepare history query and scope", title)
@@ -389,7 +389,7 @@ class OwnerQuestion(unittest.TestCase):
                                                                   dict(self.RUN, question=str(path))))
 
     def test_the_agent_is_told_to_write_lines_a_stranger_can_follow(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         from types import SimpleNamespace
         brief = kanban_run.fix_brief(
             SimpleNamespace(verify=None),

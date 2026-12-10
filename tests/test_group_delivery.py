@@ -16,8 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import group_delivery, handoff, kanban_run, local_delivery  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from vataga.core import group_delivery, handoff, kanban_run, local_delivery  # noqa: E402
+from vataga.settings import workflow  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 
 BRANCH = "batch/q-1"

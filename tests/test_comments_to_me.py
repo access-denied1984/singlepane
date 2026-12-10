@@ -11,7 +11,7 @@ from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.adapters.github import comments_to_me  # noqa: E402
+from vataga.adapters.github import comments_to_me  # noqa: E402
 
 ME = "me"
 

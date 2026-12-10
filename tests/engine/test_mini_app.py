@@ -3,13 +3,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from singlepane.engine import notify
-from singlepane.engine.adapters.telegram_bot import BotNotify
+from vataga.engine import notify
+from vataga.engine.adapters.telegram_bot import BotNotify
 from tests.engine.test_notify import SET_UP, Recorder, ask, load, machine  # noqa: F401  (fixture)
 from tests.engine.test_telegram_bot import Api, Daemon
 
 ROOT = Path(__file__).resolve().parents[2]
-WEB = ROOT / "singlepane" / "web"
+WEB = ROOT / "vataga" / "web"
 TELEGRAM = '<script src="https://telegram.org/js/telegram-web-app.js"></script>'
 
 
@@ -44,7 +44,7 @@ def test_menu_button_payload_is_exact(tmp_path):
     bot.stop()
     bot.set_menu()
     assert api.of("setChatMenuButton") == [
-        {"menu_button": {"type": "web_app", "text": "singlepane", "web_app": {"url": "https://p/#api=x"}}}]
+        {"menu_button": {"type": "web_app", "text": "vataga", "web_app": {"url": "https://p/#api=x"}}}]
 
 
 def test_connect_sets_the_menu_url_from_settings(tmp_path):
@@ -59,7 +59,7 @@ def test_open_button_carries_ref_and_qid(tmp_path):
     loaded = load(tmp_path, SET_UP)
     qid = "demo#5@1"
     url = notify.open_url(loaded, "demo#5", qid)
-    assert url == "https://access-denied1984.github.io/singlepane/#api=https%3A%2F%2Fbox.ts.net%3A8443&ref=demo%235&qid=demo%235%401"
+    assert url == "https://access-denied1984.github.io/vataga/#api=https%3A%2F%2Fbox.ts.net%3A8443&ref=demo%235&qid=demo%235%401"
     api = Api()
     bot = BotNotify("TOKEN", [42], api, notify.Sent(tmp_path), Daemon())
     bot.send({"qid": qid, "ref": "demo#5", "title": "t", "step": "s", "options": ["yes"], "pr": None, "output": None}, url)

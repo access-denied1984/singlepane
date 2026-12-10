@@ -1,4 +1,4 @@
-"""Chat with a task's agent (singlepane/engine/chat.py): the outbox, `agent.chat_send`, and who may talk when.
+"""Chat with a task's agent (vataga/engine/chat.py): the outbox, `agent.chat_send`, and who may talk when.
 
 The outside is the fakes of test_run.py; `hermes` is a script on PATH that logs its argv and the agent's starts, in order.
 """
@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import api, chat, daemon, inbox, run, settings
-from singlepane.engine.journal import Journal
+from vataga.engine import api, chat, daemon, inbox, run, settings
+from vataga.engine.journal import Journal
 
 
 def load(name, file):
@@ -268,5 +268,5 @@ def test_chat_send_gets_tmpdir(tmp_path, monkeypatch):
     engine = type("E", (), {"loaded": None})()
     chat.run_command(engine, "p:m", "s", str(tmp_path), "hello")
     chat.run_command(engine, "p:m", "s", None, "hello")
-    assert seen[0]["TMPDIR"] == str(tmp_path / ".singlepane" / "tmp") and (tmp_path / ".singlepane" / "tmp").is_dir()
+    assert seen[0]["TMPDIR"] == str(tmp_path / ".vataga" / "tmp") and (tmp_path / ".vataga" / "tmp").is_dir()
     assert "TMPDIR" not in seen[1]

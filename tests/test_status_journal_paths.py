@@ -7,11 +7,11 @@ import json
 import pytest
 
 from fakes.github_server import Server, issue
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.adapters.github import issues_client
-from singlepane.core import handoff, kanban_run, local_delivery, projection, run_events, status_journal
-from singlepane.core.items import Store
-from singlepane.settings import config
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.adapters.github import issues_client
+from vataga.core import handoff, kanban_run, local_delivery, projection, run_events, status_journal
+from vataga.core.items import Store
+from vataga.settings import config
 from test_forgejo_issues import TOKEN
 from test_forgejo_workflow import FLOW_RAW, FlowCase
 
@@ -87,7 +87,7 @@ class ForgejoPaths(FlowCase):
         _, run = self.claim(number)
         self.assertEqual(run["intent_at_claim"], "ready")
         self.assertEqual(run["last_written_status"], "in-progress")
-        self.assertEqual(self.history("C-1"), [("claimed", "ready", "in-progress", "singlepane")])
+        self.assertEqual(self.history("C-1"), [("claimed", "ready", "in-progress", "vataga")])
 
     def test_start_reads_the_intent_before_the_claim_moves_the_card(self):
         number = self.add("C-1", "ready")
@@ -106,7 +106,7 @@ class ForgejoPaths(FlowCase):
         port, run = self.claim(number)
         local_delivery.finish(self.project, self.state, run, self.client, port, local_delivery.executor_of("C-1"))
         self.assertEqual(self.status_of(number), ["status/done"])
-        self.assertEqual(self.history("C-1")[-1], ("merged", "in-progress", "done", "singlepane"))
+        self.assertEqual(self.history("C-1")[-1], ("merged", "in-progress", "done", "vataga"))
         self.writes()
         local_delivery.finish(self.project, self.state, kanban_run.load(self.state, "C-1"), self.client, port,
                               local_delivery.executor_of("C-1"))
@@ -134,7 +134,7 @@ class ForgejoPaths(FlowCase):
         self.server.issues[number]["labels"] = [{"id": 9, "name": "status/idea"}]
         local_delivery.finish(self.project, self.state, run, self.client, port, local_delivery.executor_of("C-1"))
         self.assertEqual(self.status_of(number), ["status/done"])        # `merged` is always written
-        self.assertEqual(self.history("C-1")[-1], ("merged", "idea", "done", "singlepane"))
+        self.assertEqual(self.history("C-1")[-1], ("merged", "idea", "done", "vataga"))
 
     def test_a_run_that_ended_without_a_merge_gives_the_card_back_through_the_port(self):
         number = self.add("C-1", "ready")
@@ -223,7 +223,7 @@ class ForgejoPaths(FlowCase):
         seen = self.restart(number)
         self.assertEqual(seen["intent"], "ready")                # not the status the claim itself wrote
         self.assertEqual(kanban_run.load(self.state, "C-1")["intent_at_claim"], "ready")
-        self.assertIn(("claimed:confirmed", "ready", "in-progress", "singlepane"), self.history("C-1"))
+        self.assertIn(("claimed:confirmed", "ready", "in-progress", "vataga"), self.history("C-1"))
         self.assertFalse(self.claim_file().exists())
 
     def test_a_claim_stopped_before_it_landed_is_cleared_and_made_again_by_the_restart(self):
@@ -234,7 +234,7 @@ class ForgejoPaths(FlowCase):
         seen = self.restart(number)
         self.assertEqual(seen["intent"], "ready")
         self.assertEqual(self.status_of(number), ["status/in-progress"])
-        self.assertIn(("claimed:lost", "ready", "ready", "singlepane"), self.history("C-1"))
+        self.assertIn(("claimed:lost", "ready", "ready", "vataga"), self.history("C-1"))
         self.assertFalse(self.claim_file().exists())
 
     def test_a_claim_stopped_and_a_card_a_human_moved_meanwhile_is_a_human_change_not_the_claims(self):
@@ -278,7 +278,7 @@ def test_the_projection_writes_through_the_journal_and_keeps_its_marker_and_hist
     after = reload(state)
     assert labels(server) == ["status/working"]
     assert (after["last_written_status"], after["status_write"]) == ("working", None)
-    assert trace(state) == [("started", "ready", "working", "singlepane")]
+    assert trace(state) == [("started", "ready", "working", "vataga")]
 
 
 def test_a_human_move_to_the_intent_holds_the_projection_pending_and_asks_the_owner(tmp_path):
@@ -383,5 +383,5 @@ def test_the_history_of_a_projected_run_is_read_after_a_restart(tmp_path):
     server.issues[7]["labels"] = [{"id": 4, "name": "status/idea"}]
     move(project, state, client, reload(state), "pr_open")
     on_disk = json.loads((kanban_run.runs_dir(state) / "SP-7.json").read_text())
-    assert [h["by"] for h in on_disk["history"]] == ["singlepane", "human"]
+    assert [h["by"] for h in on_disk["history"]] == ["vataga", "human"]
     assert status_journal.summary(state)[0]["held"] == "idea"

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HOOK = [sys.executable, "-m", "singlepane", "hook", "command-gate"]
+HOOK = [sys.executable, "-m", "vataga", "hook", "command-gate"]
 
 
 def run(command):
@@ -21,7 +21,7 @@ class WaitGate(unittest.TestCase):
     def assert_refused(self, command):
         result = run(command)
         self.assertEqual(result.returncode, 2, f"{command!r} passed: {result.stderr}")
-        self.assertIn("singlepane run-until", result.stderr, command)
+        self.assertIn("vataga run-until", result.stderr, command)
 
     def assert_passes(self, command):
         result = run(command)

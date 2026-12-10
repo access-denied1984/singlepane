@@ -12,7 +12,7 @@ instances share the same subscription accounts.
 
 ## One card on the Kanban board
 
-`singlepane kanban start <project> <N> [--on <run>] [--on-pr N[,N]]` runs one tracker card on the board. The harness
+`vataga kanban start <project> <N> [--on <run>] [--on-pr N[,N]]` runs one tracker card on the board. The harness
 makes the worktree on the PR branch (from the target, from a parent run's PR branch, or from open PRs given with
 `--on-pr`), runs `prepare`, copies `AGENTS.md` into it, chooses who writes and who reviews, and creates the board
 task for the writer's profile. Any account may do either role: the writer is the open pool under the least
@@ -21,21 +21,21 @@ Codex reviews, and the other way round), else another pool of the same family (t
 `least_busy` lets each be the least busy open pool whatever the other's). `--worker` and `--reviewer` name
 profiles and override the choice. The card's body has a "Who does what" list with the role file of each profile.
 The writer hands off with `kanban_request_review` to the reviewer's profile, which answers with
-`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`singlepane hook board-done`, in every worker
-profile) starts `singlepane kanban sweep` in the background, which runs `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
+`kanban_request_changes` or completes the task. When the task is done, the shell hook `kanban_task_completed` (`vataga hook board-done`, in every worker
+profile) starts `vataga kanban sweep` in the background, which runs `verify` on the head; a failure goes back to the worker as a child task (at most twice, then the owner), a pass
 pushes and opens the PR with the project's labels and reviewers. A blocked task (`kanban_block`) is reported to
 the owner once. State: `<git dir>/harness/kanban/<run>.json`; the run id is `<key>-<number>`.
 
-Review remarks on our own open PR: `singlepane kanban fix-pr <project> <PR>` assesses every thread and fixes on the
+Review remarks on our own open PR: `vataga kanban fix-pr <project> <PR>` assesses every thread and fixes on the
 PR branch. Once the board task is done and the project check passes, the push, the replies and the new review
 request go out by themselves and the owner gets one line; a thread the writer left undecided waits for the
-orchestrator, which records its verdict and runs `singlepane kanban publish <run>`.
-`singlepane kanban list [--json]` lists the runs (the singlepane desktop plugin reads it); `show <run>` prints one.
-`singlepane kanban history <project> <N>` prints the card's ordered history as JSON, read-only (`singlepane/core/task_history.py`): board attempts, review requests and returns, completions, sessions, checks, PR, merge and QA verdicts, each with a stable id, evidence and safe details. Fix and sync runs join only by their saved PR URL, board tasks by task id, sessions by board, task and run; a missing or ambiguous source is listed under `incomplete`.
+orchestrator, which records its verdict and runs `vataga kanban publish <run>`.
+`vataga kanban list [--json]` lists the runs (the vataga desktop plugin reads it); `show <run>` prints one.
+`vataga kanban history <project> <N>` prints the card's ordered history as JSON, read-only (`vataga/core/task_history.py`): board attempts, review requests and returns, completions, sessions, checks, PR, merge and QA verdicts, each with a stable id, evidence and safe details. Fix and sync runs join only by their saved PR URL, board tasks by task id, sessions by board, task and run; a missing or ambiguous source is listed under `incomplete`.
 
-`singlepane history task|review <project> <number> [--after CURSOR] [--limit N] [--question ID]` prints one page of the read-only history of a card (the events above) or of a colleague PR review (`singlepane/adapters/github/review_history.py`: each registered draft and its outcome, with the session that registered it when the launcher named one). It answers `{"ok": false, "error": ...}` for a project the machine does not have (`unauthorised_subject`), a card or PR with no record (`unknown_subject`), a cursor over a history that changed before it (`stale_cursor`), a cursor or limit that is not valid, and a question no event carries (`question_not_found`). A task question is a board block (its event id); a review question is the approval key `harness:post_review:<pr>@<head>`. Text is cleaned of control characters and capped. Nothing is written, sent or run; the Desktop plugin shows it under `GET /api/plugins/singlepane/history/<kind>/<project>/<number>` in the History tab. A step whose session is `known` and names the profile that ran it shows an **Open session** button. A click calls the stock Desktop `host.openSession(id, {route, awaitHydration, forceResume, expectHistory})` with the route `(connection serving the plugin, profile)` taken from the Desktop's agent roster; the plugin API is served by the gateway that owns the board, so that connection is the owner of the stored dialogue. A profile the roster does not list as reachable on that connection (a remote profile whose name also exists locally included) answers "not available on this gateway" on the step and opens nothing. A step with a missing or ambiguous session, or a session without a recorded profile (every colleague review today), has no button and says why under Details. A failed or unsupported open shows its reason on the step; a newer click owns the report. The button never sends a message and never starts a new chat.
+`vataga history task|review <project> <number> [--after CURSOR] [--limit N] [--question ID]` prints one page of the read-only history of a card (the events above) or of a colleague PR review (`vataga/adapters/github/review_history.py`: each registered draft and its outcome, with the session that registered it when the launcher named one). It answers `{"ok": false, "error": ...}` for a project the machine does not have (`unauthorised_subject`), a card or PR with no record (`unknown_subject`), a cursor over a history that changed before it (`stale_cursor`), a cursor or limit that is not valid, and a question no event carries (`question_not_found`). A task question is a board block (its event id); a review question is the approval key `harness:post_review:<pr>@<head>`. Text is cleaned of control characters and capped. Nothing is written, sent or run; the Desktop plugin shows it under `GET /api/plugins/vataga/history/<kind>/<project>/<number>` in the History tab. A step whose session is `known` and names the profile that ran it shows an **Open session** button. A click calls the stock Desktop `host.openSession(id, {route, awaitHydration, forceResume, expectHistory})` with the route `(connection serving the plugin, profile)` taken from the Desktop's agent roster; the plugin API is served by the gateway that owns the board, so that connection is the owner of the stored dialogue. A profile the roster does not list as reachable on that connection (a remote profile whose name also exists locally included) answers "not available on this gateway" on the step and opens nothing. A step with a missing or ambiguous session, or a session without a recorded profile (every colleague review today), has no button and says why under Details. A failed or unsupported open shows its reason on the step; a newer click owns the report. The button never sends a message and never starts a new chat.
 
-`singlepane discussion task|review <project> <number>` prints the draft of a separate discussion with an orchestrator about a card or a colleague PR review as JSON, read-only (`singlepane/core/discussion.py`): `{ok: true, profile, source, subject, starter}`. The profile is the project's `discussion_profile` (its file in the config repository or the machine file), else the machine file's top-level `discussion_profile` (`source` says which); a name is a plain Hermes profile name. It answers `{"ok": false, "error": ...}` with the reason for a project the machine does not have (`unauthorised_subject`), a subject the history cannot read (`unknown_subject`), no profile anywhere (`no_profile`, the detail names the setting) and a profile name that is not valid (`bad_profile`); the active conversation is never a fallback. The starter is one short sentence naming the subject; nothing of the history is copied into it. The Desktop plugin serves it under `GET /api/plugins/singlepane/discussion/<kind>/<project>/<number>` and shows **Discuss with the orchestrator** in the History tab, with or without an orchestrator in that history. A click (one at a time: a rapid double click makes one draft) resolves the profile in the Desktop's agent roster on the connection serving the plugin (a profile it does not list as reachable there opens nothing and says so), calls `host.newChat(route)` for a fresh draft, and places the starter with `host.composer.setDraft('new', starter)` only when `getDraft('new')` reads it back; otherwise the starter is shown to copy. Nothing is sent, no existing chat is touched, no run or board file is written.
+`vataga discussion task|review <project> <number>` prints the draft of a separate discussion with an orchestrator about a card or a colleague PR review as JSON, read-only (`vataga/core/discussion.py`): `{ok: true, profile, source, subject, starter}`. The profile is the project's `discussion_profile` (its file in the config repository or the machine file), else the machine file's top-level `discussion_profile` (`source` says which); a name is a plain Hermes profile name. It answers `{"ok": false, "error": ...}` with the reason for a project the machine does not have (`unauthorised_subject`), a subject the history cannot read (`unknown_subject`), no profile anywhere (`no_profile`, the detail names the setting) and a profile name that is not valid (`bad_profile`); the active conversation is never a fallback. The starter is one short sentence naming the subject; nothing of the history is copied into it. The Desktop plugin serves it under `GET /api/plugins/vataga/discussion/<kind>/<project>/<number>` and shows **Discuss with the orchestrator** in the History tab, with or without an orchestrator in that history. A click (one at a time: a rapid double click makes one draft) resolves the profile in the Desktop's agent roster on the connection serving the plugin (a profile it does not list as reachable there opens nothing and says so), calls `host.newChat(route)` for a fresh draft, and places the starter with `host.composer.setDraft('new', starter)` only when `getDraft('new')` reads it back; otherwise the starter is shown to copy. Nothing is sent, no existing chat is touched, no run or board file is written.
 
 Roles: `roles/worker.md`, `roles/reviewer.md` and `roles/qa.md`, section "On the Hermes Kanban board"; a profile reads the role
 its card names for it. A pool is a `[pools.<name>]` table in `harness.toml` with `profile = "<Hermes profile>"`; a
@@ -49,7 +49,7 @@ Rules that answer observed failures:
 - A worker does not edit its own red tests while making them pass, unless a reviewer found a flaw in them.
 - A reviewer reports every finding in one pass. Round 2 sees only the fix diff and its own previous findings; a
   new `must` there is allowed only where the fix broke something that worked.
-- The round limit is code: the shell hook `singlepane/core/review_cap.py` (`pre_tool_call`, matcher
+- The round limit is code: the shell hook `vataga/core/review_cap.py` (`pre_tool_call`, matcher
   `kanban_request_changes`, in every worker profile) allows the task's rounds of changes (the project's reviewer role
   `round_limit`, written into the task body as `Review round limit: N`) and then tells the reviewer to complete the
   task: GO, or a verdict of the role's list with its open findings (`escalate` in the `default` preset). Where a
@@ -98,8 +98,8 @@ Rules that answer observed failures:
 
 ## Cards that start by themselves
 
-What starts first when a slot frees is the project's `[queue]` workflow table (`singlepane/core/queue_rule.py`,
-`singlepane workflow show`): `rule` (`kinds_then_order`), `kinds` (the order of the kinds, default `pr_fix,
+What starts first when a slot frees is the project's `[queue]` workflow table (`vataga/core/queue_rule.py`,
+`vataga workflow show`): `rule` (`kinds_then_order`), `kinds` (the order of the kinds, default `pr_fix,
 comment_reply, colleague_review, card, epic`; a kind left out never starts), `tiebreak` (`queue_order` | `oldest`),
 `intake` (`off` starts nothing new for the project) and `sources` (the kinds the detections may add entries for).
 The tick reads each project's sources (PRs to fix, ready cards of the queue's card and epic entries), syncs them into
@@ -109,7 +109,7 @@ project's `max_active`. Until a layer sets `[queue] kinds`, the owner's `policy.
 order. A project whose events wait on a lock another process holds, or that has reached its limit, leaves the others
 starting.
 
-Colleagues' work is detected into the same store (`singlepane/core/queue_sources.py`) when `sources` names the kind,
+Colleagues' work is detected into the same store (`vataga/core/queue_sources.py`) when `sources` names the kind,
 and started when `kinds` lets it (`LAUNCHERS` of `cli.py`, one launcher per kind). `colleague_review`: one entry per head of an open PR of a colleague,
 ref `<PR>@<full head SHA>`, so a head is never queued twice. The project's `[colleague_review]` workflow table sets
 `select` (`requested_reviewer`, the default: the owner is a requested reviewer | `any_open_pr` | `team`: a requested team
@@ -126,8 +126,8 @@ agent registers its draft with `review-draft --run <run id>` and the full head S
 before (approval `post_review`). The run ends only when its own draft is registered and live (waiting for the owner's
 answer, or answered): a finished board task with no such draft, one whose draft the cron job registered, or one dropped
 unanswered (an unreadable draft, a head that moved) waits for the owner.
-The cron job `pr-review-colleagues` and the entries review the same heads, so only one of them is on. `singlepane queue
-adopt colleague-reviews` moves a machine over once (`singlepane/core/queue_adopt.py`): it pauses the job and reads back
+The cron job `pr-review-colleagues` and the entries review the same heads, so only one of them is on. `vataga queue
+adopt colleague-reviews` moves a machine over once (`vataga/core/queue_adopt.py`): it pauses the job and reads back
 that it is `paused`, then names `colleague_review` in `[queue] sources` of the machine file (read back through a fresh
 load), then removes the job. A crash before the read-back leaves the source off; a crash after it leaves the job paused
 and the next run finishes. A pause that does not read back, an unreadable jobs file, or a review role text that cannot be read (a `role` file that
@@ -155,11 +155,11 @@ A started `comment_reply` entry pins its comment through `comments_to_me.corkboa
 notifications: the comments on GitHub are pinned by the entries alone, so `comment_reply` is one of the default `sources`
 (a project that lists `sources` itself must name it to keep these pins). The pin key is the comment's id, so a comment is pinned once.
 
-`singlepane tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
+`vataga tick [--dry-run] [--limit N]` is everything the harness does by itself, in one idempotent pass: first
 delivery (the sweep), then the ready cards of the owner's queue: tracker epics and single cards in the order the
-owner set them in the desktop tab (`controls.json` beside the machine config, `singlepane/core/controls.py`;
-`singlepane controls show|set`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
-(`singlepane hook board-done`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
+owner set them in the desktop tab (`controls.json` beside the machine config, `vataga/core/controls.py`;
+`vataga controls show|set`). Every trigger calls it and nothing else: the hook `kanban_task_completed`
+(`vataga hook board-done`), the owner, a timer. Queue order first; inside an epic each card after the cards that block it (`blocks` relations, ties by number); a cycle leaves its cards out
 and is told to the owner once (`tick-cycles.json`). A card is ready
 when it is to-do, assigned to the owner of the API key, has no run and no open PR, and every card that blocks it is
 closed or has an open PR: it then starts stacked on those PRs (`--on-pr`). Nothing waits for a review or a merge.
@@ -170,7 +170,7 @@ is edited.
 A PR belongs to the card named in its branch or title (`sc-<n>`, `acme-<n>`). Blockers come from the
 tracker's `blocks` relations.
 
-The plan is built from a neutral port (`singlepane/core/planning.py`) that the project's tracker client hands out
+The plan is built from a neutral port (`vataga/core/planning.py`) that the project's tracker client hands out
 (`planning_port(project)`; the adapters are `forgejo_plan.py`, `issues_plan.py` for GitHub Issues (`docs/github-issues.md`) and the `plan.py` of a tracker plugin): card numbers, epic membership,
 blocker edges, tags and normalized availability, so the same graph gives the same order and the same wait reason
 (`skipped`, `busy`, `failed`, `cycle`, `external-blocker`, `blocked`, `stack`, `live`, `not-ready`, `owned`, `batch-waiting`, `invalid-form`, `inaccessible`)
@@ -182,7 +182,7 @@ and those PRs form one stack, and hands the PR to stack on back inside the plan;
 a PR. What a project may do is its own setting, `delivery`: `push` and `pr` start and deliver (a tick applies the
 PR stack rules to both, as it always has), `local` (below) merges into the local target branch, `preview` (e.g. `projects/acme.toml`) only shows the plan: even a real tick
 runs no sweep, no `gh`, no start, no write, no stack sync, no comment pinning for it, and no PR list or missing `gh`
-answer ever grants a start. The manual `singlepane kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
+answer ever grants a start. The manual `vataga kanban start`, `fix-pr`, `publish` and `deliver` refuse such a project
 before touching the tracker or the pool, the manual `sweep` leaves it out, `show`, `list` and `blocked` still read it, and
 the machine file can replace a `delivery = "preview"` of the project file only with the `local` delivery (no remote, no PR), never with `push` or `pr`. Nothing but this setting decides it. The machine-wide parts of a pass are not tied to a
 project and keep running: the doctor (a read-only look at each tracker; `gh auth status` only when a project
@@ -190,13 +190,13 @@ delivers by PR) and the colleague-review job (off by default, GitHub only).
 
 ## Local delivery of a single card
 
-`delivery = "local"` (`singlepane/core/local_delivery.py`, tracker side `handoff.py`) takes one allowed card without a live
+`delivery = "local"` (`vataga/core/local_delivery.py`, tracker side `handoff.py`) takes one allowed card without a live
 step, works it on the board and, after the project check, merges it `--no-ff` into the local target branch; the Git remote
 is never touched (no fetch, no push, no PR, no `gh`: nothing stands in for the local base). It is enabled by a machine
 file only, for an isolated test configuration: `projects/<name>.toml` cannot set it, a project file's `preview` can be
 replaced by it, which is how a production project is enabled (a machine-file change, reversed by removing it), and its `target` is a plain branch name, not `release-*`.
 
-- Start (a tick or `singlepane kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
+- Start (a tick or `vataga kanban start`, which refuse `--on`/`--on-pr`): the card is read and must be open, free,
   takeable and without a live step; it is claimed for the executor `harness:<run>` before any worktree, branch or board
   task exists. A claim lost to another executor (a `/task` session) leaves nothing behind; two starts of one card meet at
   a per-run lock and make one run. A start that fails before a board task exists (the worktree, `prepare`) removes what it made, gives the claim back to
@@ -219,11 +219,11 @@ replaced by it, which is how a production project is enabled (a machine-file cha
 - Who commits and where it goes are project settings (`projects/<name>.toml`, next to `delivery` and `target`):
   `commit_author` (`Name <email>`; the harness commits and merges as it, else as the machine's `identity`) and `remote`
   (a remote's name or empty, the default: none; the local delivery never touches one). A hook reads both with
-  `singlepane project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
+  `vataga project-setting <project> remote|commit_author`; wiring a repository's own `.githooks/pre-push` to it is a change in
   that repository. The stand of the step is a `stand` table with the
   adapter's name (`adapter = "none"` or `"allocation_server"`) and its options (`url`, `token_file`, `policy`, `scope`,
   `resources`, the create request's `initialResources`). The old `allocations*` and `allocation_*` keys are gone: a
-  project that still sets one is refused at load (unknown key). `singlepane doctor` lists the runs still inside the
+  project that still sets one is refused at load (unknown key). `vataga doctor` lists the runs still inside the
   old step `qa` (a step the role did not make; it is finished by the same code) and is green when none remains.
   The lease of the stand is kept by the port layer (`ports/stand_leases.py`), not by the step: it is stored on the run
   attempt as `{idempotency_key, state: requested | allocated | released | unconfirmed, lease_id?, lease_until?, head}`, the
@@ -240,7 +240,7 @@ replaced by it, which is how a production project is enabled (a machine-file cha
 
 ## Delivery grouping
 
-Whether the cards of an epic are delivered as a group is a workflow setting (`singlepane workflow show`; layers as for the
+Whether the cards of an epic are delivered as a group is a workflow setting (`vataga workflow show`; layers as for the
 other workflow keys: the shipped preset, `[defaults.workflow]`, the project's `[workflow]`):
 
 - `[workflow.delivery] grouping = "epic" | "none"` (default `epic`). `epic`: a member attempt is merged into the epic's
@@ -331,11 +331,11 @@ decision. The enabling is a machine-file change (`delivery = "local"` for an iso
 a production project's `projects/acme.toml` stays `preview`; the machine file replaces it with `local` only, config.py) together with the queue in
 `controls.json` and the work mode; nothing else changes.
 
-- Back to the manual path: take the project's queue intents out of the queue store (`singlepane controls set '{"queue": [...]}'`, or `singlepane stop`) and wait for the
-  active runs (`singlepane kanban list`) or stop them (`stop.running = "stop"` and `singlepane stop`); the cards, the
+- Back to the manual path: take the project's queue intents out of the queue store (`vataga controls set '{"queue": [...]}'`, or `vataga stop`) and wait for the
+  active runs (`vataga kanban list`) or stop them (`stop.running = "stop"` and `vataga stop`); the cards, the
   claims, Git and the leases are never reset. The same CLI then starts and delivers by hand (`kanban start`,
   `kanban sweep`). A project of another delivery keeps its own path.
-- The push rules of a hook: `singlepane project-setting <project> remote` prints the remote's name (an empty line: none, a
+- The push rules of a hook: `vataga project-setting <project> remote` prints the remote's name (an empty line: none, a
   push is refused) and `commit_author` prints `Name <email>`. A hook must read both from there, refuse a push to any
   remote other than the named one, and compare `git config user.name` / `user.email` with the author it read; the project
   registers on the machine in `[projects.acme]` (`repo`, `key`) for the command to know it.
@@ -343,13 +343,13 @@ a production project's `projects/acme.toml` stays `preview`; the machine file re
 ## Installed versions
 
 The command does not run from the clone it delivers into: a merge there would change code under running steps. Each
-version of singlepane is the tree of one commit with its own venv under `~/.local/share/singlepane/versions/<commit>/`
-and is never changed after it was installed; `~/.local/share/singlepane/current` is a symlink to the one that runs, and
-the command (`~/.local/bin/singlepane`) is a symlink through it. `singlepane install` (with pip or without) and
-`singlepane update` install the clone's HEAD as a version beside the running ones (`--clone` of `update` names another
-clone); the first install makes it the running one and writes the `.pth` file naming `current`, so `import singlepane`
+version of vataga is the tree of one commit with its own venv under `~/.local/share/vataga/versions/<commit>/`
+and is never changed after it was installed; `~/.local/share/vataga/current` is a symlink to the one that runs, and
+the command (`~/.local/bin/vataga`) is a symlink through it. `vataga install` (with pip or without) and
+`vataga update` install the clone's HEAD as a version beside the running ones (`--clone` of `update` names another
+clone); the first install makes it the running one and writes the `.pth` file naming `current`, so `import vataga`
 works from anywhere. With pip, `install` first removes the distributions that would shadow it (the old `agent-harness`,
-an editable `singlepane` of the clone). The plugins and gateway hooks are linked through `current`, so they follow the
+an editable `vataga` of the clone). The plugins and gateway hooks are linked through `current`, so they follow the
 version that runs and not a tree that is pruned later.
 
 The venv of a version sees the site directories of the python that installed it (recorded in `layout.json` and passed
@@ -358,12 +358,12 @@ on by later installs), so a tracker adapter or a package installed there is foun
 After every merge into the clone the versions came from, the next version is installed beside the running one, and
 `update.apply` (shipped `between_runs`; layered like every workflow setting) says when it becomes the running one:
 
-- `between_runs`: when singlepane is idle, checked by the tick (before anything else) and right after the merge. Idle
+- `between_runs`: when vataga is idle, checked by the tick (before anything else) and right after the merge. Idle
   means no `events.hold` lock of any subject is held, no other tick, reconcile or `events run` process works, and no
   board task of a live run is `running`: the last task of each run that is not over, a QA task without a verdict, the
   task of a role waiting after the merge, and what a merged run still owes. A board, a task or a run file that cannot be
   read counts as busy. A switch is one atomic rename of `current` over the old link.
-- `manual`: the version is installed and never switched to; `singlepane update --switch` switches (when idle).
+- `manual`: the version is installed and never switched to; `vataga update --switch` switches (when idle).
 
 Every tick, reconcile and `events run` holds a shared lock (`activity.lock` beside the sweep lock) for its whole life; a
 switch takes it exclusively while it checks and renames, so no pass starts in between. A process that started from the
@@ -383,7 +383,7 @@ printed and never stops a run; a tracker without `set_status` is skipped.
 
 ## The orchestrator
 
-A blocked board task fires the shell hook `kanban_task_blocked` (`singlepane/core/blocked_hook.py`), which wakes an
+A blocked board task fires the shell hook `kanban_task_blocked` (`vataga/core/blocked_hook.py`), which wakes an
 agent with the skill `harness-orchestrator` through the gateway's webhook route `kanban-blocked`, with the kind of
 block (`question`, `repeat`): only blocks made outside the process reach it, since no role blocks its task. The open
 findings of a reviewer at the review limit go to the `orchestrator` role, a board task of its own that ends with a
@@ -405,7 +405,7 @@ base = the parent's PR branch and the line `Stacked on <parent PR url>` in its t
 
 ## Limits
 
-`singlepane status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
+`vataga status [--json]` reads every pool's windows from the provider and says whether it is open (an endpoint pool shows `up` or `down` instead of percents), without
 spending a model turn. `--json` is `{"pools": [...], "runs": [...]}`: `runs` has one row per live run
 `{run, project, card, step, since, expect, attempt}` (the step the run's record holds, what it waits for, its last
 attempt), and `status` prints a line for each. While no agent works on a run, its last board task's title starts with
@@ -418,7 +418,7 @@ attempt), and `status` prints a line for each. While no agent works on a run, it
 
 A pool is open when its 5-hour use is below `five_hour_max` (85%), its weekly use is below `weekly_max` and at
 most the elapsed fraction of the week plus `weekly_buffer`. The pool is closed when the plan runs on credits
-(Claude extra usage, Codex credits), which cost money. `singlepane report [--days N]` turns the journals of past
+(Claude extra usage, Codex credits), which cost money. `vataga report [--days N]` turns the journals of past
 runs into tokens per 1% of each window per pool and model.
 
 A pool with `kind = "endpoint"` (a local model, see `machine.example.toml`) has no windows: it is open while
@@ -445,7 +445,7 @@ still reads.
 One harness, one configuration on every machine. The settings come from the config repository: its folder is
 named by `HARNESS_CONFIG` or by `config_repo` in the machine file (the variable wins). Without one the harness
 refuses to start and says what to set. `harness.toml` in the config repository holds what is the same everywhere:
-pools (accounts), tiers and limits. The machine's own `~/.config/singlepane/machine.toml` holds only what is
+pools (accounts), tiers and limits. The machine's own `~/.config/vataga/machine.toml` holds only what is
 local: the owner channel and the projects whose repositories live on that machine (their names and tokens never go
 into `harness.toml`). Per-project settings that are not machine facts live in `projects/<name>.toml` of the config
 repository; the machine file's `[projects.<name>]` overrides any key of it and adds the repo path, token file and
@@ -454,7 +454,7 @@ key by key. See `machine.example.toml`.
 
 `[review] other_account` in `harness.toml` chooses what happens when no pool but the writer's is open:
 `"prefer"` (the default) puts the reviewer on the writer's own pool, `"require"` starts nothing until another pool
-opens. The limit gate holds for every pool either way; `singlepane tick --dry-run` prints "reviewer on the writer's
+opens. The limit gate holds for every pool either way; `vataga tick --dry-run` prints "reviewer on the writer's
 account: no other pool open" for the fallback. Any other value is a configuration error.
 
 ### Project commands run by the harness
@@ -476,7 +476,7 @@ Per project:
   processes of the worktree are stopped. Timeout, retries and the cleanup of a deleted card's runs are workflow settings:
   `limits.run_end.timeout`, `limits.run_end.retries`, `reconcile.orphans`, `orphans.on_unsafe` (docs/events.md, "Run end
   and deleted cards").
-- `areas`, `labels`: PR reviewers and labels by the touched paths (`singlepane/core/pr_rules.py`).
+- `areas`, `labels`: PR reviewers and labels by the touched paths (`vataga/core/pr_rules.py`).
 - `notes`: appended to every worker brief (how to run the tests, local quirks).
 
 A Forgejo project can set `api` to its tracker repository's API base (`https://<host>[/<prefix>]/api/v1/repos/<owner>/<repo>`),
@@ -492,17 +492,17 @@ may read, for example, a workspace id, a project id, a `token_file` (an API key 
 `api`, and may wait out its API's rate limit (HTTP 429, Retry-After); these are examples of one adapter, not a
 contract of every plugin. Trackers are plugins: a tracker is a factory registered by name
 (`@tracker.register("linear")` on `factory(project) -> tracker`, see the docstring of `tracker.py` for the
-methods). The machine file lists the modules (`trackers = ["~/.config/singlepane/trackers/linear.py"]`); an entry
+methods). The machine file lists the modules (`trackers = ["~/.config/vataga/trackers/linear.py"]`); an entry
 is a `.py` file, a directory with an `__init__.py` (its parent goes on `sys.path`, the package is imported by its
 folder name) or a dotted module name (`"my_company.linear"`); anything else is an error naming the entry. The core
 names no tracker. Such a module runs with the harness's rights: list only your own.
 
-A tracker adapter that is not Forgejo is a separate package (it imports only `singlepane.api`); importing it
+A tracker adapter that is not Forgejo is a separate package (it imports only `vataga.api`); importing it
 registers its name, and the machine file lists it under `trackers`. Its tests run apart from the core suite.
 
 ## Owner channel
 
-The machine file's `[owner] channel` says where owner messages go; agents send theirs with `singlepane notify
+The machine file's `[owner] channel` says where owner messages go; agents send theirs with `vataga notify
 "<text>"`, never by another path.
 - `desktop` (the work laptop): a message that wants something from the owner becomes a pin on the corkboard
   plugin's pane in Hermes (`hermes corkboard add`, its link, one pin per text); pure info (`▶️`, `ℹ️`) only goes
@@ -511,60 +511,60 @@ The machine file's `[owner] channel` says where owner messages go; agents send t
 
 Questions with options are pinned by the orchestrator with the `corkboard` tool, `reply_to` the board task. The
 owner's button posts `Owner decision: ...` on the task; a comment does not resume a blocked task in Hermes, so the
-default profile's `on_kanban_dispatch_tick` hook (`singlepane/core/owner_decision.py`) unblocks every blocked task
+default profile's `on_kanban_dispatch_tick` hook (`vataga/core/owner_decision.py`) unblocks every blocked task
 with such a comment after its latest block, and the worker reads the answer.
 
 ## Owner controls
 
-`controls.json` (machine file, not git) holds what the singlepane tab sets (the owner's queue lives in the queue store; `doctor` reports a `queue` key still left in the file): the jobs the agents do by
+`controls.json` (machine file, not git) holds what the vataga tab sets (the owner's queue lives in the queue store; `doctor` reports a `queue` key still left in the file): the jobs the agents do by
 themselves (`review_colleagues` switches the `colleague_review` entries of the queue; on a machine that still has the cron job `pr-review-colleagues` it is also paused and resumed with the switch unless the project's `sources` name `colleague_review`, then it stays paused, and `queue adopt colleague-reviews` removes it;
 `pr_fixes`, `comments_to_me`, `stack_sync`) and per action `ask` or `auto` (merge, post a review, publish fixes,
 open a PR, move a card). `ask` pins a Yes/No question on the corkboard and the action waits for the next pass
-after his answer (`singlepane/core/approvals.py` reads the answer from corkboard's database); wired so far: opening
+after his answer (`vataga/core/approvals.py` reads the answer from corkboard's database); wired so far: opening
 a card's PR (after the check, which is not run again), publishing fixes on our PRs, and merging an approved,
 green PR of ours that sits on the release branch (a merge commit of that head; `gh pr merge --match-head-commit`).
-The job `stack_sync` (`singlepane/core/stack_sync.py`, each `tick` while the mode is not paused): every open PR of
+The job `stack_sync` (`vataga/core/stack_sync.py`, each `tick` while the mode is not paused): every open PR of
 ours whose base moved on gets the base merged in, lowest PRs first, with the project check before a fast-forward
 push; never a rebase or a force push. A conflict or a failing check becomes a board run for a worker
 (`kanban_run.sync_pr`, kind `sync`), pushed once checked. An approved PR is synced only when GitHub needs it
 (behind a base that requires it, or in conflict).
-The job `comments_to_me` (`singlepane/adapters/github/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
+The job `comments_to_me` (`vataga/adapters/github/comments_to_me.py`, each `tick`, also while paused: it only reads) pins
 on the corkboard the tracker's comment and mention notifications. What people write to the owner on GitHub (a mention, a
 comment on his PR or issue, a reply to his review comment; a review comment on his PR stays with `pr_fixes` while that is
 on) is pinned by the `comment_reply` entries of the queue. The first pass only sets the starting point.
 Reviews of colleagues' PRs (job `review_colleagues`: the `colleague_review` entries of the queue, or the cron `pr-review-colleagues` until the machine is adopted): the agent writes a draft
-(`.md` to read, `.json` to post) and registers it with `singlepane review-draft`; each tick asks the owner through
-the approval `post_review` (`singlepane/adapters/github/colleague_reviews.py`). A Yes posts exactly the draft at the head it
+(`.md` to read, `.json` to post) and registers it with `vataga review-draft`; each tick asks the owner through
+the approval `post_review` (`vataga/adapters/github/colleague_reviews.py`). A Yes posts exactly the draft at the head it
 was written for; a No drops it; a moved head drops it unposted until the next review.
-GitHub events without a webhook: `singlepane watch` (`singlepane/adapters/github/watch.py`) runs as the user service
+GitHub events without a webhook: `vataga watch` (`vataga/adapters/github/watch.py`) runs as the user service
 `harness-watch` (`~/.config/systemd/user/harness-watch.service`, `ExecStart=env -u PYTHONPATH
-singlepane watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
+vataga watch`, `Restart=always`). It asks GitHub for the owner's notifications and each
 project repository's events with `If-None-Match`; an unchanged feed answers 304, which does not count against the
-rate limit, and a changed one runs `singlepane hook board-done` (one tick under its lock). The interval is GitHub's
+rate limit, and a changed one runs `vataga hook board-done` (one tick under its lock). The interval is GitHub's
 `X-Poll-Interval` (60 s now). `If-Modified-Since` is not used: measured 2026-11-19, it got 200 every time and
 spent the limit. Stop it with `systemctl --user disable --now harness-watch`.
-`singlepane stop` sets `[queue] intake = off` in the machine file (the machine's `[defaults.workflow.queue]` and each
-project table of the file that sets `intake`) and `singlepane start` sets it back to `on`. What running work does is the
+`vataga stop` sets `[queue] intake = off` in the machine file (the machine's `[defaults.workflow.queue]` and each
+project table of the file that sets `intake`) and `vataga start` sets it back to `on`. What running work does is the
 project's `[stop] running`: `finish` (default) lets running runs end, `stop` ends them through the single-card stop
 (`core/workers.py`). There is no Stop all: a board task is never blocked by Stop. Tasks the old Stop all left blocked
-with its reason are unblocked once by the next tick (or `start`) and the `stopped` field of `controls.json` is dropped. `singlepane tracker epics|cards <project> --json` feeds the queue picker.
+with its reason are unblocked once by the next tick (or `start`) and the `stopped` field of `controls.json` is dropped. `vataga tracker epics|cards <project> --json` feeds the queue picker.
 
 ## Work modes
 
-`singlepane mode show|set` says when `tick` may start new cards, switched by the owner with the work-mode panel
-in the singlepane tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
+`vataga mode show|set` says when `tick` may start new cards, switched by the owner with the work-mode panel
+in the vataga tab (or by asking in a chat): `nonstop` (every free slot, up to `--max-active`), `window`
 (`--start`/`--end` local time, one card at least `--every` minutes apart), `pause`; `--today` lasts until midnight,
 then the mode before returns. Started cards always finish. The mode is a machine file (`mode.json` beside the
-machine config), not git (`singlepane/core/modes.py`).
+machine config), not git (`vataga/core/modes.py`).
 
 ## Health and failures
 
 Every failure the harness gives up on reaches the owner as a ⛔ message through the owner channel
-(`singlepane/core/alarms.py`); when the channel itself refuses, a desktop notification and
-`~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `singlepane doctor` first
-(`singlepane/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
-GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `singlepane reconcile` every
-`reconcile_every` minutes; `singlepane timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
+(`vataga/core/alarms.py`); when the channel itself refuses, a desktop notification and
+`~/.hermes/logs/harness-alarms.log` take it. Each real `tick` runs `vataga doctor` first
+(`vataga/core/doctor.py`): owner channel, default model (cached an hour), webhook route (signed probe),
+GitHub login, worker hooks, tick timer (the cron job `harness-tick`, which runs `vataga reconcile` every
+`reconcile_every` minutes; `vataga timer` sets it), GitHub watch, the desktop tab's copy, blocked tasks nobody answered for
 15 minutes, live runs on the old batch path (a warning), tracker. A failed blocking check stops new cards; the tab shows the last pass.
 
 ## Tests
@@ -588,9 +588,9 @@ and requires the same journal shape. A new literal of a shipped name in `decide`
 source text.
 
 The list of private names (`tests/test_deny_terms.py`) is not in the repository: it is the file `deny_terms.txt` in
-the machine folder (`~/.config/singlepane/`), one term per line,
-compared case-insensitively as substrings. `SINGLEPANE_DENY_TERMS=<file>` points to another file. A machine without
-the file skips the check; `SINGLEPANE_DENY_TERMS_REQUIRED=1` makes a missing file a failure (set it in the project's
+the machine folder (`~/.config/vataga/`), one term per line,
+compared case-insensitively as substrings. `VATAGA_DENY_TERMS=<file>` points to another file. A machine without
+the file skips the check; `VATAGA_DENY_TERMS_REQUIRED=1` makes a missing file a failure (set it in the project's
 `verify`).
 
 ### Structured `[statuses]` (card process as data)

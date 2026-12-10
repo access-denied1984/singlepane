@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import epics, run, settings, works_on
-from singlepane.engine.adapters.command_check import CommandCheck
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Task
-from singlepane.engine.refs import Ref
+from vataga.engine import epics, run, settings, works_on
+from vataga.engine.adapters.command_check import CommandCheck
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Task
+from vataga.engine.refs import Ref
 from tests.engine.numbered import read_queue
 from tests.engine import test_run as base
 from tests.engine.test_epic_branch import (EPIC_BRANCH, LOCAL, LOCAL_FLOW, PR_FLOW, REMOTE, Harness, Host, Outside, Tracker, _machine_with)
@@ -532,7 +532,7 @@ def test_setup_runs_in_the_epic_worktree_before_the_base_is_merged(tmp_path, mon
     done = [(e["step"], e["result"]) for e in h.entries() if "step" in e]
     assert done == [*([] if branch_exists else [("epic branch", "ok")]), ("setup", "ok"), ("merge base", "ok")]
     folder = Path(h.git.worktree_of(EPIC_BRANCH))
-    assert (folder / ".singlepane" / "setup").exists()
+    assert (folder / ".vataga" / "setup").exists()
     assert (folder.parent / "setup-runs.txt").read_text().split() == ["x"]
 
 

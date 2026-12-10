@@ -1,8 +1,8 @@
 """`engine scheme check` and `engine scheme show` (task 27): what the owner reads of a scheme before it runs."""
 import io
 
-from singlepane import cli
-from singlepane.engine import scheme_cli, settings
+from vataga import cli
+from vataga.engine import scheme_cli, settings
 from tests.engine.test_daemon import Machine, machine  # noqa: F401  (fixture)
 from tests.engine.test_settings import Home, home  # noqa: F401  (fixture)
 
@@ -39,7 +39,7 @@ def loaded_for(home_):
 
 def text_of(home_, command, *args):
     out = io.StringIO()
-    code = getattr(scheme_cli, command)(loaded_for(home_), "singlepane", *args, out)
+    code = getattr(scheme_cli, command)(loaded_for(home_), "vataga", *args, out)
     return code, out.getvalue()
 
 
@@ -56,11 +56,11 @@ def test_check_prints_nodes_edges_interrupts_facts_and_needs_host(home):
 
 def test_a_bad_scheme_exits_2_naming_path_key_and_repository(home, capsys):
     home.repository_layer(SCHEME.replace('to = "done"', 'to = "nowhere"'))
-    code = cli.run(["--config", str(home.machine), "engine", "scheme", "check", "singlepane"])
+    code = cli.run(["--config", str(home.machine), "engine", "scheme", "check", "vataga"])
     err = capsys.readouterr().err
     assert code == 2
     assert err.startswith("engine: ") and "nowhere" in err
-    assert "path=workflows.flowx.edges.reviewer: go key=to repository=singlepane" in err
+    assert "path=workflows.flowx.edges.reviewer: go key=to repository=vataga" in err
 
 
 def test_show_prints_the_layer_of_an_edge(home):

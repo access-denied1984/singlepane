@@ -1,4 +1,4 @@
-"""Trackers outside the core: an adapter registered under the entry-point group `singlepane.engine.trackers` is found
+"""Trackers outside the core: an adapter registered under the entry-point group `vataga.engine.trackers` is found
 by the `tracker` value of `[repositories.<name>]` and used through the engine's `Tracker` port, read-only to probe.
 
 The fake plugin is a real distribution: a temporary `dist-info` with an `entry_points.txt` on `sys.path`, found by
@@ -8,12 +8,12 @@ import sys
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import ports, settings, trackers
-from singlepane.engine.adapters import github
+from vataga import cli
+from vataga.engine import ports, settings, trackers
+from vataga.engine.adapters import github
 
 PLUGIN = '''
-from singlepane.engine.ports import Epic, QueueEntry, Task
+from vataga.engine.ports import Epic, QueueEntry, Task
 
 CALLS = []
 
@@ -84,7 +84,7 @@ def install(tmp_path, monkeypatch, name="fakeplug", target="fake_engine_plugin:c
     dist = tmp_path / f"{dist_name}-0.1.dist-info"
     dist.mkdir()
     (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {dist_name}\nVersion: 0.1\n")
-    (dist / "entry_points.txt").write_text(f"[singlepane.engine.trackers]\n{name} = {target}\n")
+    (dist / "entry_points.txt").write_text(f"[vataga.engine.trackers]\n{name} = {target}\n")
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "fake_engine_plugin", raising=False)
     return __import__("fake_engine_plugin") if module is PLUGIN else None
@@ -92,7 +92,7 @@ def install(tmp_path, monkeypatch, name="fakeplug", target="fake_engine_plugin:c
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     config = tmp_path / "config"
     config.mkdir()
     (config / "engine.toml").write_text('[repositories.outside]\nengine = "new"\ntracker = "fakeplug:project-x"\nbase = "master"\n'
@@ -195,10 +195,10 @@ def test_the_probe_command_with_an_unknown_tracker_fails_cleanly(home, plugin, c
 
 
 def test_the_engine_is_built_on_a_plugin_tracker(home, plugin, monkeypatch):
-    from singlepane.engine import run as engine_run
+    from vataga.engine import run as engine_run
     monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
     monkeypatch.setattr(github, "slug_of", lambda loaded, repository: "o/r")
-    from singlepane.engine.adapters import git
+    from vataga.engine.adapters import git
     monkeypatch.setattr(git, "connect", lambda loaded, repository, host=None: object())
     engine = engine_run.connect(settings.load("outside", home), "outside")
     assert type(engine.tracker).__name__ == "FakeTracker"
@@ -216,7 +216,7 @@ def test_the_read_only_tracker_passes_the_mention_reads():
 
 
 def test_the_tracker_kind_comes_from_repository_defaults_when_the_repository_sets_none(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     config = tmp_path / "config"
     config.mkdir()
     (config / "engine.toml").write_text('[adapters.file]\ncommand = ["node", "x.js"]\n[repository_defaults]\ntracker = "process:file"\n'

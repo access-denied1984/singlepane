@@ -12,7 +12,7 @@ from pathlib import Path
 
 from conftest import CONFIG_REPO as PLAYBOOK  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent.parent
-CONNECT = [sys.executable, "-m", "singlepane", "connect"]
+CONNECT = [sys.executable, "-m", "vataga", "connect"]
 
 
 def frontmatter(text):

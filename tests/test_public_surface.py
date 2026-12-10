@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.ports import tracker  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.ports import tracker  # noqa: E402
 
 CLONE = Path(__file__).resolve().parent.parent
 
@@ -46,7 +46,7 @@ class Path_(unittest.TestCase):
     def test_it_needs_no_config_repository(self):
         with mock.patch.dict(os.environ):
             os.environ.pop("HARNESS_CONFIG", None)
-            os.environ.pop("SINGLEPANE_CONFIG", None)
+            os.environ.pop("VATAGA_CONFIG", None)
             code, out, _ = run_cli("--config", "/nowhere/machine.toml", "path", "skills")
         self.assertEqual(code, 0)
         self.assertTrue(out.strip())
@@ -54,17 +54,17 @@ class Path_(unittest.TestCase):
 
 class InstallWithoutMachine(unittest.TestCase):
     def installed(self):
-        return mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, Path("/nowhere/share")))
+        return mock.patch("vataga.cli.install_version", return_value=("a" * 40, True, Path("/nowhere/share")))
 
     def test_no_plugins_runs_before_any_config_repository_exists(self):
         with mock.patch.dict(os.environ), self.installed() as installed, \
-                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=False), \
-                mock.patch("singlepane.cli.pathinstall.installed_from", return_value=False), \
-                mock.patch("singlepane.cli.subprocess.run") as pip, \
-                mock.patch("singlepane.cli.link_plugins") as link:
+                mock.patch("vataga.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("vataga.cli.pathinstall.old_distribution_installed", return_value=False), \
+                mock.patch("vataga.cli.pathinstall.installed_from", return_value=False), \
+                mock.patch("vataga.cli.subprocess.run") as pip, \
+                mock.patch("vataga.cli.link_plugins") as link:
             os.environ.pop("HARNESS_CONFIG", None)
-            os.environ.pop("SINGLEPANE_CONFIG", None)
+            os.environ.pop("VATAGA_CONFIG", None)
             code, out, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins", "--from-worktree")
         self.assertEqual(code, 0, err)
         installed.assert_called_once()
@@ -73,9 +73,9 @@ class InstallWithoutMachine(unittest.TestCase):
 
     def test_a_failed_pip_is_reported_and_exits_1(self):
         with self.installed() as installed, \
-                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=True), \
-                mock.patch("singlepane.cli.pathinstall.old_distribution_installed", return_value=True), \
-                mock.patch("singlepane.cli.subprocess.run") as pip:
+                mock.patch("vataga.cli.pathinstall.have_pip", return_value=True), \
+                mock.patch("vataga.cli.pathinstall.old_distribution_installed", return_value=True), \
+                mock.patch("vataga.cli.subprocess.run") as pip:
             pip.return_value = SimpleNamespace(returncode=1, stderr="boom")
             code, _, err = run_cli("--config", "/nowhere/machine.toml", "install", "--no-plugins", "--from-worktree")
         self.assertEqual(code, 1)
@@ -84,10 +84,10 @@ class InstallWithoutMachine(unittest.TestCase):
 
     def test_plugins_are_linked_unless_skipped(self):
         with self.installed(), \
-                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
-                mock.patch("singlepane.cli.link_plugins", return_value=0) as link, \
-                mock.patch("singlepane.cli.run_engine_setup", return_value=0), \
-                mock.patch("singlepane.cli.link_gateway_hooks", return_value=0):
+                mock.patch("vataga.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("vataga.cli.link_plugins", return_value=0) as link, \
+                mock.patch("vataga.cli.run_engine_setup", return_value=0), \
+                mock.patch("vataga.cli.link_gateway_hooks", return_value=0):
             code, _, _ = run_cli("--config", "/nowhere/machine.toml", "install", "--from-worktree")
         self.assertEqual(code, 0)
         link.assert_called_once()
@@ -170,14 +170,14 @@ class Api(unittest.TestCase):
              "walk_text")
 
     def test_exactly_the_designed_names(self):
-        api = importlib.import_module("singlepane.api")
+        api = importlib.import_module("vataga.api")
         self.assertEqual(sorted(api.__all__), sorted(self.NAMES))
         for name in self.NAMES:
             self.assertTrue(hasattr(api, name), name)
 
     def test_the_names_are_the_real_objects(self):
-        from singlepane import api
-        from singlepane.adapters.forgejo import forgejo_issues, forgejo_relations, forgejo_workflow
+        from vataga import api
+        from vataga.adapters.forgejo import forgejo_issues, forgejo_relations, forgejo_workflow
         self.assertIs(api.Issues, forgejo_issues.Issues)
         self.assertIs(api.Refused, forgejo_issues.Refused)
         self.assertIs(api.ClaimLost, forgejo_relations.ClaimLost)
@@ -185,12 +185,12 @@ class Api(unittest.TestCase):
         self.assertIs(api.header_field, forgejo_workflow.header_field)
 
     def test_shell_command_has_what_the_projects_hook_imports(self):
-        from singlepane.api import shell_command
+        from vataga.api import shell_command
         for name in self.SHELL:
             self.assertTrue(hasattr(shell_command, name), name)
 
     def test_import_from_a_fresh_interpreter(self):
-        code = "from singlepane.api import " + ", ".join(self.NAMES)
+        code = "from vataga.api import " + ", ".join(self.NAMES)
         done = subprocess.run([sys.executable, "-c", code], cwd=CLONE, capture_output=True, text=True,
                               env={"PYTHONPATH": str(CLONE), "PATH": os.environ["PATH"]})
         self.assertEqual(done.returncode, 0, done.stderr)

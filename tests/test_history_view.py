@@ -12,10 +12,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.adapters.github import colleague_reviews  # noqa: E402
-from singlepane.core import history_view, kanban_run  # noqa: E402
-from singlepane.settings import config  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.adapters.github import colleague_reviews  # noqa: E402
+from vataga.core import history_view, kanban_run  # noqa: E402
+from vataga.settings import config  # noqa: E402
 from test_task_history import Board, admitted, card_run, event, run, shown  # noqa: E402
 
 

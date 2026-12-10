@@ -6,8 +6,8 @@ import pytest
 
 from datetime import timezone
 
-from singlepane.engine import inbox, report, run, settings
-from singlepane.engine.decisions import Ask, Step
+from vataga.engine import inbox, report, run, settings
+from vataga.engine.decisions import Ask, Step
 from tests.engine.test_run import REPOSITORY, TASK, build, journal
 
 QUESTION = {"question": "Cache the result?", "options": [{"id": "cache", "label": "Cache it", "recommended": True}, {"id": "plain", "label": "Do not"}]}
@@ -275,7 +275,7 @@ def test_the_shipped_setting_loads_with_the_owner_answering():
 
 
 def test_the_orchestrator_prompt_holds_open_cards(tmp_path):
-    from singlepane.engine.ports import Task
+    from vataga.engine.ports import Task
     world, agent, engine = orchestrated(tmp_path, {"worker": [("ask_owner", QUESTION), ("done", {})], "orchestrator": [("answer", ANSWER)], "reviewer": [("go", {})]})
     engine.tracker.epic_of = lambda number: "E1"
     engine.tracker.epic_members = lambda id: [Task(3, "Add CSV", "open", "Queue"), Task(4, "Old", "closed", None)]

@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from singlepane.ports import stand, stand_leases
+from vataga.ports import stand, stand_leases
 
 HEAD = "a" * 40
 RUN = {"id": "run-1", "ref": "T-1", "stage": "before"}

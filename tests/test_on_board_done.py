@@ -30,7 +30,7 @@ class OnBoardDone(unittest.TestCase):
                **(extra_env or {})}
         payload = json.dumps({"hook_event_name": "kanban_task_completed", "extra": {"task_id": "t_1"}})
         started = time.monotonic()
-        done = subprocess.run([sys.executable, "-m", "singlepane", "hook", "board-done"], input=payload,
+        done = subprocess.run([sys.executable, "-m", "vataga", "hook", "board-done"], input=payload,
                               capture_output=True, text=True, env=env, timeout=20)
         return done, time.monotonic() - started
 
@@ -97,14 +97,14 @@ class OnBoardDone(unittest.TestCase):
         with scratch_home() as raw:
             tmp = Path(raw)
             argv = tmp / "argv"
-            from singlepane import cli
+            from vataga import cli
             from unittest import mock
             with mock.patch.object(cli, "_sweep_lock_path", return_value=tmp / "l"), \
                     mock.patch.object(cli.subprocess, "Popen") as popen, \
                     mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("HARNESS_SWEEP", None)
                 cli.run_board_done()
-            self.assertEqual(popen.call_args.args[0][:5], [sys.executable, "-m", "singlepane", "tick", "--lock-fd"])
+            self.assertEqual(popen.call_args.args[0][:5], [sys.executable, "-m", "vataga", "tick", "--lock-fd"])
 
     def test_the_tick_runs_as_the_machine_not_as_the_worker_that_fired_the_hook(self):
         # a worker's hook carries its profile and the board fence; the tick must act like the timer's
@@ -132,7 +132,7 @@ class OnBoardDone(unittest.TestCase):
         with scratch_home() as raw:
             tmp = Path(raw)
             env = {k: v for k, v in os.environ.items() if k != "HARNESS_SWEEP_LOG"}
-            done = subprocess.run([sys.executable, "-m", "singlepane", "hook", "board-done"], input="{}",
+            done = subprocess.run([sys.executable, "-m", "vataga", "hook", "board-done"], input="{}",
                                   capture_output=True, text=True, timeout=20,
                                   env={**env, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": "echo hi",
                                        "HARNESS_SWEEP_LOCK": str(tmp / "l")})
@@ -172,7 +172,7 @@ class OnBoardDone(unittest.TestCase):
             marker = tmp / "ran"
             env = {**os.environ, "HOME": raw, "PYTHONPATH": str(ROOT), "HARNESS_SWEEP": f"touch {marker}",
                    "HARNESS_SWEEP_LOG": str(tmp / "l"), "HARNESS_SWEEP_LOCK": str(tmp / "k")}
-            done = subprocess.run([sys.executable, "-m", "singlepane", "hook", "board-done"], input="x" * 2_000_000,
+            done = subprocess.run([sys.executable, "-m", "vataga", "hook", "board-done"], input="x" * 2_000_000,
                                   capture_output=True, text=True, env=env, timeout=20)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "{}"), done.stderr[-300:])
             self.assertTrue(self.wait_for(marker))        # the detached sweep ends before HOME is removed

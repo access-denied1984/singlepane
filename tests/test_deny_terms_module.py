@@ -1,4 +1,4 @@
-"""`singlepane.core.deny_terms`: where the private-name list lives, how it is read, and how it is matched."""
+"""`vataga.core.deny_terms`: where the private-name list lives, how it is read, and how it is matched."""
 import os
 import subprocess
 import sys
@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from singlepane.core import deny_terms
+from vataga.core import deny_terms
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = "tests/test_deny_terms.py"
@@ -37,17 +37,17 @@ class LockfileChecksumTest(unittest.TestCase):
 
 class PathTest(unittest.TestCase):
     def test_env_names_the_file(self):
-        self.assertEqual(deny_terms.path({"SINGLEPANE_DENY_TERMS": "/x/list.txt"}, home="/h"), Path("/x/list.txt"))
+        self.assertEqual(deny_terms.path({"VATAGA_DENY_TERMS": "/x/list.txt"}, home="/h"), Path("/x/list.txt"))
 
     def test_unset_uses_the_machine_folder(self):
         with tempfile.TemporaryDirectory() as home:
-            self.assertEqual(deny_terms.path({}, home=home), Path(home) / ".config" / "singlepane" / "deny_terms.txt")
+            self.assertEqual(deny_terms.path({}, home=home), Path(home) / ".config" / "vataga" / "deny_terms.txt")
 
     def test_empty_env_counts_as_unset(self):
         with tempfile.TemporaryDirectory() as home:
-            write(home, ".config/singlepane/machine.toml", "")
-            self.assertEqual(deny_terms.path({"SINGLEPANE_DENY_TERMS": ""}, home=home),
-                             Path(home) / ".config/singlepane/deny_terms.txt")
+            write(home, ".config/vataga/machine.toml", "")
+            self.assertEqual(deny_terms.path({"VATAGA_DENY_TERMS": ""}, home=home),
+                             Path(home) / ".config/vataga/deny_terms.txt")
 
 
 class LoadTest(unittest.TestCase):
@@ -95,10 +95,10 @@ class FindTest(unittest.TestCase):
 
 
 def run_guard(env_extra, required=None):
-    env = {k: v for k, v in os.environ.items() if k not in ("SINGLEPANE_DENY_TERMS", "SINGLEPANE_DENY_TERMS_REQUIRED")}
+    env = {k: v for k, v in os.environ.items() if k not in ("VATAGA_DENY_TERMS", "VATAGA_DENY_TERMS_REQUIRED")}
     env.update(env_extra)
     if required is not None:
-        env["SINGLEPANE_DENY_TERMS_REQUIRED"] = required
+        env["VATAGA_DENY_TERMS_REQUIRED"] = required
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-rsf", "-p", "no:cacheprovider", GUARD], cwd=ROOT,
                           env=env, capture_output=True, text=True)
 
@@ -107,25 +107,25 @@ class GuardTest(unittest.TestCase):
     def test_missing_list_skips_with_the_path(self):
         with tempfile.TemporaryDirectory() as d:
             missing = Path(d) / "none.txt"
-            r = run_guard({"SINGLEPANE_DENY_TERMS": str(missing)})
+            r = run_guard({"VATAGA_DENY_TERMS": str(missing)})
             self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertIn(f"no private-name list at {missing}; set SINGLEPANE_DENY_TERMS", r.stdout)
+            self.assertIn(f"no private-name list at {missing}; set VATAGA_DENY_TERMS", r.stdout)
 
     def test_missing_list_fails_when_required(self):
         with tempfile.TemporaryDirectory() as d:
-            r = run_guard({"SINGLEPANE_DENY_TERMS": str(Path(d) / "none.txt")}, required="1")
+            r = run_guard({"VATAGA_DENY_TERMS": str(Path(d) / "none.txt")}, required="1")
             self.assertNotEqual(r.returncode, 0, r.stdout)
 
     def test_empty_list_fails_list_has_terms(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, "l.txt", "\n\n")
-            r = run_guard({"SINGLEPANE_DENY_TERMS": str(Path(d) / "l.txt")})
+            r = run_guard({"VATAGA_DENY_TERMS": str(Path(d) / "l.txt")})
             self.assertIn("FAILED tests/test_deny_terms.py::DenyTermsTest::test_list_has_terms", r.stdout)
 
     def test_loaded_terms_reach_both_checks(self):
         with tempfile.TemporaryDirectory() as d:
-            write(d, "l.txt", "singlepane\n")
-            r = run_guard({"SINGLEPANE_DENY_TERMS": str(Path(d) / "l.txt")})
+            write(d, "l.txt", "vataga\n")
+            r = run_guard({"VATAGA_DENY_TERMS": str(Path(d) / "l.txt")})
             self.assertIn("FAILED tests/test_deny_terms.py::DenyTermsTest::test_no_tracked_path_names_a_term", r.stdout)
             self.assertIn("FAILED tests/test_deny_terms.py::DenyTermsTest::test_no_tracked_file_names_a_term", r.stdout)
 

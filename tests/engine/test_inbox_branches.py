@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, api_json, daemon, inbox, notify, report, run
-from singlepane.engine.decisions import Ask, Step, Wait
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga import cli
+from vataga.engine import api, api_json, daemon, inbox, notify, report, run
+from vataga.engine.decisions import Ask, Step, Wait
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_daemon import Inline
 from tests.engine.test_notify import SET_UP, Recorder, load
 from tests.engine.test_run import NUMBER, REPOSITORY, SCRIPT, TASK, build, journal
@@ -304,7 +304,7 @@ def test_the_report_counts_each_branch_answer_against_its_own_question():
 
 def daemon_of(tmp_path, monkeypatch, engine):
     """A daemon over `engine`, stepping for real, with the task in its queue."""
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     engine.tracker.queue_candidates = lambda: [engine.tracker.task(NUMBER)]
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text(

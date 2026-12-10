@@ -2,9 +2,9 @@
 // that screen's content, not only its title.
 import { http, HttpResponse } from "msw";
 import { expect, userEvent, waitFor } from "storybook/test";
-import html from "../singlepane/web/index.html?raw";
-import english from "../singlepane/web/strings/en.json";
-import "../singlepane/web/api.js";
+import html from "../vataga/web/index.html?raw";
+import english from "../vataga/web/strings/en.json";
+import "../vataga/web/api.js";
 import { fixtureOf, handlersFor } from "./mocks/handlers.js";
 
 export default { title: "Frame" };
@@ -43,7 +43,7 @@ export const TabsSwitch = {
     },
   },
   play: async ({ canvasElement }) => {
-    await import("../singlepane/web/app.js");
+    await import("../vataga/web/app.js");
     const main = canvasElement.querySelector("#page");
     // For each tab: what only its screen draws, and a line of the data its read answered.
     const screens = {

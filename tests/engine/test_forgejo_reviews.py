@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import settings
-from singlepane.engine.adapters import forgejo
+from vataga.engine import settings
+from vataga.engine.adapters import forgejo
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "reviews_recorded.json").read_text())
 CALLS = RECORDED["calls"]
@@ -206,7 +206,7 @@ def test_supports_has_the_reviews_and_not_resolve():
 
 
 def machine(tmp_path, monkeypatch, workflows, extra=""):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "token").write_text("t0ken\n")
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text(

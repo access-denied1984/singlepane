@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, events, settings
+from vataga.engine import api, events, settings
 from tests.engine.test_telegram_auth import sign
 
 BROWSER = next((found for name in ("chromium", "google-chrome", "chromium-browser") if (found := shutil.which(name))), None)
@@ -75,7 +75,7 @@ def serve_page(api_port, init):
 
 
 def test_the_browser_gets_through_cors(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     api_port = free_port()
     page = serve_page(api_port, sign(token="123:TEST", user=42, auth_date=int(time.time())))
     threading.Thread(target=page.serve_forever, daemon=True).start()

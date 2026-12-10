@@ -1,8 +1,8 @@
 """Tags instead of step names (25a): the registry, `flow.tagged`, and the readers that ask a tag where they asked a step name."""
 from types import SimpleNamespace
 
-from singlepane.engine import flow as flow_module
-from singlepane.engine import run, scheme_check, tags, works_on
+from vataga.engine import flow as flow_module
+from vataga.engine import run, scheme_check, tags, works_on
 from tests.engine.test_run import LOADED
 
 UNTAGGED = SimpleNamespace(tags=lambda node: frozenset())
@@ -50,7 +50,7 @@ AT = "2026-12-02T10:00:00+00:00"
 
 def weekly(by_ref, tags_of):
     from datetime import timedelta, timezone
-    from singlepane.engine import report
+    from vataga.engine import report
     return report.week(by_ref, "2026-W49", timezone(timedelta(hours=1)), roles=["worker", "reviewer"], tags_of=tags_of)
 
 
@@ -65,7 +65,7 @@ def test_report_counts_merged_by_the_delivers_tag():
 
 
 def test_pr_body_reads_by_tag():
-    from singlepane.engine import pr_body
+    from vataga.engine import pr_body
     task = SimpleNamespace(url="https://t/7", title="t")
     entries = [entry("build", "done", summary="added power()"), entry("verify", "passed", command="pytest", exit=0, tail="ok"),
                {**entry("critic", "go"), "head": "h"}, {**entry("verify", "passed", command="pytest", exit=0, tail="ok"), "head": "h"}]
@@ -83,7 +83,7 @@ def tagged_flow(**by_node):
 
 
 def test_epics_delivering_and_finished_read_the_tags(monkeypatch):
-    from singlepane.engine import epics
+    from vataga.engine import epics
     flow = tagged_flow(ship={"delivers", "final"})            # a node no registry knows by name
     assert epics.delivering(flow, entry("ship", "ok"))
     assert not epics.delivering(flow, entry("ship", "failed"))
@@ -101,7 +101,7 @@ def test_epics_delivering_and_finished_read_the_tags(monkeypatch):
 
 
 def test_last_output_finds_a_codehost_node_by_its_action(monkeypatch):
-    from singlepane.engine import epics, inbox
+    from vataga.engine import epics, inbox
     kinds = {"publish": "codehost", "worker": "role", "gate": "git"}
     flow = SimpleNamespace(action_kind=lambda node: kinds.get(node, ""))
     monkeypatch.setattr(epics, "flow_of", lambda engine: flow)

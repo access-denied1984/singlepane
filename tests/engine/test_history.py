@@ -1,5 +1,5 @@
 """`run.history`: what the prompt of a role lists of the entries since its last run (#306)."""
-from singlepane.engine import run
+from vataga.engine import run
 
 RAN = {"step": "worker", "result": "done", "head": "a", "source": "role"}
 

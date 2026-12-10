@@ -1,13 +1,13 @@
-"""Unfinished starts by (node, token), `run.recover` over every one of them, `run.step` with several decisions (singlepane/engine/run.py)."""
+"""Unfinished starts by (node, token), `run.recover` over every one of them, `run.step` with several decisions (vataga/engine/run.py)."""
 from dataclasses import replace
 
 import pytest
 
-from singlepane.engine import run
-from singlepane.engine.agent import FINISHED
-from singlepane.engine.decisions import Ask, Step, Wait
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import run
+from vataga.engine.agent import FINISHED
+from vataga.engine.decisions import Ask, Step, Wait
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_run import SCRIPT, TASK, build, drive, journal as task_journal
 
 A, B = "fork/a", "fork/b"

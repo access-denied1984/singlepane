@@ -1,7 +1,7 @@
 """T1 of the owner interface: a journal whose work has ended is no row, whatever its format; open work is."""
-from singlepane import cli
-from singlepane.engine import daemon, store
-from singlepane.engine.journal import Journal
+from vataga import cli
+from vataga.engine import daemon, store
+from vataga.engine.journal import Journal
 from tests.engine.test_daemon import REPOSITORY, machine  # noqa: F401  (fixture)
 from tests.engine.test_lists_read_nothing import args_of, rows_of
 

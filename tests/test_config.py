@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO, SHARED_REPO
-from singlepane.settings import config  # noqa: E402
+from vataga.settings import config  # noqa: E402
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "docs" / "machine.example.toml"
 
@@ -347,7 +347,7 @@ if __name__ == "__main__":
 
 
 def test_merge_approval_defaults_to_github_and_accepts_run_review():
-    from singlepane.settings import config
+    from vataga.settings import config
     assert config.Project.__dataclass_fields__["merge_approval"].default == "github"
     assert config.checked_settings("p", {"merge_approval": "run_review"})["merge_approval"] == "run_review"
     assert config.checked_settings("p", {"merge_approval": "github"})["merge_approval"] == "github"
@@ -355,14 +355,14 @@ def test_merge_approval_defaults_to_github_and_accepts_run_review():
 
 def test_merge_approval_refuses_other_values():
     import pytest
-    from singlepane.settings import config
+    from vataga.settings import config
     with pytest.raises(config.ConfigError, match="merge_approval"):
         config.checked_settings("p", {"merge_approval": "auto"})
 
 
 def test_poll_every_defaults_to_five_minutes_and_refuses_nonsense():
     import pytest
-    from singlepane.settings import config
+    from vataga.settings import config
     assert config.Project.__dataclass_fields__["poll_every"].default == 300
     assert config.checked_settings("p", {"poll_every": 60})["poll_every"] == 60
     for bad in (0, -5, 86401, "300", True, 1.5):

@@ -5,11 +5,11 @@ import json
 import pytest
 
 from fakes.github_server import Server, issue, pull
-from singlepane.adapters.github import issues_client
-from singlepane.adapters.github.issues_transport import GitHubError
-from singlepane.core import doctor
-from singlepane.ports import errors, tracker
-from singlepane.settings import config
+from vataga.adapters.github import issues_client
+from vataga.adapters.github.issues_transport import GitHubError
+from vataga.core import doctor
+from vataga.ports import errors, tracker
+from vataga.settings import config
 
 ISSUES = "/repos/o/r/issues"
 
@@ -416,7 +416,7 @@ def test_tracker_notifications_setting_is_checked():
 # ---- the public guard
 
 def test_a_public_github_project_can_write_a_status_and_the_text_is_vetted(monkeypatch, tmp_path):
-    from singlepane.core import public_guard
+    from vataga.core import public_guard
     server = Server().add(issue(1, labels=("status/ready",)), issue(2, labels=("status/working",)))
     client = make(server, tracker_public=True)
     seen = []

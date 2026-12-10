@@ -1,6 +1,6 @@
 import pytest
 
-from singlepane.settings import config
+from vataga.settings import config
 
 
 def test_item_settings_defaults_and_validation():

@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, api_json, daemon, inbox, run, settings
-from singlepane.engine.refs import Ref
-from singlepane.engine.inbox import Item, Option, Question
-from singlepane.engine.journal import Journal
+from vataga.engine import api, api_json, daemon, inbox, run, settings
+from vataga.engine.refs import Ref
+from vataga.engine.inbox import Item, Option, Question
+from vataga.engine.journal import Journal
 
 
 def row(**changes):
@@ -93,7 +93,7 @@ def test_a_task_reference_answers_with_its_workflow_id_and_number(tmp_path, monk
 # ---- GET /api/settings
 
 def settings_server(tmp_path, monkeypatch, machine=""):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(machine)
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     return SimpleNamespace(daemon=SimpleNamespace(machine_file=tmp_path / "machine.toml"), loaded=loaded)
@@ -112,7 +112,7 @@ def test_get_settings_unknown_repository_404(tmp_path, monkeypatch):
 
 
 def test_get_settings_answers_an_unexpected_error_without_its_text(tmp_path, monkeypatch):
-    from singlepane.engine import settings_view
+    from vataga.engine import settings_view
     server = settings_server(tmp_path, monkeypatch, '[agents.claude.env]\nTOKEN = "abc123"\n')
     monkeypatch.setattr(settings_view, "view", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom abc123")))
     assert api.ROUTES[("GET", "/api/settings")](server, {"section": "agents"}, {}, b"") == (500, {"error": "internal error"})
@@ -135,8 +135,8 @@ def providers_server(tmp_path, monkeypatch, readings=()):
     server.daemon.state = tmp_path / "state"
     server.daemon.state.mkdir(exist_ok=True)
     (server.daemon.state / "providers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in readings))
-    from singlepane.engine import settings_view
-    from singlepane.accounts.usage import Window, Windows
+    from vataga.engine import settings_view
+    from vataga.accounts.usage import Window, Windows
     idle = Windows(Window(1, None), Window(1, None))
     monkeypatch.setattr(settings_view.providers, "READERS", {"claude": lambda *a, **k: idle, "codex": lambda *a, **k: idle})
     return server

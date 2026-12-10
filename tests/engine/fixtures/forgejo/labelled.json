@@ -2,7 +2,7 @@
  "recorded_by": "urllib against anon/harness-sandbox on Forgejo on 2026-12-09; two temporary issues (#26 with the label, #27 without) were created, the first listed, read, commented on and closed, both closed at the end; the token stripped, the host replaced",
  "label": "finding",
  "finding": {
-  "location": "singlepane/engine/run.py:120",
+  "location": "vataga/engine/run.py:120",
   "seen": "the retry loop never stops",
   "why": "the counter is reset on every pass"
  },
@@ -52,7 +52,7 @@
      "original_author": "",
      "original_author_id": 0,
      "title": "labelled recording (temporary)",
-     "body": "Location: singlepane/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
+     "body": "Location: vataga/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
      "ref": "",
      "assets": [],
      "labels": [
@@ -127,7 +127,7 @@
     "original_author": "",
     "original_author_id": 0,
     "title": "labelled recording (temporary)",
-    "body": "Location: singlepane/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
+    "body": "Location: vataga/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
     "ref": "",
     "assets": [],
     "labels": [
@@ -247,7 +247,7 @@
     "original_author": "",
     "original_author_id": 0,
     "title": "labelled recording (temporary)",
-    "body": "Location: singlepane/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
+    "body": "Location: vataga/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
     "ref": "",
     "assets": [],
     "labels": [
@@ -322,7 +322,7 @@
     "original_author": "",
     "original_author_id": 0,
     "title": "labelled recording (temporary)",
-    "body": "Location: singlepane/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
+    "body": "Location: vataga/engine/run.py:120\nSeen: the retry loop never stops\nWhy it looks wrong: the counter is reset on every pass\n",
     "ref": "",
     "assets": [],
     "labels": [

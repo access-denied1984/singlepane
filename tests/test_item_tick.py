@@ -4,8 +4,8 @@ import pytest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from singlepane import cli
-from singlepane.core import items
+from vataga import cli
+from vataga.core import items
 
 
 def test_failed_pr_search_marks_known_subject_unreadable_once(tmp_path):

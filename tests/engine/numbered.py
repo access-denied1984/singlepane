@@ -2,8 +2,8 @@
 `epic_tasks` (an id is the number as text), `epic_of`, `task`, `set_status` and `close` of the fake, which stay as they were."""
 from functools import wraps
 
-from singlepane.engine import queue_tree, works_on
-from singlepane.engine.ports import Epic, QueueEntry
+from vataga.engine import queue_tree, works_on
+from vataga.engine.ports import Epic, QueueEntry
 
 
 def _by_number(method):

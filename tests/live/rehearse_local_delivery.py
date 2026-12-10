@@ -22,10 +22,10 @@ import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from singlepane.core import delivery, handoff, kanban_run, planning  # noqa: E402
-from singlepane.ports import tracker  # noqa: E402
-from singlepane.settings.config import Project  # noqa: E402
-from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort  # noqa: E402
+from vataga.core import delivery, handoff, kanban_run, planning  # noqa: E402
+from vataga.ports import tracker  # noqa: E402
+from vataga.settings.config import Project  # noqa: E402
+from vataga.adapters.forgejo.forgejo_plan import ForgejoPort  # noqa: E402
 
 ACME = Path(__file__).resolve().parents[1] / "fixtures" / "config_repo" / "projects" / "acme.toml"
 ID = ("-c", "user.name=anon", "-c", "user.email=anon@localhost")

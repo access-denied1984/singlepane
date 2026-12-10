@@ -2,18 +2,18 @@
 import json
 import threading
 
-from singlepane.engine.journal import Journal
+from vataga.engine.journal import Journal
 
 
 def test_the_file_lives_under_the_state_folder_by_repository_and_task(tmp_path):
-    journal = Journal("singlepane", "SP-1", root=tmp_path)
-    assert journal.path == tmp_path / "journal" / "singlepane" / "SP-1.jsonl"
+    journal = Journal("vataga", "SP-1", root=tmp_path)
+    assert journal.path == tmp_path / "journal" / "vataga" / "SP-1.jsonl"
 
 
 def test_the_default_root_is_the_users_state_folder(tmp_path, monkeypatch):
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert Journal("r", "t").path == tmp_path / ".local/state/singlepane/journal/r/t.jsonl"
+    assert Journal("r", "t").path == tmp_path / ".local/state/vataga/journal/r/t.jsonl"
 
 
 def test_an_unwritten_journal_reads_empty(tmp_path):

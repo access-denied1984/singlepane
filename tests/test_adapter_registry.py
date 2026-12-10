@@ -4,7 +4,7 @@ import pytest
 
 
 def test_entry_point_resolves_string_and_table(tmp_path, monkeypatch):
-    from singlepane.ports.registry import Registry, SecretReader
+    from vataga.ports.registry import Registry, SecretReader
 
     (tmp_path / "fake_adapter.py").write_text(
         "class Adapter:\n"
@@ -29,19 +29,19 @@ def test_entry_point_resolves_string_and_table(tmp_path, monkeypatch):
 
 
 def test_unknown_adapter_is_clear():
-    from singlepane.ports.registry import Registry, SecretReader
+    from vataga.ports.registry import Registry, SecretReader
     with pytest.raises(ValueError, match="tracker.missing"):
         Registry().build("tracker", "missing", SecretReader())
 
 
 @pytest.mark.parametrize("setting", [{}, {"adapter": ""}, 3])
 def test_invalid_setting_is_rejected(setting):
-    from singlepane.ports.registry import Registry
+    from vataga.ports.registry import Registry
     with pytest.raises(ValueError, match="adapter"):
         Registry().resolve("tracker", setting)
 
 
 def test_missing_secret_file_propagates_error(tmp_path):
-    from singlepane.ports.registry import SecretReader
+    from vataga.ports.registry import SecretReader
     with pytest.raises(FileNotFoundError):
         SecretReader().read(str(tmp_path / "missing"))

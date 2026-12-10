@@ -1,7 +1,7 @@
 """Steps of the inbox features, over the application layer (C3) and the fake world (C4); `scene` comes from conftest."""
 from pytest_bdd import given, parsers, then, when
 
-from singlepane.engine import application
+from vataga.engine import application
 from tests.product.steps.workflow_steps import journal, serve
 from tests.product.world import REPOSITORY, go
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from singlepane.ports import stand
+from vataga.ports import stand
 
 
 def test_none_adapter_runs_without_a_lease():

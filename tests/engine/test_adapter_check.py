@@ -1,11 +1,11 @@
-"""`engine adapter check` (singlepane/engine/adapter_check.py): the example adapter (examples/adapters/file-tracker) is the subject."""
+"""`engine adapter check` (vataga/engine/adapter_check.py): the example adapter (examples/adapters/file-tracker) is the subject."""
 import json
 import shutil
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import adapter_check, bridge, settings, trackers
+from vataga import cli
+from vataga.engine import adapter_check, bridge, settings, trackers
 from tests.engine.test_bridge import DATA, Setup
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed: the example adapter cannot run")
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is no
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.setattr(bridge, "LOG", lambda line: None)
     found = Setup(tmp_path)
     found.adapter["sandboxes"] = ["demo"]
@@ -143,7 +143,7 @@ def test_no_code_host_write_is_called(setup, monkeypatch):
 
 
 def test_host_reads_use_the_first_open_pr_and_skip_what_the_adapter_does_not_list(setup, monkeypatch):
-    from singlepane.engine.ports import Pr
+    from vataga.engine.ports import Pr
 
     class Host:
         def supports(self):

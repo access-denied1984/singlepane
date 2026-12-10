@@ -1,4 +1,4 @@
-// Runs singlepane/web/api.js against stubs with the `ru` string table, and prints what its visible texts are and which
+// Runs vataga/web/api.js against stubs with the `ru` string table, and prints what its visible texts are and which
 // events reach hooks.event on two page instances.
 // usage: node page_strings.js <web directory>
 "use strict";
@@ -17,7 +17,7 @@ function instance(strings, { status = 200, initData = "" } = {}) {
     addEventListener(kind, fn) { this.listeners[kind] = fn; }
     close() {}
   }
-  const local = new Map([["singlepane.lastHealth:http://x", "2026-12-07T10:30:00Z"]]);
+  const local = new Map([["vataga.lastHealth:http://x", "2026-12-07T10:30:00Z"]]);
   const window = {
     sessionStorage: { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, v) },
     SPStrings: strings,

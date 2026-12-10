@@ -1,4 +1,4 @@
-// Runs singlepane/web/app.js (an ES module) against a stub page and a stub SP with a fake clock, and prints the requests 20 events cause.
+// Runs vataga/web/app.js (an ES module) against a stub page and a stub SP with a fake clock, and prints the requests 20 events cause.
 // usage: node page_events.js <app.js>
 "use strict";
 const { pathToFileURL } = require("url");

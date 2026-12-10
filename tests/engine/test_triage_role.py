@@ -2,9 +2,9 @@
 import tomllib
 from pathlib import Path
 
-from singlepane.engine import settings
+from vataga.engine import settings
 
-ENGINE = Path(__file__).resolve().parents[2] / "singlepane" / "engine"
+ENGINE = Path(__file__).resolve().parents[2] / "vataga" / "engine"
 
 
 def role():

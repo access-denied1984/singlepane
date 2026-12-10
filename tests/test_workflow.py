@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from singlepane import cli
-from singlepane.settings import config, workflow
+from vataga import cli
+from vataga.settings import config, workflow
 
 POOL = '[pools.c]\nclient = "claude"\n'
 
