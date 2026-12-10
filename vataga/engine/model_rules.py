@@ -5,7 +5,7 @@ This module reads and checks the settings; a rule is refused at load through `lo
 from dataclasses import dataclass
 
 from . import cel
-from .choice_facts import ChoiceScope
+from .choice_facts import CHOICE_FACTS, ChoiceScope
 
 ACTION_KEYS = {"replace": ("models",), "prepend": ("models",), "append": ("models",), "remove": ("models",)}
 ANY_ROLE = "*"
@@ -75,3 +75,65 @@ def check(loaded):
             cel.check(cel.parse(loaded.value(f"{base}.when", "true")), ChoiceScope(loaded))
         except cel.CelError as error:
             loaded.fail(f"{base}.when", f"is not a bool condition of the choice scope: {error}")
+
+
+def _replace(rule, models, env):
+    return list(rule.models)
+
+
+def _prepend(rule, models, env):
+    return [*rule.models, *(model for model in models if model not in rule.models)]
+
+
+def _append(rule, models, env):
+    return [*(model for model in models if model not in rule.models), *rule.models]
+
+
+def _remove(rule, models, env):
+    return [model for model in models if model not in rule.models]
+
+
+APPLY = {"replace": _replace, "prepend": _prepend, "append": _append, "remove": _remove}
+
+
+@dataclass(frozen=True)
+class Edited:
+    """A role's list after its rules: `matched` the names of the rules that applied, `notes` why a rule was not evaluated,
+    `commits` the held rules newly true (a later task)."""
+    models: list
+    matched: tuple = ()
+    notes: tuple = ()
+    commits: tuple = ()
+
+
+class _Unread:
+    """`env` that remembers the providers a fact was asked about and answered None for."""
+
+    def __init__(self, env):
+        self.env, self.unread = env, []
+
+    def name(self, parts):
+        return self.env.name(parts)
+
+    def call(self, name, args):
+        value = self.env.call(name, args)
+        if value is None and CHOICE_FACTS[name].args[:1] == ("provider",) and args[0] not in self.unread:
+            self.unread.append(args[0])
+        return value
+
+
+def evaluate(loaded, role, models, env, state=None):
+    """`models` of `role` after each rule that applies to it and whose condition is true, in order, each on the list the previous
+    one left. A condition that read a provider with no recorded reading does not match and says so in `notes`."""
+    matched, notes = [], []
+    models = list(models)
+    for rule in rules(loaded):
+        if rule.roles != (ANY_ROLE,) and role not in rule.roles:
+            continue
+        watched = _Unread(env)
+        if cel.evaluate(cel.parse(rule.when), watched) is True:
+            models = APPLY[rule.action](rule, models, env)
+            matched.append(rule.name)
+        else:
+            notes.extend(f"{rule.name}: not evaluated: no reading for {provider}" for provider in watched.unread)
+    return Edited(models, tuple(matched), tuple(notes))

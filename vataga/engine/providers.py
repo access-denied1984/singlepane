@@ -193,6 +193,8 @@ class Verdict:
 @dataclass(frozen=True)
 class Pick:
     model: str
+    rules: tuple = ()            # the model rules that edited the role's list
+    commits: tuple = ()          # held rules newly true
 
 
 @dataclass(frozen=True)
@@ -326,18 +328,31 @@ def provider_status(loaded, name, now_, readers=None, stored=None):
         return Verdict(name, False, f"incomplete: {error}")
 
 
-def status(role, loaded, now_, readers=None, state=None, stored=None):
-    """A `Verdict` for each model of `role`, in the order of its settings. Each provider is read once; with a `state`, each
+def plan(role, loaded, now_, state=None, stored=None):
+    """The `model_rules.Edited` list of `role`: its settings' models after the rules that match. No reader runs: a rule reads `stored`
+    or, with a `state`, `stored_readings(state, now_)`, else nothing is recorded."""
+    from . import choice_facts, model_rules
+    if stored is None and state is not None:
+        stored = stored_readings(state, now_)
+    env = choice_facts.ChoiceEnv(choice_facts.Recorded(loaded, now_, stored), role, now_, state)
+    return model_rules.evaluate(loaded, role, loaded.value(f"roles.{role}.models", []), env, state)
+
+
+def status(role, loaded, now_, readers=None, state=None, stored=None, edited=None):
+    """A `Verdict` for each model of `role` (after its model rules), in order. Each provider is read once; with a `state`, each
     subscription's reading is recorded there (`record_reading`), and a recorded one younger than `report.reading_reuse` seconds
-    is taken instead of running its reader (`cached_reading`). With `stored` (`stored_readings`) no reader runs."""
+    is taken instead of running its reader (`cached_reading`). With `stored` (`stored_readings`) no reader runs. `edited` is a
+    result of `plan`; None: it is computed here."""
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
+    if edited is None:
+        edited = plan(role, loaded, now_, state, stored)
     read, record, reuse = _reader(readers), _recorder(loaded, now_, state), _reuse(loaded, now_, state)
     if stored:
         read, record, reuse = _only(stored), None, stored
     banned = loaded.value("models.banned")
     found = []
-    for model in loaded.value(f"roles.{role}.models", []):
+    for model in edited.models:
         provider = model.partition(":")[0]
         if model in banned:
             found.append(Verdict(model, False, "banned"))
@@ -349,14 +364,21 @@ def status(role, loaded, now_, readers=None, state=None, stored=None):
     return found
 
 
-def choose(role, loaded, now_, readers=None, state=None, stored=None):
-    """`Pick(model)` of the first open model of `role`, else `Wait` until the earliest reopening."""
-    verdicts = status(role, loaded, now_, readers, state, stored)
+def choose(role, loaded, now_, readers=None, state=None, stored=None, edited=None):
+    """`Pick(model)` of the first open model of `role` (after its model rules), else `Wait` until the earliest reopening."""
+    if role not in loaded.names("roles"):
+        raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
+    if edited is None:
+        edited = plan(role, loaded, now_, state, stored)
+    verdicts = status(role, loaded, now_, readers, state, stored, edited)
     for verdict in verdicts:
         if verdict.open:
-            return Pick(verdict.model)
+            return Pick(verdict.model, edited.matched, edited.commits)
     known = [v.reopens for v in verdicts if v.reopens is not None]
-    return Wait(min(known) if known else None, tuple(f"{v.model}: {v.reason}" for v in verdicts))
+    reasons = tuple(f"{v.model}: {v.reason}" for v in verdicts)
+    if not verdicts and edited.matched:
+        reasons = (f"no model left after the model rules {', '.join(edited.matched)}",)
+    return Wait(min(known) if known else None, reasons)
 
 
 def when(moment):
