@@ -2,10 +2,9 @@
 import re
 from pathlib import Path
 
-from tests.product.test_glossary import GLOSSARY, rows
-
 HERE = Path(__file__).parent
-PRODUCT = GLOSSARY.parent
+PRODUCT = HERE.parents[1] / "product"
+GLOSSARY = PRODUCT / "glossary.md"
 LINE = re.compile(r"^\s*(Feature|Rule):\s*(.*)$")
 WORD = re.compile(r"[A-Za-z][A-Za-z'-]*")
 
@@ -20,8 +19,9 @@ def forms(word):
 def known_words(glossary_text, plain_text):
     """Single words of the glossary's words (a two-word entry gives both) and of the plain list (`#` starts a comment)."""
     known = set()
-    for word, _ in rows(glossary_text):
-        known.update(WORD.findall(word.lower()))
+    table = [line for line in glossary_text.splitlines() if line.startswith("|")]
+    for line in table[2:]:                      # after the header and its rule; the word is the first cell
+        known.update(WORD.findall(line.strip("|").split("|")[0].lower()))
     for line in plain_text.splitlines():
         known.update(WORD.findall(line.split("#")[0].lower()))
     return known
