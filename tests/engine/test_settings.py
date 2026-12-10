@@ -437,7 +437,6 @@ def test_a_repository_override_making_a_second_epic_workflow_is_refused_naming_t
 def test_the_findings_settings_are_shipped(home):
     loaded = home.load()
     assert loaded.value("repository_defaults.findings.sources") == ["command"]
-    assert loaded.value("repository_defaults.findings.queue_at_once") is False
     assert loaded.value("repository_defaults.findings.role")
     assert loaded.value("repository_defaults.findings.outcomes.needs_owner") == ["attach to epic"]
     assert loaded.value("repository_defaults.findings.outcomes.allowed") == ["standalone", "standalone after epic", "attach to epic", "comment on task", "ask owner"]
@@ -449,13 +448,19 @@ def test_the_findings_file_is_shipped_empty(home):
 
 
 def test_a_repository_overrides_the_findings_settings(home):
-    home.machine_layer('[repositories."o/r"]\nfindings.queue_at_once = true\nfindings.role = "qa"\n'
+    home.machine_layer('[repositories."o/r"]\nfindings.role = "qa"\n'
                        'findings.outcomes.needs_owner = []\nfindings.outcomes.allowed = ["drop"]\n')
     loaded = home.load()
-    assert loaded.repository_value("o/r", "findings.queue_at_once") is True
     assert loaded.repository_value("o/r", "findings.role") == "qa"
     assert loaded.repository_value("o/r", "findings.outcomes.allowed") == ["drop"]
-    assert loaded.repository_value("other", "findings.queue_at_once") is False
+
+
+@pytest.mark.parametrize("layer", ["[repository_defaults.findings]", '[repositories."o/r".findings]'])
+def test_findings_queue_at_once_is_refused_naming_cards_confirm(home, layer):
+    home.machine_layer(f"{layer}\nqueue_at_once = true\n")
+    with pytest.raises(settings.SettingsError, match=r"queue_at_once.*cards\.confirm") as caught:
+        home.load()
+    assert caught.value.path.endswith("findings.queue_at_once")
 
 
 def test_an_unknown_findings_source_stops_the_load_naming_path_key_and_repository(home):

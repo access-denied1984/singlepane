@@ -127,6 +127,7 @@
   "option.one_more_round": "One more round",
   "option.accept": "Accept",
   "option.seen": "Mark seen",
+  "option.noted": "Noted",
   "option.done": "Mark done",
   "inbox.choice": "Selected: {choice}",
   "inbox.send": "Send",
