@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..accounts.governor import CREDITS
 from ..core import legacy
+from .. import shipped
 from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS
@@ -25,9 +26,9 @@ from .skills import SKILL_SETS
 from .vocabulary import MERGE_METHODS, MERGE_VIA
 
 HERE = Path(__file__).resolve().parent
-DEFAULTS = HERE / "defaults.toml"
+DEFAULTS = shipped.DIR / "defaults.toml"
 SCHEMA_FILE = HERE / "settings.schema.json"
-SHIPPED_ROLES = HERE
+SHIPPED_ROLES = shipped.DIR
 ENGINE_FILE = "engine.toml"
 REPOSITORY_FOLDER = "engine"
 ENV_CONFIG = "VATAGA_CONFIG"
