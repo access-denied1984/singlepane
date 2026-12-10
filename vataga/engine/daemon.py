@@ -314,7 +314,7 @@ class Daemon:
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, {}          # flying: reference -> how many of its agents run
         self.cache, self.discovered = {}, count()
         self.orphaned = orphans.expired(folder(state), self.loaded.value("daemon.orphan_grace"), self.clock)    # the last daemon was gone longer than the grace (read before this one writes its heartbeat)
-        self.orphans_seen = set()       # the references whose runs the start has dealt with
+        self.orphans_todo = None        # reference -> the handles found at the first watch that are still to be stopped (None: not looked yet)
         self.leftovers_done = False     # the folders left unscrubbed by a crash are scrubbed once, at the first watch
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
@@ -1027,21 +1027,34 @@ class Daemon:
         self.flying = now | {r: count for r, count in self.flying.items() if r in self.busy}
 
     def stop_orphans(self):
-        """After a daemon that was gone longer than `daemon.orphan_grace`: each reference's unfinished runs get the `stopping` entry of the
-        engine (the reason `daemon gone`), once; `finish_stops` signals them and writes the stop. A restart within the grace does nothing."""
-        if not self.orphaned:
+        """After a daemon that was gone longer than `daemon.orphan_grace`: the unfinished runs found at the first watch (a snapshot of
+        their handles, once) get the `stopping` entry of the engine (the reason `daemon gone`); `finish_stops` signals them and writes the
+        stop. Runs this daemon starts later are not touched. A restart within the grace does nothing."""
+        if not self.orphaned or (self.orphans_todo is None and not self.known):
             return
-        for reference, known in list(self.known.items()):
-            engine = self.engine(known.repository)
-            if reference in self.orphans_seen or known.ended or reference in self.busy or engine is None:
+        if self.orphans_todo is None:
+            self.orphans_todo = {}
+            for reference, known in list(self.known.items()):
+                engine = self.engine(known.repository)
+                if known.ended or reference in self.busy or engine is None:
+                    continue
+                try:
+                    if handles := inbox.orphaned_handles(engine, known.ref):
+                        self.orphans_todo[reference] = handles
+                except Exception as error:
+                    self.log(f"engine: reading the runs of {reference}: {error}")
+        for reference, handles in list(self.orphans_todo.items()):
+            known = self.known.get(reference)
+            engine = known and self.engine(known.repository)
+            if engine is None:
                 continue
             try:
-                if inbox.stop_orphaned(engine, known.ref):
+                if inbox.stop_orphaned(engine, known.ref, handles):
                     self.log(f"engine: {reference}: its runs are stopped, the daemon was gone for longer than daemon.orphan_grace")
             except Exception as error:      # one task's journal must not stop the others; it is tried again
                 self.log(f"engine: stopping the runs of {reference}: {error}")
                 continue
-            self.orphans_seen.add(reference)
+            del self.orphans_todo[reference]
 
     def scrub_leftovers(self):
         """Once, after the references are known: the agent folders with a `hidden.json` and no `scrubbed` whose step no journal still waits on

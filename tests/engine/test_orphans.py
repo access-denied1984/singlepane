@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import time
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,23 @@ def test_watcher_leaves_runs_of_a_live_daemon(run_of):
     with orphans.held(tmp / "daemon") as free:
         assert free
         assert watch(tmp, 0, 5000.0) is False and adapter.poll("h") == "running"
+
+
+def test_runs_started_after_the_start_are_not_stopped(machine):
+    """A task busy at the first watch has its worker started by this daemon: it is not an orphan when the watch gets to it."""
+    machine.set("[queue]\nparallel = 2\n")
+    fresh = gone_daemon(machine, 601)
+    fresh.tick()
+    machine.tracker.add(2)
+    machine.time += 120
+    pending = Future()
+    fresh.busy["demo#2"] = pending
+    fresh.tick()                                            # the task is busy at this watch: skipped
+    assert "demo#2" in fresh.known
+    pending.set_result(None)
+    machine.journal(2).append({"started": "worker", "handle": "agent-2", "source": "engine"})
+    machine.agent.state["agent-2"] = "running"
+    fresh.tick()
+    fresh.tick()
+    assert [e for e in machine.journal(2).read() if "stopping" in e or e.get("action") == "stop"] == []
+    assert len(stops(machine)) == 1 and machine.agent.stops == [("agent-1", False)]
