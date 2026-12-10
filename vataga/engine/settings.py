@@ -128,7 +128,6 @@ FINDINGS = Table({
         "allowed": Leaf("list", empty=True, description="The outcomes a finding may end in."),
         "needs_owner": Leaf("list", empty=True, description="The allowed outcomes that wait for the owner's yes."),
     }),
-    "queue_at_once": Leaf("bool", description="true: a finding that is entered is queued at once; false: it waits for the owner."),
 })
 
 
@@ -594,6 +593,8 @@ def flatten(table, spec, layer, file, path="", out=None, segments=None, at=()):
             sub = spec.keys[key]
         elif moved(here):
             raise SettingsError(f"{file}: {here} moved to {moved(here)}", here, toml_key(found))
+        elif here.endswith("findings.queue_at_once"):
+            raise SettingsError(f"{file}: {here} is gone: whether the cards a role proposes are filed without asking is `cards.confirm` (`owner` asks, `none` files at once)", here, toml_key(found))
         else:
             raise SettingsError(f"{file}: unknown key {here}", here, toml_key(found))
         if isinstance(sub, Leaf):

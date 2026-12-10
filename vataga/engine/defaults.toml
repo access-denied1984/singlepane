@@ -3432,6 +3432,22 @@ next = "place"
 [workflows.finding.nodes.place]
 kind = "xor"
 
+# `cards.confirm`: with `owner` the tasks to be filed are shown first (one line each) and wait for the owner's yes; with `none` they are filed at once and
+# `owner notice: filed` tells the owner so.
+[workflows.finding.nodes."owner yes on tasks"]
+kind = "ask"
+options = ["yes", "no"]
+shows = "tasks"                  # the tasks triage proposed, one line each
+
+[workflows.finding.nodes.filing]
+kind = "xor"
+
+[workflows.finding.nodes."owner notice: filed"]
+kind = "ask"
+text = "The tasks of a finding were filed (cards.confirm is none)."
+options = ["noted"]
+shows = "tasks"
+
 [workflows.finding.nodes."outcome refused"]
 kind = "ask"
 options = ["stop"]
@@ -3574,29 +3590,36 @@ to = "owner decides place"
 when = "data('orchestrator', 'outcome') == 'attach to epic' && origin == null"
 order = 3
 
+# The tasks are filed: with `cards.confirm = "owner"` after the owner's yes, else at once.
+[workflows.finding.edges."place: confirm"]
+from = "place"
+to = "owner yes on tasks"
+when = "setting('cards.confirm') == 'owner' && (data('orchestrator', 'outcome') == 'attach to epic' || data('orchestrator', 'outcome') == 'standalone after epic' || data('orchestrator', 'outcome') == 'standalone')"
+order = 5
+
 [workflows.finding.edges."place: attach"]
 from = "place"
 to = "add tasks: attach"
 when = "data('orchestrator', 'outcome') == 'attach to epic'"
-order = 4
+order = 6
 
 [workflows.finding.edges."place: after epic without epic"]
 from = "place"
 to = "owner decides place"
 when = "data('orchestrator', 'outcome') == 'standalone after epic' && origin == null"
-order = 5
+order = 4
 
 [workflows.finding.edges."place: after epic"]
 from = "place"
 to = "add tasks: after epic"
 when = "data('orchestrator', 'outcome') == 'standalone after epic'"
-order = 6
+order = 7
 
 [workflows.finding.edges."place: standalone"]
 from = "place"
 to = "add tasks: standalone"
 when = "data('orchestrator', 'outcome') == 'standalone'"
-order = 7
+order = 8
 
 [workflows.finding.edges."place: refused"]
 from = "place"
@@ -3605,6 +3628,55 @@ to = "outcome refused"
 [workflows.finding.edges."outcome refused: stop"]
 from = "outcome refused"
 to = "stopped"
+
+[workflows.finding.edges."owner yes on tasks: yes"]
+from = "owner yes on tasks"
+to = "filing"
+when = "result == 'yes'"
+order = 1
+
+[workflows.finding.edges."owner yes on tasks: no"]
+from = "owner yes on tasks"
+to = "stopped"
+when = "result == 'no'"
+order = 2
+
+[workflows.finding.edges."owner yes on tasks: owner"]
+from = "owner yes on tasks"
+to = "@owner"
+
+[workflows.finding.edges."filing: attach"]
+from = "filing"
+to = "add tasks: attach"
+when = "data('orchestrator', 'outcome') == 'attach to epic'"
+order = 1
+
+[workflows.finding.edges."filing: after epic"]
+from = "filing"
+to = "add tasks: after epic"
+when = "data('orchestrator', 'outcome') == 'standalone after epic'"
+order = 2
+
+[workflows.finding.edges."filing: standalone"]
+from = "filing"
+to = "add tasks: standalone"
+when = "data('orchestrator', 'outcome') == 'standalone'"
+order = 3
+
+[workflows.finding.edges."filing: refused"]
+from = "filing"
+to = "outcome refused"
+
+# Tasks filed with nobody asked (no yes on them, no owner decision of the place) are told to the owner after the finding is closed.
+[workflows.finding.edges."close finding: placed: notice"]
+from = "close finding: placed"
+to = "owner notice: filed"
+when = "(passed('add tasks: standalone') || passed('add tasks: after epic') || passed('add tasks: attach')) && visits('owner yes on tasks') == 0 && visits('owner decides place') == 0"
+order = 1
+
+[workflows.finding.edges."owner notice: filed: noted"]
+from = "owner notice: filed"
+to = "done"
 
 [workflows.finding.edges."owner decides place: file standalone"]
 from = "owner decides place"
@@ -3793,7 +3865,6 @@ sources = ["command"]              # where findings come from: sources of `SOURC
 label = "finding"                  # the label of the source `tracker label`: an open issue that carries it and holds a finding is entered
 file = ""                          # the Markdown list the source `file` reads: one finding per item, `file:line | what was seen | why it looks wrong`; "" = none
 role = "orchestrator"              # informational: the role the first node of `[workflows.finding]` names (a repository that wants another edits that node)
-queue_at_once = false              # true: an entered finding is queued at once | false: it waits for the owner
 
 [repository_defaults.findings.outcomes]
 allowed = ["standalone", "standalone after epic", "attach to epic", "comment on task", "ask owner"]   # the outcomes a confirmed finding may end in; the role names one, any other is refused

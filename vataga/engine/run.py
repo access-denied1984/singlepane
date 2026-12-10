@@ -1227,7 +1227,7 @@ def shown(ctx, step):
     field = ctx.flow.consumes(step)
     draft = consumed(ctx, field) if field else None
     if isinstance(draft, list):       # the parts of a card cut in several: one line each
-        return {"shows": "\n".join(f"- {t['title']} — {t.get('result', '')}" for t in draft if isinstance(t, dict))}
+        return {"shows": "\n".join(f"- {t['title']}" + (f" — {t['result']}" if t.get("result") else "") for t in draft if isinstance(t, dict))}
     if not isinstance(draft, dict):
         return {}
     count = len(draft.get("comments") or ())
