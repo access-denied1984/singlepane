@@ -398,6 +398,7 @@ SPEC = Table({
         "questions": QUESTIONS,
         "findings": FINDINGS,
         "cards": CARDS,
+        "stack_in_epic": Leaf("bool", description="true: a member of an epic whose one undelivered member blocker has an open PR starts on that PR's branch and is retargeted onto the epic branch when the blocker merges; needs merge_method = \"merge\"."),
         "stack_on_blockers": Leaf("bool"),  # a task whose blocker has an open PR branches from it; the PR is retargeted when the blocker merges
         "wait_for_blockers": Leaf("bool"),  # a task whose blocker is open and has no PR does not start before it
         "pr_body": _text(),             # the body of the PR, with {summary} {checks} {review} {task_url} {closing} {title}
@@ -436,6 +437,7 @@ SPEC = Table({
         "merge_via": Leaf("str", enum=MERGE_VIA, description="How a code host merge is made: `host` (the host's merge button, the target checked after it) or `push` (the engine builds the merge commit and pushes it over the exact target head)."),
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),
+        "stack_in_epic": Leaf("bool", description="true: a member of an epic whose one undelivered member blocker has an open PR starts on that PR's branch and is retargeted onto the epic branch when the blocker merges; needs merge_method = \"merge\"."),
         "stack_on_blockers": Leaf("bool"),
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
@@ -848,6 +850,13 @@ class Settings:
             if "number" not in self.check_fields(path, allowed[key]):
                 self.fail(path, f"must contain {{number}}: {self.values[path][0]!r}")
 
+    def check_stack_in_epic(self):
+        """`stack_in_epic` needs `merge_method = "merge"`: squash and rebase rewrite the blocker's commits."""
+        for repository in self.names("repositories"):
+            if self.repository_value(repository, "stack_in_epic") and self.repository_value(repository, "merge_method") != "merge":
+                self.fail(f"repositories.{repository}.stack_in_epic", "is true, which needs merge_method = \"merge\" (squash and rebase rewrite the blocker's commits, "
+                          "so a stacked pull request conflicts after the blocker merges)", repository)
+
     def check_works_on(self):
         """A workflow's `works_on` is an entry of `WORKS_ON`, its `starts_from` a `SOURCES` entry that yields it, its `folder` ends with `{id}`
         and starts unlike every other workflow's folder and the repository's."""
@@ -995,6 +1004,7 @@ class Settings:
         self.check_check_templates()
         self.check_base_order()
         self.check_works_on()
+        self.check_stack_in_epic()
         self.check_findings()
         self.check_schedule()
         self.check_web()

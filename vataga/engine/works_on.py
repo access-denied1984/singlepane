@@ -93,7 +93,8 @@ def task_facts(engine, ref, entries):
                        checks_from(loaded, repository, ref.workflow) != "command",
                        loaded.repository_value(repository, "wait_for_blockers"),
                        target=known_target(loaded, repository, ref.workflow, entries, flow),
-                       base_from=base_from, fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True), epic=route)
+                       base_from=base_from, fetch=loaded.workflow_value(repository, ref.workflow, "fetch", True), epic=route,
+                       stack_in_epic=loaded.repository_value(repository, "stack_in_epic"))
     found = replace(found, title=found.task.title, url=found.task.url)
     if route is not None:
         found = replace(found, epic=route.epic, in_epic_branch=bool(route.branch) and found.wanted == route.branch, epic_branch_ready=route.ready(),

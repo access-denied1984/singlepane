@@ -1743,6 +1743,10 @@
             }
           }
         },
+        "stack_in_epic": {
+          "type": "boolean",
+          "description": "true: a member of an epic whose one undelivered member blocker has an open PR starts on that PR's branch and is retargeted onto the epic branch when the blocker merges; needs merge_method = \"merge\"."
+        },
         "stack_on_blockers": {
           "type": "boolean"
         },
@@ -1951,6 +1955,10 @@
           "close_reason": {
             "type": "string",
             "minLength": 1
+          },
+          "stack_in_epic": {
+            "type": "boolean",
+            "description": "true: a member of an epic whose one undelivered member blocker has an open PR starts on that PR's branch and is retargeted onto the epic branch when the blocker merges; needs merge_method = \"merge\"."
           },
           "stack_on_blockers": {
             "type": "boolean"
