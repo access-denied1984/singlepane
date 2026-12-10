@@ -24,6 +24,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from ..core import legacy
 from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, take, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal
@@ -39,7 +40,7 @@ METHODS = ("GET", "POST", "PUT", "DELETE", "OPTIONS")
 
 def token(loaded):
     """The local bearer token; the file is created (mode 0600) the first time."""
-    file = Path(loaded.value("api.token_file")).expanduser()
+    file = legacy.file(Path(loaded.value("api.token_file")).expanduser())
     file.parent.mkdir(parents=True, exist_ok=True)
     try:
         descriptor = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

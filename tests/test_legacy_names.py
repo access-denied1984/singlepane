@@ -117,3 +117,54 @@ def test_the_old_command_works_as_a_module_with_the_notice():
     done = subprocess.run([sys.executable, "-c", "from vataga.core.legacy import deprecated_main; raise SystemExit(deprecated_main(['--help']))"],
                           cwd=ROOT, capture_output=True, text=True)
     assert done.returncode == 0 and "deprecated" in done.stderr and "usage" in done.stdout.lower()
+
+
+def test_a_file_in_the_old_folder_is_read_when_the_new_one_has_none(tmp_path):
+    old = tmp_path / "state" / "singlepane" / "api.token"
+    old.parent.mkdir(parents=True)
+    old.write_text("old-token\n")
+    assert legacy.file(tmp_path / "state" / "vataga" / "api.token") == old
+    old_only = tmp_path / "state" / "vataga" / "api.token"
+    assert not old_only.parent.exists()          # looking does not create the new folder
+
+
+def test_the_new_file_wins_and_a_missing_one_stays_new(tmp_path):
+    new = tmp_path / "state" / "vataga" / "api.token"
+    assert legacy.file(new) == new
+    new.parent.mkdir(parents=True)
+    new.write_text("new")
+    (tmp_path / "state" / "singlepane").mkdir()
+    (tmp_path / "state" / "singlepane" / "api.token").write_text("old")
+    assert legacy.file(new) == new
+
+
+def _loaded(key, path):
+    class Loaded:
+        def value(self, name):
+            assert name == key
+            return str(path)
+    return Loaded()
+
+
+def test_the_api_token_of_the_old_state_folder_is_kept(tmp_path):
+    from vataga.engine import api
+    old = tmp_path / "singlepane" / "api.token"
+    old.parent.mkdir()
+    old.write_text("old-token\n")
+    assert api.token(_loaded("api.token_file", tmp_path / "vataga" / "api.token")) == "old-token"
+    assert not (tmp_path / "vataga").exists()    # the old state is not hidden by a new folder
+
+
+def test_the_webhook_secret_of_the_old_state_folder_is_kept(tmp_path):
+    from vataga.engine import webhooks
+    old = tmp_path / "singlepane" / "webhook.secret"
+    old.parent.mkdir()
+    old.write_text("old-secret\n")
+    assert webhooks.secret(_loaded("webhooks.secret_file", tmp_path / "vataga" / "webhook.secret")) == "old-secret"
+    assert not (tmp_path / "vataga").exists()
+
+
+def test_a_first_start_still_creates_the_token_under_the_new_name(tmp_path):
+    from vataga.engine import api
+    token = api.token(_loaded("api.token_file", tmp_path / "vataga" / "api.token"))
+    assert token and (tmp_path / "vataga" / "api.token").read_text().strip() == token

@@ -2,7 +2,8 @@
 
 * the command `singlepane` (`deprecated_main`) prints a notice and runs `vataga`;
 * an environment variable `SINGLEPANE_<X>` is read when `VATAGA_<X>` is not set (`get`);
-* a folder `.../singlepane` is read when `.../vataga` does not exist (`folder`).
+* a folder `.../singlepane` is read when `.../vataga` does not exist (`folder`);
+* a file under such a folder is read from the old one when it is missing in the new (`file`).
 
 Each fallback is logged once per process (to the logging the process sets up; a command line stays silent, so that a hook's output is not changed). Nothing else keeps the old name.
 """
@@ -51,6 +52,20 @@ def folder(path):
         return path
     if old.exists():
         _once(str(old), f"{old} is the old folder of {path}: move it to {path}")
+        return old
+    return path
+
+
+def file(path):
+    """`path` (a file in or under a folder named `vataga`), else the same file under the old folder name when only that exists.
+    Nothing is created, so a file that is only looked for does not make a new folder hide the old one from `folder`."""
+    path = Path(path)
+    if path.exists() or NEW not in path.parts:
+        return path
+    index = len(path.parts) - 1 - path.parts[::-1].index(NEW)
+    old = Path(*path.parts[:index], OLD, *path.parts[index + 1:])
+    if old.exists():
+        _once(str(old), f"{old} is the old place of {path}: move it to {path}")
         return old
     return path
 
