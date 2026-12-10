@@ -1,5 +1,5 @@
 {
-  "app.name": "singlepane",
+  "app.name": "vataga",
   "tab.inbox": "Входящие",
   "tab.tasks": "Задачи",
   "tab.report": "Отчёт",
@@ -13,7 +13,7 @@
   "page.report": "Отчёт",
   "page.chat": "Чат",
   "page.settings": "Настройки",
-  "api.offline": "singlepane недоступен ({last})",
+  "api.offline": "vataga недоступен ({last})",
   "api.last_answer": "последний ответ в {time}",
   "api.no_answer": "ответов ещё не было",
   "api.reopen": "Откройте мини-приложение заново",

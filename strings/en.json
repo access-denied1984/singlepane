@@ -1,5 +1,5 @@
 {
-  "app.name": "singlepane",
+  "app.name": "vataga",
   "tab.inbox": "Inbox",
   "tab.tasks": "Tasks",
   "tab.report": "Report",
@@ -13,7 +13,7 @@
   "page.report": "Report",
   "page.chat": "Chat",
   "page.settings": "Settings",
-  "api.offline": "singlepane is offline ({last})",
+  "api.offline": "vataga is offline ({last})",
   "api.last_answer": "last answer {time}",
   "api.no_answer": "no answer yet",
   "api.reopen": "Reopen the Mini App",

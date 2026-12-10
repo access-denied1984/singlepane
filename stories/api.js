@@ -12,7 +12,7 @@
   const state = { base, auth: store.getItem("sp.auth"), expires: 0, kind: telegram ? "Session" : "Bearer", source: null, retry: 0 };
   const hooks = { reconnect: () => {}, event: () => {}, offline: () => {}, forbidden: () => {} };
   const t = (key, vars) => (window.SPStrings ? window.SPStrings.t(key, vars) : key);   // strings.js sets it; before that, keys
-  const HEALTH_KEY = "singlepane.lastHealth:" + (base || location.origin);
+  const HEALTH_KEY = "vataga.lastHealth:" + (base || location.origin);
 
   function offlineText() {
     const at = localStorage.getItem(HEALTH_KEY);
