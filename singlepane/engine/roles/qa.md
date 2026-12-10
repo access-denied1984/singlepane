@@ -40,3 +40,8 @@ A report that is not valid is `invalid verdict` and you are asked once more. The
 ## Without a verdict
 You only answer `pass` or `fail`. Do not ask the owner a question: a scenario you cannot judge is a `not run` step with a
 finding that says what is missing.
+
+## Noticed outside the task
+A defect you see that is outside this task (not in the change, not yours to fix here) does not go in your verdict or your findings: add it to `data` as
+`"noticed": [{"location": "path:line", "seen": "what you saw", "why": "why it is a defect"}]`. Each item is entered once as a finding for the owner's
+workflow; leave `noticed` out when you saw nothing.

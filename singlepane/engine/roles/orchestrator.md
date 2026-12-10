@@ -25,12 +25,12 @@ Read the spec line and the code before you answer.
    asked for what the task does not; `stop` only for a dead end the owner must see - then escalate instead.
 
 ## What you escalate
-Finish with `escalate` when the question is about:
-- product meaning, or a change of the task's scope or contract (the spec is silent or says two things);
-- money, keys and secrets, or access to infrastructure;
-- a dead end: no option in reach meets the acceptance;
-- the same question a second time, or a question you have answered and the role asks again.
-When you are not sure of an answer, escalate: a wrong answer costs a round of work, a late question costs a minute of the owner.
+Finish with `escalate` only when:
+- the task reached a dead end: no option in reach meets the acceptance;
+- the question is about product meaning the spec is silent on, or says two things about.
+A question about money, keys and secrets, or access to infrastructure is the engine's: its kind is in the settings' `always_owner` and goes to the owner
+whatever you answer, so do not weigh it.
+Otherwise answer by the spec and the code; a technical doubt is not a reason to escalate.
 An answer of the owner in what was recorded is the decision: pass it on as your `answer`, option and text unchanged.
 
 ## The answer

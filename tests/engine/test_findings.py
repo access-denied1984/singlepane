@@ -243,7 +243,7 @@ def test_no_file_or_a_missing_file_finds_nothing(tmp_path):
     assert Journal.all(engine.state) == []
 
 
-# ---- a role's result carrying `findings`
+# ---- a role's result carrying `noticed`
 
 def role_world(tmp_path, reviews, extra=SCHEME, workflows='"task", "finding test"'):
     """The shipped `task` scheme with a reviewer that answers from `reviews`, and the `finding` workflow beside it."""
@@ -271,7 +271,7 @@ def entered(engine):
 
 def test_a_result_with_findings_enters_each_once(tmp_path):
     other = dict(location="a.py:3", seen="x is unused", why="nothing reads it")
-    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD, other, "plain text", {"title": "t", "body": "b"}]})] * 2)
+    engine = role_world(tmp_path, [("no_go", {"noticed": [RECORD, other, "plain text", {"title": "t", "body": "b"}]})] * 2)
     drive_to_review(engine)
     assert entered(engine) == sorted(f"finding-{findings.marker(record(**r))}" for r in (RECORD, other))
     ref = refs.of_name(engine.loaded, REPOSITORY, f"finding-{findings.marker(record())}")
@@ -279,7 +279,7 @@ def test_a_result_with_findings_enters_each_once(tmp_path):
 
 
 def test_a_retried_result_enters_none_again(tmp_path):
-    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD]})] * 2)
+    engine = role_world(tmp_path, [("no_go", {"noticed": [RECORD]})] * 2)
     drive_to_review(engine)
     ref = refs.of_name(engine.loaded, REPOSITORY, f"finding-{findings.marker(record())}")
     before = Journal(REPOSITORY, ref.name(), engine.state).read()
@@ -287,14 +287,14 @@ def test_a_retried_result_enters_none_again(tmp_path):
     assert again == [] and problems == [] and Journal(REPOSITORY, ref.name(), engine.state).read() == before and len(entered(engine)) == 1
 
 
-def test_a_result_without_findings_or_with_other_findings_enters_nothing(tmp_path):
-    engine = role_world(tmp_path, [("no_go", {"findings": ["plain text"]})] * 2)
+def test_a_result_without_noticed_or_with_other_items_enters_nothing(tmp_path):
+    engine = role_world(tmp_path, [("no_go", {"noticed": ["plain text"]})] * 2)
     drive_to_review(engine)
     assert entered(engine) == []
 
 
 def test_a_finding_without_a_workflow_is_said_not_lost_silently(tmp_path):
-    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD]})] * 2, extra="", workflows='"task"')
+    engine = role_world(tmp_path, [("no_go", {"noticed": [RECORD]})] * 2, extra="", workflows='"task"')
     drive_to_review(engine)
     entry = [e for e in base.journal(tmp_path).read() if e.get("step") == "reviewer" and e.get("source") == "role"][-1]
     assert entry["result"] == "no_go"
@@ -449,7 +449,7 @@ def test_a_tracker_that_cannot_list_by_label_is_said_not_crashed_on(tmp_path):
 # ---- the task a finding came from
 
 def test_a_finding_from_a_role_records_its_task_and_its_facts_carry_it_as_origin(tmp_path):
-    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD]})] * 2)
+    engine = role_world(tmp_path, [("no_go", {"noticed": [RECORD]})] * 2)
     drive_to_review(engine)
     ref = refs.of_name(engine.loaded, REPOSITORY, f"finding-{findings.marker(record())}")
     entries = Journal(REPOSITORY, ref.name(), engine.state).read()
@@ -470,3 +470,25 @@ def test_a_finding_of_the_command_has_no_origin(tmp_path):
     ref, _ = findings.enter(engine, record())
     entries = Journal(REPOSITORY, ref.name(), engine.state).read()
     assert "task" not in entries[1] and WORKS_ON["finding"].facts(engine, ref, entries).origin is None
+
+
+# ---- `noticed` of any role
+
+def test_findings_of_the_reviewer_are_not_entered_as_findings(tmp_path):
+    engine = role_world(tmp_path, [("no_go", {"findings": [RECORD, "plain text"]})] * 2)
+    drive_to_review(engine)
+    assert entered(engine) == []
+
+
+def test_noticed_of_any_role_is_entered_once(tmp_path):
+    """Every role that answers gives `noticed`; each item is one finding journal, and a retry of the step makes none."""
+    for role in ("worker", "reviewer", "qa", "fixer"):
+        (tmp_path / role).mkdir()
+        engine = role_world(tmp_path / role, [("no_go", {})] * 2)
+        item = dict(location=f"{role}.py:1", seen=f"{role} saw it", why="outside the task")
+        ctx_engine = engine
+        done = run.Done("done", {"noticed": [item]})
+        new, problems = run.enter_noticed(ctx_engine, done.data, task=int(base.TASK.id))
+        assert problems == [] and len(new) == 1, role
+        again, _ = run.enter_noticed(ctx_engine, done.data, task=int(base.TASK.id))
+        assert again == [] and len(entered(ctx_engine)) == 1, role

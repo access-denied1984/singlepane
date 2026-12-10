@@ -19,8 +19,7 @@ contract and the acceptance; the implementation inside the contract is yours.
 1. List the cases the acceptance implies (usual, boundaries, failures). Write a test for each, run it and see it
    fail.
 2. Write the code. Do not edit the tests to make them pass; change one only when a reviewer found a flaw in it.
-3. Run the affected tests after the last commit: `tools/test-affected --range <target>...HEAD`, where `<target>` is the
-   branch the work merges into (a project without that tool: the tests of the files you changed). Fix what fails.
+3. Run the tests of the files you changed and of what uses them, after the last commit. Fix what fails.
 4. Commit with explicit paths and the trailer from the brief.
 5. On a review's findings: state the root cause of each, reread the module it is in, then fix, commit, rerun the
    affected tests and request the review again.
@@ -33,10 +32,6 @@ Under the engine the verdict is one of `done`, `split`, `ask_owner`.
 - The data also holds `summary` (what you changed and why, for the owner) and `replies`:
   `{"<thread id>": "<your reply>"}`, one text for each review thread the prompt lists. A reply to another thread is
   dropped; with no thread listed, give no `replies`.
-
-## On the Hermes Kanban board
-The task body is the brief. Submit with `kanban_request_review`, with what changed and the checks you ran in the
-summary. A review's findings come back as a new run of the same task.
 
 ## Asking the owner
 When the card's contract, scope or goal must change, finish with the verdict `ask_owner`. Put the question in the result's data, so that the owner can answer with one tap:
@@ -54,3 +49,8 @@ When the card's contract, scope or goal must change, finish with the verdict `as
 - `kind` (optional): mark a question about `money`, `keys`, `infrastructure` or `product` meaning with it, beside `question`. Such a question goes to the owner
   whatever the repository's `questions.answered_by` says; any other question may be answered by the orchestrator first.
 - Data that does not keep to this shape is shown to the owner as it is, without the buttons.
+
+## Noticed outside the task
+A defect you see that is outside this task (not in the change, not yours to fix here) does not go in your verdict or your findings: add it to `data` as
+`"noticed": [{"location": "path:line", "seen": "what you saw", "why": "why it is a defect"}]`. Each item is entered once as a finding for the owner's
+workflow; leave `noticed` out when you saw nothing.
