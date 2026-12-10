@@ -203,7 +203,7 @@ def test_the_live_check_values_of_a_role_are_hidden_for_a_node_named_other_than_
 
 BY_SETTING = PROBE.replace('role = "worker"', 'role = "{setting:questions.answered_by}"', 1)
 ANSWERED_BY = '[repositories.demo.questions]\nanswered_by = "orchestrator"\n'
-STANDS_IN = '[roles.orchestrator]\nverdicts = ["answer", "done", "split", "ask_owner"]\npasses = ["done"]\n'
+STANDS_IN = '[roles.orchestrator]\nverdicts = ["answer", "done", "split", "ask_owner", "investigate", "drop"]\npasses = ["done"]\n'
 
 
 def test_a_role_node_runs_the_role_its_setting_names(tmp_path):
