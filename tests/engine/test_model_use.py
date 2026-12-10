@@ -46,6 +46,20 @@ def test_running_counts_starts_without_a_later_result(tmp_path):
     assert model_use.running(tmp_path, "codex-work") == 1
 
 
+def test_running_ignores_aborted_starts_and_keeps_tokens_apart(tmp_path):
+    put(tmp_path, "one", "1", [start("claude-personal:sonnet"), {"action": "stop", "aborted": ["worker"]}])
+    put(tmp_path, "one", "2", [start("claude-personal:sonnet", token="a"), start("claude-personal:sonnet", token="b"),
+                               {"step": "worker", "token": "a", "result": "ok"}])
+    assert model_use.running(tmp_path, "claude-personal") == 1
+
+
+def test_a_corrupt_journal_does_not_fail_the_counts(tmp_path):
+    path = put(tmp_path, "one", "1", [start("claude-personal:sonnet")])
+    path.write_text("{bad\n" + path.read_text() * 2)
+    put(tmp_path, "one", "2", [start("claude-personal:sonnet")])
+    assert model_use.running(tmp_path, "claude-personal") == 1
+
+
 def test_run_count_facts_declare_per_decision():
     for name in ("started", "running"):
         assert choice_facts.CHOICE_FACTS[name].cost.rate == "per_decision"

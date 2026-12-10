@@ -5,6 +5,7 @@ An agent start is `{"started": step, "runs": "agent", "model": "<provider>:<name
 """
 from datetime import datetime, timedelta
 
+from . import entries as entries_module
 from .journal import Journal
 
 
@@ -23,22 +24,36 @@ def started(root, provider, hours, now_):
                 continue
         except FileNotFoundError:
             continue
-        for entry in journal.read():
+        for entry in _read(journal):
             if "started" in entry and _of(entry, provider) and datetime.fromisoformat(entry["at"]) >= since:
                 count += 1
     return count
 
 
+def _read(journal):
+    """The entries of a journal; one unreadable journal counts as empty, it must not fail a choice."""
+    try:
+        return journal.read()
+    except ValueError:
+        return []
+
+
 def running(root, provider):
-    """Agent starts of `provider` with no later result of the same step, over every journal."""
+    """Agent starts of `provider` neither finished nor aborted, over every journal; keyed by (step, token) as `run.unfinished` does."""
     count = 0
     for repository, name in Journal.all(root):
         open_ = {}
-        for entry in Journal(repository, name, root).read():
+        for entry in _read(Journal(repository, name, root)):
+            token = entries_module.token_of(entry)
             if "started" in entry:
                 if entry.get("runs") == "agent":
-                    open_[entry["started"]] = entry
-            elif "step" in entry:
-                open_.pop(entry["step"], None)
+                    open_[(entry["started"], token)] = entry
+                else:
+                    open_.pop((entry["started"], token), None)
+            elif isinstance(entry.get("aborted"), list):
+                for key in [key for key in open_ if key[0] in entry["aborted"]]:
+                    del open_[key]
+            elif entry.get("step") or entry.get("aborted"):
+                open_.pop((entry.get("step") or entry.get("aborted"), token), None)
         count += sum(1 for entry in open_.values() if _of(entry, provider))
     return count
