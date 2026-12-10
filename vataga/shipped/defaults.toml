@@ -423,7 +423,7 @@ next = "merge gate"
 
 [workflows."task".nodes."merge gate"]
 kind = "wait"
-until = "!(setting('merge_waits_for_threads') && needs_work) && !earlier_members_pending"
+until = "!(setting('merge_waits_for_threads') && needs_work) && !earlier_members_pending && (epic == null || in_epic_branch || !epic_branch_ready)"
 next = "merge"
 
 [workflows."task".nodes.merge]

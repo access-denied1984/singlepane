@@ -385,7 +385,8 @@ def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_m
     assert local.nodes["merge gate"].until == "!earlier_members_pending" and [e.to for e in local.edges_from("merge gate")] == ["checkout gate"]
     assert base.LOADED.value("workflows.task local.waits") is None
     task = base.LOADED.scheme("demo", "task")
-    assert task.nodes["merge gate"].until == "!(setting('merge_waits_for_threads') && needs_work) && !earlier_members_pending"
+    assert task.nodes["merge gate"].until == ("!(setting('merge_waits_for_threads') && needs_work) && !earlier_members_pending"
+                                             " && (epic == null || in_epic_branch || !epic_branch_ready)")
     journal, facts = _ready("task")
     thread = (("t1", "c1", "2026-01-01"),)
     assert shipped_flow("task").decisions(facts(needs_work=thread), journal)[0] == Wait("merge gate")
@@ -395,6 +396,26 @@ def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_m
     off = settings.load("demo", machine_file=machine, machine_text='[repositories.demo]\nmerge_waits_for_threads = false\n', shipped=shipped_dir.DIR)
     assert shipped_flow("task", off).decisions(facts(needs_work=thread), journal)[0] == Step("merge")
     assert shipped_flow("task", off).decisions(facts(earlier_members_pending=True), journal)[0] == Wait("merge gate")
+
+
+def test_a_member_not_yet_on_the_epic_branch_does_not_merge():
+    journal, facts = _ready("task")
+    assert shipped_flow("task").decisions(facts(epic="10", epic_branch_ready=True, in_epic_branch=False), journal)[0] == Wait("merge gate")
+
+
+def test_a_task_outside_an_epic_route_passes_the_merge_gate():
+    journal, facts = _ready("task")
+    assert shipped_flow("task").decisions(facts(epic=None, in_epic_branch=False), journal)[0] == Step("merge")
+
+
+def test_a_member_on_the_epic_branch_passes_the_merge_gate():
+    journal, facts = _ready("task")
+    assert shipped_flow("task").decisions(facts(epic="10", epic_branch_ready=True, in_epic_branch=True), journal)[0] == Step("merge")
+
+
+def test_a_member_of_an_epic_whose_branch_is_not_chosen_passes_the_merge_gate():
+    journal, facts = _ready("task")
+    assert shipped_flow("task").decisions(facts(epic="10", epic_branch_ready=False, in_epic_branch=False), journal)[0] == Step("merge")
 
 
 def test_a_shipped_merge_waits_on_the_first_fact_that_is_true():
