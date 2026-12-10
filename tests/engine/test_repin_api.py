@@ -1,4 +1,5 @@
 """`POST /api/repin` and the task page's `pin` and `actions` (vataga/engine/api.py, api_json.py)."""
+from vataga import shipped
 import json
 from types import SimpleNamespace
 
@@ -37,7 +38,7 @@ def test_repin_is_offered_only_when_the_pin_differs(tmp_path, monkeypatch):
     engine.workflow = SchemeFlow(OLD, FakeLive(), False)
     body = page(server_of(engine), monkeypatch)
     assert body["pin"] == {"differs": False} and "repin" not in body["actions"]
-    assert settings.load(None, machine_file="/nonexistent/machine.toml").value("inbox.actions") == ["retry", "stop", "repin"]
+    assert settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR).value("inbox.actions") == ["retry", "stop", "repin"]
 
 
 def test_repin_is_offered_when_nothing_is_asked(tmp_path, monkeypatch):
@@ -53,7 +54,7 @@ def test_the_api_and_the_cli_call_the_same_function(tmp_path, monkeypatch):
     monkeypatch.setattr(repin, "repin", lambda eng, ref: calls.append((eng, ref.text())) or {"hash": "h", "differs": False})
     assert post(server_of(engine)) == (200, {"hash": "h", "differs": False})
     monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
-    monkeypatch.setattr(settings, "load", lambda repository, config=None: LOADED)
+    monkeypatch.setattr(settings, "load", lambda repository, config=None, **kw: LOADED)
     assert cli.main(["engine", "repin", REF]) == 0
     assert calls == [(engine, TASK.text())] * 2
 

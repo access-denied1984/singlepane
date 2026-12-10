@@ -1,4 +1,5 @@
 """`queue.take`: which cards make the queue: every card in the queue status, or only those `queue.order` names."""
+from vataga import shipped
 import importlib.util
 import json
 import sys
@@ -61,13 +62,13 @@ def queue_of(found):
 
 
 def test_the_shipped_value_is_status():
-    assert settings.load(None, "/nonexistent/machine.toml").value("queue.take") == "status"
+    assert settings.load(None, "/nonexistent/machine.toml", shipped=shipped.DIR).value("queue.take") == "status"
 
 
 def test_another_value_is_refused(machine):
     machine.set(queue_toml(take="labels"))
     with pytest.raises(settings.SettingsError, match="take"):
-        settings.load(None, machine.machine)
+        settings.load(None, machine.machine, shipped=shipped.DIR)
 
 
 def test_status_mode_takes_every_ready_card(machine):
@@ -230,12 +231,12 @@ def test_the_member_of_a_named_epic_goes_into_the_epic_branch_and_a_run_keeps_it
     machine.tracker.add(1, status="backlog")
     machine.tracker.members[10] = [1]
     machine.tracker.epic_of = lambda number: "10"
-    engine = machine.connect(settings.load("demo", machine.machine), "demo")
+    engine = machine.connect(settings.load("demo", machine.machine, shipped=shipped.DIR), "demo")
     ref = Ref("demo", "task", "1", "")
     assert epics.route(engine, ref, 1, False).epic == "10"
     text = machine.engine_file.read_text()
     machine.engine_file.write_text(text.replace('take = "order"', 'take = "status"'))
-    changed = machine.connect(settings.load("demo", machine.machine), "demo")
+    changed = machine.connect(settings.load("demo", machine.machine, shipped=shipped.DIR), "demo")
     assert epics.route(changed, ref, 1, False) is None          # not begun: the epic is not in the status queue
     epics.journal(changed, "10").append({"target": "main", "epic_branch": "epic/10", "source": "engine"})
     machine.journal(1).append({"step": "branch", "result": "ok", "data": {"target": "main", "epic": "10", "epic_branch": "epic/10"},
@@ -262,13 +263,13 @@ def test_a_begun_member_keeps_its_epic_after_the_epic_leaves_the_order(machine, 
     machine.tracker.add(1, status="backlog")
     machine.tracker.members[10] = [1]
     machine.tracker.epic_of = lambda number: "10"
-    engine = machine.connect(settings.load("demo", machine.machine), "demo")
+    engine = machine.connect(settings.load("demo", machine.machine, shipped=shipped.DIR), "demo")
     epics.journal(engine, "10").append({"target": "main", "epic_branch": "epic/10", "source": "engine"})
     machine.journal(1).append({"step": "branch", "result": "ok", "data": {"target": "main", "epic": "10", "epic_branch": "epic/10"},
                               "source": "engine"})
     text = machine.engine_file.read_text()
     machine.engine_file.write_text(text.replace("'demo#10'", "").replace('take = "order"', f'take = "{take}"'))
-    changed = machine.connect(settings.load("demo", machine.machine), "demo")
+    changed = machine.connect(settings.load("demo", machine.machine, shipped=shipped.DIR), "demo")
     assert changed.loaded.value("queue.order") == []
     assert epics.route(changed, Ref("demo", "task", "1", ""), 1, False).branch == "epic/10"
 

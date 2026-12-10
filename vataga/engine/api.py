@@ -7,6 +7,7 @@ the table. Local requests need `Authorization: Bearer <token>` (or `?auth=<token
 the public listener refuses every bearer token and takes a session instead: `POST /api/session` trades the Mini App's
 signed initData (telegram_auth.py) for one, and every other public request carries it. CORS is answered there for `web.origin` only.
 """
+from .. import shipped
 import hashlib
 import hmac
 import json
@@ -493,8 +494,8 @@ def hidden_of(server, submitted=()):
     machine = server.daemon.machine_file
     try:
         text = machine_file.read(settings.engine_file(machine))[0]
-        base = settings.load(None, machine, text)
-        merges = [base, *(settings.load(name, machine, text) for name in base.names("repositories"))]
+        base = settings.load(None, machine, text, shipped=shipped.DIR)
+        merges = [base, *(settings.load(name, machine, text, shipped=shipped.DIR) for name in base.names("repositories"))]
     except settings.SettingsError:      # a file that does not load: the daemon's own merge is what is left
         merges = [server.loaded]
     return settings_view.secrets(merges, submitted)
@@ -545,7 +546,7 @@ def check_repository(server, repository):
     if repository is not None:
         machine = server.daemon.machine_file
         text = machine_file.read(settings.engine_file(machine))[0]
-        if repository not in settings.load(None, machine, text).names("repositories"):
+        if repository not in settings.load(None, machine, text, shipped=shipped.DIR).names("repositories"):
             raise settings_view.UnknownRepository(f"unknown repository {repository!r}")
 
 
@@ -554,7 +555,7 @@ def commit(server, headers, expected, set_, reset, build, after=None):
     engine.toml, then the daemon reads its settings again and the `settings` event is appended. The new sha256 of the file."""
     machine = server.daemon.machine_file
     path = settings.engine_file(machine)
-    context = settings_view.Context(headers.get(":listener", LOCAL), settings.load(None, machine, machine_file.read(path)[0]))
+    context = settings_view.Context(headers.get(":listener", LOCAL), settings.load(None, machine, machine_file.read(path)[0], shipped=shipped.DIR))
     settings_view.check_edit(context, set_, reset)
     new = machine_file.transaction(path, expected, build, after)
     server.daemon.reload(force=True)
@@ -611,8 +612,8 @@ def instruction_of(machine, loaded, name):
     if path not in loaded.values:
         return None, None, None
     instruction, layer = loaded.values[path]
-    file = settings.instruction_path(instruction, loaded.repo).resolve()
-    roots = [settings.SHIPPED_ROLES / "roles", loaded.repo, roles_folder(machine)]
+    file = settings.instruction_path(instruction, loaded.repo, shipped=loaded.shipped).resolve()
+    roots = [loaded.shipped / "roles", loaded.repo, roles_folder(machine)]
     try:
         inside = any(root is not None and file.is_relative_to(Path(root).resolve()) for root in roots)
         return instruction, layer, file.read_bytes() if inside and file.is_file() else None
@@ -626,7 +627,7 @@ def read_instruction(server, name, repository, strict=True):
     machine = server.daemon.machine_file
     text, engine = machine_file.read(settings.engine_file(machine))
     check_repository(server, repository)
-    instruction, layer, data = instruction_of(machine, settings.load(repository, machine, text), name)
+    instruction, layer, data = instruction_of(machine, settings.load(repository, machine, text, shipped=shipped.DIR), name)
     if instruction is None and strict:
         raise settings_view.UnknownRepository(f"unknown role {name!r}")
     return {"role": name, "instruction": instruction, "layer": layer, "text": None if data is None else data.decode(errors="replace"),
@@ -689,7 +690,7 @@ def referenced(machine, text):
     collect(tomllib.loads(text))
     repo = settings.settings_repo(machine)
     if repo is not None:
-        for name in settings.load(None, machine, text).names("repositories"):
+        for name in settings.load(None, machine, text, shipped=shipped.DIR).names("repositories"):
             file = repo / settings.REPOSITORY_FOLDER / f"{name}.toml"
             if file.is_file():
                 collect(tomllib.loads(file.read_text()))
@@ -737,7 +738,7 @@ def write_instruction(server, query, headers, body, remove):
         shown = settings.toml_key(key)
 
         def build(current):
-            loaded = settings.load(repository, machine, current)
+            loaded = settings.load(repository, machine, current, shipped=shipped.DIR)
             if sha(instruction_of(machine, loaded, name)[2] or b"") != current_file:
                 raise machine_file.Stale(sha(current))
             created = None

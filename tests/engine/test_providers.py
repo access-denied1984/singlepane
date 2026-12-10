@@ -1,4 +1,5 @@
 """Engine providers and limits: the first model of a role whose provider is within its limits; `engine providers`."""
+from vataga import shipped
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -20,7 +21,7 @@ def load(tmp_path, machine=""):
     machine_file = tmp_path / "machine.toml"
     if machine:
         (tmp_path / "engine.toml").write_text(machine)
-    return settings.load(None, machine_file)
+    return settings.load(None, machine_file, shipped=shipped.DIR)
 
 
 def readers(**by_client):

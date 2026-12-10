@@ -3,6 +3,7 @@
 The roles are fakes that answer from a script; the tracker is the fake of test_run_add_tasks.py with comments and a queue. Nothing here names a role or a node
 of the scheme in the engine's code: the scheme is data.
 """
+from vataga import shipped
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,7 +72,7 @@ def world_of(tmp_path, script, settings_text="", tracker=None, confirm="none"):
     folder = tmp_path / "machine"
     folder.mkdir(parents=True)
     (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = ["task", "finding"]\n[skills]\nadapter = "none"\n[repository_defaults.cards]\nconfirm = "{confirm}"\n{settings_text}')
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     world = base.World(tmp_path)
     agent = base.Agent(world, script)
     engine = run.Engine(loaded, REPOSITORY, tracker or Tracker(), base.Host(world), Git(world), agent, state=tmp_path / "state", choose=base.PICK)
@@ -309,7 +310,7 @@ def test_another_epic_may_take_it(tmp_path):
 
 
 def test_the_instruction_of_the_orchestrator_says_a_refactoring_epic_takes_no_behaviour_fix():
-    text = (settings.SHIPPED_ROLES / "roles" / "orchestrator.md").read_text()
+    text = (shipped.DIR / "roles" / "orchestrator.md").read_text()
     assert "never takes a behaviour fix" in text and "refactoring epic" in text
     assert "duplicate of an open task" in text and "known limit" in text and "not a defect" in text
 
@@ -317,13 +318,13 @@ def test_the_instruction_of_the_orchestrator_says_a_refactoring_epic_takes_no_be
 # ---- the scheme
 
 def test_the_shipped_scheme_checks_clean_and_is_not_enabled():
-    loaded = settings.load(None, machine_file=base.no_skills_machine())
+    loaded = settings.load(None, machine_file=base.no_skills_machine(), shipped=shipped.DIR)
     assert [p for p in scheme_check.check(loaded.scheme(REPOSITORY, "finding"), settings.SettingsLive(loaded, REPOSITORY)) if p.level == "error"] == []
     assert "finding" not in loaded.repository_value(REPOSITORY, "workflows")
 
 
 def test_the_roles_have_the_verdicts_the_scheme_routes():
-    loaded = settings.load(None, machine_file=base.no_skills_machine())
+    loaded = settings.load(None, machine_file=base.no_skills_machine(), shipped=shipped.DIR)
     assert {"investigate", "drop"} <= set(loaded.value("roles.orchestrator.verdicts"))
     assert loaded.value("roles.triage.verdicts") == ["confirmed", "disproved", "escalate"]
     assert loaded.value("roles.orchestrator.inputs") == ["open_cards", "finding_overlap", "similar_tasks", "epic_labels"]
@@ -332,7 +333,7 @@ def test_the_roles_have_the_verdicts_the_scheme_routes():
 def test_no_engine_module_names_a_role_or_node_of_the_scheme_outside_a_registry():
     import ast
     import pathlib
-    scheme = settings.load(None, machine_file=base.no_skills_machine()).scheme(REPOSITORY, "finding")
+    scheme = settings.load(None, machine_file=base.no_skills_machine(), shipped=shipped.DIR).scheme(REPOSITORY, "finding")
     names = ({"triage", "orchestrator", "standalone", "standalone after epic", "attach to epic", "ask owner"}
              | {id for id in scheme.nodes if id not in ("done", "stopped", "place") and id not in run.ACTIONS})      # an action is named by its registry entry
     for path in sorted(pathlib.Path(settings.__file__).parent.glob("*.py")):
@@ -395,7 +396,7 @@ def test_the_notice_is_sent_only_when_tasks_were_filed_without_asking(tmp_path):
 def test_the_owner_strings_of_the_notice_are_in_en_and_ru():
     import json
     web = Path(settings.__file__).parent.parent / "web" / "strings"
-    scheme = settings.load(None, machine_file=base.no_skills_machine()).scheme(REPOSITORY, "finding")
+    scheme = settings.load(None, machine_file=base.no_skills_machine(), shipped=shipped.DIR).scheme(REPOSITORY, "finding")
     for option in scheme.nodes[NOTICE].options:
         key = "option." + option.replace(" ", "_")
         assert all(json.loads((web / f"{lang}.json").read_text()).get(key) for lang in ("en", "ru")), key

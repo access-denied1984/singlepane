@@ -1,4 +1,5 @@
 """`engine scheme check` and `engine scheme show` (task 27): what the owner reads of a scheme before it runs."""
+from vataga import shipped
 import io
 
 from vataga import cli
@@ -34,7 +35,7 @@ to = "@owner"
 
 
 def loaded_for(home_):
-    return lambda repository: settings.load(repository, machine_file=home_.machine)
+    return lambda repository: settings.load(repository, machine_file=home_.machine, shipped=shipped.DIR)
 
 
 def text_of(home_, command, *args):

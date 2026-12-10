@@ -2,6 +2,7 @@
 
 The fakes are those of test_run.py; the tracker holds the mentions.
 """
+from vataga import shipped
 import subprocess
 from pathlib import Path
 
@@ -53,7 +54,7 @@ def world_of(tmp_path, extra=""):
     folder = tmp_path / "machine"
     folder.mkdir()
     (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = ["task", "mention"]\n[skills]\nadapter = "none"\n{extra}')
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     world = base.World(tmp_path)
     world.removed = []
     agent = base.Agent(world, {"worker": [("done", {})]})

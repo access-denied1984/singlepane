@@ -79,7 +79,7 @@ def test_repin_is_not_counted_as_an_owner_answer_in_the_report():
 def test_the_cli_calls_repin(tmp_path, monkeypatch, capsys):
     engine, j = asking(tmp_path)
     monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
-    monkeypatch.setattr(settings, "load", lambda repository, config=None: LOADED)
+    monkeypatch.setattr(settings, "load", lambda repository, config=None, **kw: LOADED)
     assert cli.main(["engine", "repin", REF]) == 0
     assert "repinned" in capsys.readouterr().out
     assert pin.pin_of(j.read()) == pin.pin_record(NEW)

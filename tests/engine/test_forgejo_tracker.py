@@ -4,6 +4,7 @@ child #6 whose body names the epic but whose edge is missing). The notification 
 notification scope: its 403 is recorded too) and so is the comment of another account; both are marked `built` in the file.
 Writes and the lost responses of `split` run against `Server`, a small stateful Forgejo seeded from the recorded issues.
 """
+from vataga import shipped
 import json
 import re
 import urllib.parse
@@ -352,7 +353,7 @@ def configured(tmp_path, extra=""):
     (tmp_path / "engine.toml").write_text(
         f'[repositories.sandbox]\ntracker = "forgejo:{REPO}"\nhost_url = "https://forgejo.example"\ntoken_file = "{token}"\n'
         f'[repositories.sandbox.statuses]\nqueue = "ready"\ntaken = "taken"\n{extra}')
-    return settings.load(None, machine_file=machine)
+    return settings.load(None, machine_file=machine, shipped=shipped.DIR)
 
 
 def test_the_registry_serves_a_forgejo_tracker_with_the_settings(tmp_path, monkeypatch):
@@ -380,7 +381,7 @@ def test_a_forgejo_repository_without_its_server_is_refused(tmp_path):
     loaded = configured(tmp_path)
     (tmp_path / "engine.toml").write_text(f'[repositories.sandbox]\ntracker = "forgejo:{REPO}"\n')
     with pytest.raises(forgejo.TrackerError):
-        forgejo.connect_tracker(settings.load(None, machine_file=tmp_path / "machine.toml"), "sandbox")
+        forgejo.connect_tracker(settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR), "sandbox")
 
 
 def test_task_labels_and_created():

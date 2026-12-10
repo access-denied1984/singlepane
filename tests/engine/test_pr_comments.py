@@ -2,6 +2,7 @@
 
 The code host, tracker and git are fakes; the journals are real, in a temporary folder.
 """
+from vataga import shipped
 from pathlib import Path
 
 import pytest
@@ -81,7 +82,7 @@ class World:
 
     def engine_for(self, extra=""):
         (self.tmp / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\n{extra}')
-        self.loaded = settings.load(None, machine_file=self.tmp / "machine.toml")
+        self.loaded = settings.load(None, machine_file=self.tmp / "machine.toml", shipped=shipped.DIR)
         self.engine = run.Engine(self.loaded, REPOSITORY, Tracker(), self.host, Git(), None, state=self.state)
         return self.engine
 
@@ -318,7 +319,7 @@ class Flow:
 
     def configure(self, extra=""):
         (self.tmp / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nengine = "new"\n{extra}')
-        self.loaded = settings.load(None, machine_file=self.tmp / "machine.toml")
+        self.loaded = settings.load(None, machine_file=self.tmp / "machine.toml", shipped=shipped.DIR)
         self.engine = run.Engine(self.loaded, REPOSITORY, Tracker(), FlowHost(self), FlowGit(self), FlowAgent(self), state=self.state,
                                  choose=lambda role, loaded, now: providers.Pick("claude:sonnet"))
         self.ref = refs.parse(self.loaded, f"{REPOSITORY}#pr-{PR}")
@@ -718,7 +719,7 @@ def merge_world(tmp_path, extra="", threads=(), top=""):
     (tmp_path / "engine.toml").write_text(
         f'[skills]\nadapter = "none"\n{top}[repositories.{REPOSITORY}]\npath = "/x"\nmerge_without_owner = true\n{extra}')
     world, agent, engine = tr.build(tmp_path, tr.SCRIPT)
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     world.threads = list(threads)
     return tr, world, engine
 
@@ -747,7 +748,7 @@ def test_a_flip_of_merge_waits_for_threads_frees_a_task_already_at_the_gate_with
     tr, world, engine = merge_world(tmp_path, threads=[thread("t1", comment("c1"))])
     assert tr.drive(engine, 30)[-1].decision == Wait("merge gate") and world.merges == 0
     (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text() + "merge_waits_for_threads = false\n")
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     tr.drive(engine, 5)
     assert world.merges == 1
     assert len({e["scheme"]["digest"] for e in tr.journal(tmp_path).read() if "scheme" in e}) == 1      # the pin did not change
@@ -756,10 +757,10 @@ def test_a_flip_of_merge_waits_for_threads_frees_a_task_already_at_the_gate_with
 def test_a_flip_of_merge_without_owner_passes_the_ask_of_a_task_already_at_it_without_a_repin(tmp_path):
     tr, world, engine = merge_world(tmp_path)
     (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text().replace("merge_without_owner = true", "merge_without_owner = false"))
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     assert tr.drive(engine, 30)[-1].decision == Wait("owner yes on merge") and world.merges == 0
     (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text().replace("merge_without_owner = false", "merge_without_owner = true"))
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     tr.drive(engine, 5)
     assert world.merges == 1
     assert len({e["scheme"]["digest"] for e in tr.journal(tmp_path).read() if "scheme" in e}) == 1
@@ -794,7 +795,7 @@ def test_a_renamed_workflow_that_works_on_a_pr_is_found_by_the_merge_gate(tmp_pa
     handled_in(tmp_path, "fix-12", {"t1": {"c1": "2026-12-01T10:00:00Z"}})
     tr, world, engine = merge_world(tmp_path, threads=[thread("t1", comment("c1"))])
     (tmp_path / "engine.toml").write_text((tmp_path / "engine.toml").read_text() + "\n" + extra)
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     tr.drive(engine, 30)
     assert world.merges == 1
 
@@ -808,7 +809,7 @@ def test_pr_branch_asks_for_the_worktree_of_the_prs_branch_in_the_workflows_fold
 # ---- the shipped scheme: the snapshot of the comments is taken by the first node under per.threads, a role
 
 def test_the_shipped_scheme_is_a_scheme_whose_first_node_under_threads_is_the_fixer_role():
-    loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"))
+    loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"), shipped=shipped.DIR)
     assert loaded.is_scheme(None, "pr comments") and loaded.value("workflows.pr comments.start") == "pr branch"
     scheme = loaded.scheme(None, "pr comments")
     first, walked = "pr branch", []
@@ -842,7 +843,7 @@ def test_unseen_is_true_for_a_comment_no_run_of_a_role_in_the_round_was_shown():
     from vataga.engine import journal_facts  # noqa: F401  (registers the facts)
     from vataga.engine.fact_registry import fact
     from vataga.engine.replay import Replay
-    scheme = settings.load(None, machine_file=Path("/nonexistent/machine.toml")).scheme(None, "pr comments")
+    scheme = settings.load(None, machine_file=Path("/nonexistent/machine.toml"), shipped=shipped.DIR).scheme(None, "pr comments")
     facts = Facts(None, None, "main", None, "none", False, needs_work=(("t1", "c1", "u1"),))
     unseen = lambda entries: fact("unseen").read(Replay(scheme, entries, None), facts=facts)
     assert unseen([]) is True

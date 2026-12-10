@@ -1,6 +1,7 @@
 """Lists and reports spend no host request: the task list, the queue, the inbox and the weekly report are built from the
 journals and what the daemon read last (`<state>/daemon/facts.json`); the CLI commands ask the running daemon or print from the
 same files."""
+from vataga import shipped
 import json
 import shutil
 import socket
@@ -204,7 +205,7 @@ def test_the_page_refreshes_lists_at_most_once_per_list_refresh():
 
 
 def test_list_refresh_is_a_shipped_setting():
-    assert settings.load(None, "/nonexistent/machine.toml").value("api.list_refresh") == 10
+    assert settings.load(None, "/nonexistent/machine.toml", shipped=shipped.DIR).value("api.list_refresh") == 10
 
 
 def rows_of(found, machine):

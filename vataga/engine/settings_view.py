@@ -1,6 +1,7 @@
 """The settings as the UI reads them (`GET /api/settings`): every leaf of the merge with its layer and the value it hides, the tables
 the owner may add entries to, the state of each provider and the pick of each role. Nothing a secret key holds leaves this module:
 `secret` says which values those are, `redact` takes any string that quotes one out of an answer."""
+from .. import shipped
 import hashlib
 import json
 import re
@@ -301,7 +302,7 @@ def _merges(base, names, machine_path, text):
     """`{repository: its merge}`; a repository without a file of its own in the settings repository has the layers of `base`,
     which is not merged again for it."""
     own = None if base.repo is None else base.repo / settings.REPOSITORY_FOLDER
-    return {name: settings.load(name, machine_path, text) if own is not None and (own / f"{name}.toml").is_file() else base
+    return {name: settings.load(name, machine_path, text, shipped=shipped.DIR) if own is not None and (own / f"{name}.toml").is_file() else base
             for name in names}
 
 
@@ -321,7 +322,7 @@ def view(machine_path, repository, listener, now_=None, section=None, state=None
         raise UnknownSection(f"unknown section {section!r}")
     now_ = now_ or providers.now()
     text, version = machine_file.read(settings.engine_file(machine_path))
-    base = settings.load(None, machine_path, text)
+    base = settings.load(None, machine_path, text, shipped=shipped.DIR)
     names = base.names("repositories")
     if repository is not None and repository not in names:
         raise UnknownRepository(f"unknown repository {repository!r}")

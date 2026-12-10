@@ -4,6 +4,7 @@ reconnect against the public listener, and writes each result into the DOM. Skip
 
 Run: `python3 -m pytest -q tests/live/test_cross_origin_browser.py` (stdlib and a system `chromium` or `google-chrome`).
 """
+from vataga import shipped
 import json
 import shutil
 import socket
@@ -83,7 +84,7 @@ def test_the_browser_gets_through_cors(tmp_path, monkeypatch):
     (tmp_path / "engine.toml").write_text(
         f'[api]\ntoken_file = "{tmp_path / "api.token"}"\nport = {free_port()}\npublic_port = {api_port}\n'
         f'[telegram]\ntoken_file = "{tmp_path / "bot.token"}"\nowners = [42]\n[web]\norigin = "http://127.0.0.1:{page.server_address[1]}"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     server = api.Server(SimpleNamespace(), loaded, ports=(0, api_port), log=events.Log(tmp_path / "events", 100))
 
     def stream(server, query, headers, body):

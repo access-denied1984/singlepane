@@ -1,6 +1,7 @@
 """`merge locally` (vataga/engine/run.py, C5): the checked head becomes a merge commit on the target, a compare-and-swap of the ref,
 on temporary git repositories (a clone with a bare `origin`); nothing leaves the temp directory. The code host raises on whatever the
 workflow must not ask it."""
+from vataga import shipped
 import subprocess
 import threading
 import time
@@ -53,7 +54,7 @@ def build(tmp_path, monkeypatch, world, repository="", daemon=""):
     repo, origin, git = world
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(TEXT.format(repository=repository, daemon=daemon))
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     folder = Path(git.prepare(base.Task(7, "calc: add power", "open", "ready"), "master", "local", False))
     commit(folder, "feature.txt", "feature\n")
     engine = run.Engine(loaded, base.REPOSITORY, base.Tracker(base.World(tmp_path)), Host(git), git, base.Agent(base.World(tmp_path), {}),
@@ -378,7 +379,7 @@ def build_push(tmp_path, monkeypatch, world, repository="merge_via = \"push\"\n"
     sh(repo, "push", "origin", "master")
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\nbase = "master"\n{repository}')
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     folder = Path(git.prepare(base.Task(7, "calc: add power", "open", "ready"), "master", "remote", False))
     commit(folder, "feature.txt", "feature\n")
     sh(folder, "push", "origin", BRANCH)
@@ -576,7 +577,7 @@ def local(tmp_path, monkeypatch, world, repository='check = "true"', script=None
     repo, origin, git = world
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(text.format(repository=repository))
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     outside = base.World(tmp_path)
     git = Recording(git)
     engine = run.Engine(loaded, base.REPOSITORY, base.Tracker(outside), Raising(), git, Writer(outside, script or SCRIPT),
@@ -760,7 +761,7 @@ def test_the_scheme_runs_a_stale_setup_again_and_nothing_else(tmp_path, monkeypa
         marker(engine).unlink()                                    # the worktree was recreated
     else:
         (tmp_path / "engine.toml").write_text(LOCAL.format(repository=f'check = "true"\nsetup = "echo x >> {tmp_path}/runs.txt; true"'))
-        engine.loaded = settings.load("demo", tmp_path / "machine.toml")
+        engine.loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     again = named(drive_until(engine, ("setup", "ok")))
     assert again == [("setup", "started"), ("setup", "ok")] and runs(tmp_path) == 2
     assert lstep(engine).decision == Wait("owner yes on merge")
@@ -788,7 +789,7 @@ def test_the_scheme_settles_a_setup_found_running_without_a_second_run(tmp_path,
 def decided(tmp_path, journal, **facts):
     """What the shipped scheme decides for a repository whose `setup` has not run in the worktree."""
     (tmp_path / "machine.toml").write_text("")
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     scheme = loaded.scheme("demo", "task local")
     found = Facts(**{"task": None, "head": "h", "base": "master", "pr": None, "checks": "none", "closed": False, "no_setup": False, "setup_mark": "", **facts})
     return run.SchemeFlow(scheme, settings.SettingsLive(loaded, "demo"), False).decisions(found, journal)

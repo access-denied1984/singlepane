@@ -2,6 +2,7 @@
 
 The outside is the fakes of test_run.py; the journal is a real one in a temporary folder.
 """
+from vataga import shipped
 import importlib.util
 import json
 import sys
@@ -175,7 +176,7 @@ def test_stop_ends_any_ask_and_cleans_up(tmp_path):
 def test_the_actions_every_entry_gets_are_a_setting(tmp_path):
     world, agent, engine = failed_worker(tmp_path)
     assert LOADED.value("inbox.actions") == ["retry", "stop", "repin"]
-    engine.loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    engine.loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     engine.loaded.values["inbox.actions"] = (["stop"], "machine")
     assert inbox.find(engine, TASK).options == ["stop"]
     with pytest.raises(inbox.AnswerError):
@@ -214,7 +215,7 @@ def test_the_commands_are_wired(tmp_path, monkeypatch, capsys):
     world, agent, engine = at_round_limit(tmp_path)
     monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
     monkeypatch.setattr(cli.settings if hasattr(cli, "settings") else __import__("vataga.engine.settings", fromlist=["x"]),
-                        "load", lambda repository, config=None: LOADED)
+                        "load", lambda repository, config=None, **kw: LOADED)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr("vataga.engine.journal.state_root", lambda: tmp_path / "state")
     assert cli.main(["engine", "inbox"]) == 0
@@ -255,7 +256,7 @@ def ask_data(**changes):
 
 
 def loaded_with(**values):
-    found = settings.load(None, machine_file="/nonexistent/machine.toml")
+    found = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     for key, value in values.items():
         found.values[key.replace("__", ".")] = (value, "machine")
     return found

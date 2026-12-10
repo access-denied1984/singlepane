@@ -1,4 +1,5 @@
 """The target branch of a repository and every remote contact are settings (vataga/engine/targets.py, C1)."""
+from vataga import shipped
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -88,7 +89,7 @@ def test_a_commit_date_alone_picks_the_newest_commit():
 def loaded_with(tmp_path, monkeypatch, text):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(text)
-    return settings.load("demo", tmp_path / "machine.toml")
+    return settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_shipped_values_keep_todays_behaviour(tmp_path, monkeypatch):

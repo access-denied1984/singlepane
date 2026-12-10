@@ -1,4 +1,5 @@
 """`PUT /api/settings` and the role instruction routes over real HTTP: the machine's engine.toml is the only file the UI writes."""
+from vataga import shipped
 import hashlib
 import json
 import logging
@@ -16,11 +17,11 @@ from vataga.engine import agents, api, events, machine_file, settings, settings_
 class FakeDaemon:
     def __init__(self, machine):
         self.machine_file, self.state, self.reloads = machine, machine.parent / "state", []
-        self.loaded = settings.load(None, machine)
+        self.loaded = settings.load(None, machine, shipped=shipped.DIR)
 
     def reload(self, force=False):
         self.reloads.append(force)
-        self.loaded = settings.load(None, self.machine_file)
+        self.loaded = settings.load(None, self.machine_file, shipped=shipped.DIR)
 
     def engines(self):
         return {}
@@ -259,7 +260,7 @@ def save(server, folder, text, version=None, name="pr reviewer", listener="local
 def test_get_instruction_reads_the_shipped_text(server, roled):
     status, answer = ask(server, "GET", instruction_url())
     assert status == 200 and answer["role"] == "pr reviewer" and answer["instruction"] == "roles/pr-reviewer.md"
-    assert answer["text"] == (Path(settings.SHIPPED_ROLES) / "roles" / "pr-reviewer.md").read_text()
+    assert answer["text"] == (shipped.DIR / "roles" / "pr-reviewer.md").read_text()
     assert answer["version"].startswith(engine_version(roled) + ".")
 
 
@@ -381,7 +382,7 @@ def test_the_role_name_is_percent_decoded(server, roled):
 
 def env_loaded(folder, entries):
     (folder / "engine.toml").write_text("[agents.claude.env]\n" + entries)
-    return settings.load(None, folder / "machine.toml")
+    return settings.load(None, folder / "machine.toml", shipped=shipped.DIR)
 
 
 def test_the_ui_shows_and_sets_reference_env_values(server, folder):
@@ -414,7 +415,7 @@ def test_agent_env_missing_variable_names_the_key(folder, monkeypatch):
 # ---- check_edit --------------------------------------------------------------------------------------------------------
 
 def test_check_edit_raises_the_refusals(folder):
-    loaded = settings.load(None, folder / "machine.toml")
+    loaded = settings.load(None, folder / "machine.toml", shipped=shipped.DIR)
     context = settings_view.Context("public", loaded)
     with pytest.raises(settings_view.Refused) as error:
         settings_view.check_edit(context, {"api.port": 1}, [])
@@ -474,7 +475,7 @@ def test_an_invalid_scheme_put_is_refused_with_path_key_and_repository_and_the_f
 
 
 def test_the_other_readonly_patterns_still_hold(server, folder):
-    readonly = settings.load(None, folder / "machine.toml").value("web.public_readonly")
+    readonly = settings.load(None, folder / "machine.toml", shipped=shipped.DIR).value("web.public_readonly")
     assert not [p for p in readonly if p.startswith(("workflows", "repositories.*.workflows"))]
     (folder / "engine.toml").write_text(engine_text(folder) + '\n[repositories."o/r"]\npath = "/x"\n')
     assert put(server, folder, {'repositories."o/r".check': "make"}, listener="public")[0] == 403

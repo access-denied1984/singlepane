@@ -4,6 +4,7 @@
 Misbehaving adapters are the example wrapped in a few lines of JavaScript: it answers its `hello` and then, once (a marker file
 keeps the second process well-behaved), does what the test wants instead of answering.
 """
+from vataga import shipped
 import json
 import shutil
 import subprocess
@@ -56,7 +57,7 @@ class Setup:
 
     def load(self):
         (self.root / "engine.toml").write_text(self.toml())
-        return settings.load("demo", self.root / "machine.toml")
+        return settings.load("demo", self.root / "machine.toml", shipped=shipped.DIR)
 
     def tasks(self):
         return {one["number"]: one for one in json.loads(self.data.read_text())["tasks"]}
@@ -258,7 +259,7 @@ def test_bridge_add_blocker_round_trip(setup):
 def test_set_status_sends_the_resolved_status_and_the_proxy_exposes_the_statuses(setup):
     text = setup.toml().replace('taken = "taken"', 'taken = "In progress"')
     (setup.root / "engine.toml").write_text(text)
-    tracker = trackers.connect_tracker(settings.load("demo", setup.root / "machine.toml"), "demo")
+    tracker = trackers.connect_tracker(settings.load("demo", setup.root / "machine.toml", shipped=shipped.DIR), "demo")
     assert tracker.statuses == {"queue": "queue", "taken": "In progress", "done": "done"}
     tracker.set_status(1, "taken")
     assert setup.tasks()[1]["status"] == "In progress"

@@ -1,4 +1,5 @@
 """The Tailscale Funnel: the command lines and the reconcile on daemon start."""
+from vataga import shipped
 from types import SimpleNamespace
 
 import pytest
@@ -9,12 +10,12 @@ from vataga.engine import funnel, settings
 @pytest.fixture
 def loaded(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def enable(tmp_path, value):
     (tmp_path / "engine.toml").write_text(f"[funnel]\nenabled = {value}\nport = 9443\n[api]\npublic_port = 9000\n")
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_argv_lists(loaded):
@@ -51,13 +52,13 @@ def test_funnel_keys_are_machine_layer_only(tmp_path, monkeypatch):
     (repo / "engine" / "acme.toml").write_text("[funnel]\nenabled = true\n")
     (tmp_path / "machine.toml").write_text(f'config_repo = "{repo}"\n')
     with pytest.raises(settings.SettingsError, match="funnel.enabled"):
-        settings.load("acme", machine_file=tmp_path / "machine.toml")
+        settings.load("acme", machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_the_daemon_logs_a_failing_tailscale_and_goes_on(tmp_path):
     from vataga.engine import daemon
     logged = []
-    found = SimpleNamespace(loaded=settings.load(None, machine_file=tmp_path / "machine.toml"), log=logged.append,
+    found = SimpleNamespace(loaded=settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR), log=logged.append,
                             funnel_run=lambda command: SimpleNamespace(returncode=1, stderr="not logged in", stdout=""))
     daemon.Daemon.reconcile_funnel(found)
     assert logged and "not logged in" in logged[0]

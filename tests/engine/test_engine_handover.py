@@ -1,5 +1,6 @@
 """The engine's side of the handover: it serves only a repository with `engine = "new"`; and the forbidden-words check of
 every outside write of a repository with `public = true` (vataga/engine/guard.py)."""
+from vataga import shipped
 import importlib.util
 import subprocess
 import sys
@@ -32,14 +33,14 @@ def machine(tmp_path, text):
 # ---- the setting
 
 def test_engine_new_is_a_machine_key_and_public_a_repository_key(tmp_path):
-    loaded = settings.load("demo", machine(tmp_path, '[repositories.demo]\nengine = "new"\npublic = true\n'))
+    loaded = settings.load("demo", machine(tmp_path, '[repositories.demo]\nengine = "new"\npublic = true\n'), shipped=shipped.DIR)
     assert settings.handed_over(loaded, "demo") and loaded.value("repositories.demo.public") is True
     assert not settings.handed_over(loaded, "other")
 
 
 def test_engine_accepts_only_new(tmp_path):
     with pytest.raises(settings.SettingsError, match="repositories.demo.engine"):
-        settings.load("demo", machine(tmp_path, '[repositories.demo]\nengine = "old"\n'))
+        settings.load("demo", machine(tmp_path, '[repositories.demo]\nengine = "old"\n'), shipped=shipped.DIR)
 
 
 def test_engine_is_refused_in_the_settings_repository(tmp_path, monkeypatch):
@@ -49,13 +50,13 @@ def test_engine_is_refused_in_the_settings_repository(tmp_path, monkeypatch):
     (tmp_path / "machine.toml").write_text("")
     monkeypatch.setenv(settings.ENV_CONFIG, str(repo))
     with pytest.raises(settings.SettingsError, match="engine"):
-        settings.load("demo", tmp_path / "machine.toml")
+        settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 # ---- the refusal
 
 def test_the_engine_refuses_a_repository_not_handed_over(tmp_path):
-    loaded = settings.load("demo", machine(tmp_path, '[repositories.demo]\ntracker = "github:a/demo"\n'))
+    loaded = settings.load("demo", machine(tmp_path, '[repositories.demo]\ntracker = "github:a/demo"\n'), shipped=shipped.DIR)
     with pytest.raises(settings.NotHandedOver, match="demo"):
         run.connect(loaded, "demo")
 

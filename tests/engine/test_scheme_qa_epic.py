@@ -1,4 +1,5 @@
 """Role `qa` in the shipped schemes `epic` and `epic local` (defaults.toml): where the gate sends an epic, and how a failure becomes tasks."""
+from vataga import shipped
 import pytest
 
 from vataga.engine import interpret, scheme_check, settings
@@ -15,7 +16,7 @@ READY = dict(members_open=(11,), members_in=(11,))
 
 
 def loaded(text=""):
-    got = settings.load(None, machine_text=text)
+    got = settings.load(None, machine_text=text, shipped=shipped.DIR)
     return got, settings.SettingsLive(got, "")
 
 

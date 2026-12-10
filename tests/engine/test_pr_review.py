@@ -1,4 +1,5 @@
 """`pr review` (C11, C13): the source `PRs to review` and the facts of a PR somebody else wrote."""
+from vataga import shipped
 import subprocess
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def engine_of(tmp_path, host, text=""):
     folder = tmp_path / "machine"
     folder.mkdir(parents=True)
     (folder / "engine.toml").write_text(text)
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     return run.Engine(loaded, REPOSITORY, None, host, Git(), None, state=tmp_path / "state")
 
 
@@ -214,7 +215,7 @@ def machine(tmp_path, text):
     folder = tmp_path / "machine"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "engine.toml").write_text('[skills]\nadapter = "none"\n' + text)
-    return settings.load(None, machine_file=folder / "machine.toml")
+    return settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
 
 
 def build(tmp_path, script=((("draft", {"draft": DRAFT})),), text="", head=HEAD):
@@ -372,7 +373,7 @@ def test_a_closed_pr_is_not_reviewed_and_nothing_is_posted(tmp_path):
 
 
 def test_the_shipped_workflow_and_role_are_in_the_settings():
-    loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"))
+    loaded = settings.load(None, machine_file=Path("/nonexistent/machine.toml"), shipped=shipped.DIR)
     assert loaded.is_scheme(None, "pr review") and loaded.value("workflows.pr review.start") == "review checkout"
     scheme = loaded.scheme(None, "pr review")
     assert sorted(n for n, node in scheme.nodes.items() if list(node.per) == ["head"]) == sorted(["review checkout", "pr reviewer", "owner yes on review", "post review"])

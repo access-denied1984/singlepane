@@ -1,4 +1,5 @@
 """`repositories.<r>.live_check`: the instructions, environment and roles of the live check, handed to the roles that run it."""
+from vataga import shipped
 import time
 from pathlib import Path
 
@@ -26,7 +27,7 @@ class EnvAgent(base.Agent):
 
 def machine(tmp_path, text):
     (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n' + text)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def engine(tmp_path, text, script=None):
@@ -117,7 +118,7 @@ def test_env_reference_refused(server, folder, tmp_path):        # noqa: F811
     assert put(server, folder, {f"{KEY}.env.TOKEN": "{file:~/t}"})[0] == 200
     (tmp_path / "engine.toml").write_text(f'[{KEY}.env]\nTOKEN = "{{env:HOME}}"\n')
     with pytest.raises(settings.SettingsError, match="TOKEN"):
-        settings.load(None, machine_file=tmp_path / "machine.toml")
+        settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_public_cannot_set_live_check(server, folder):          # noqa: F811

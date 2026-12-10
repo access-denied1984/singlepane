@@ -1,6 +1,8 @@
 """Engine settings: the three layers, what each layer may hold, and `vataga engine settings show`."""
+from vataga import shipped
 import json
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -38,7 +40,7 @@ class Home:
         return code, out.out, out.err
 
     def load(self, name="vataga"):
-        return settings.load(name, machine_file=self.machine)
+        return settings.load(name, machine_file=self.machine, shipped=shipped.DIR)
 
 
 OWN = ("[repository_defaults]\nworkflows = [\"own\"]\n" + schemes.minimal("own", start="worker") + """
@@ -136,7 +138,7 @@ def test_shipped_workflow_task_follows_the_epic(home):
 
 def test_no_repository_file_and_no_machine_file_is_shipped_only(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
-    loaded = settings.load("vataga", machine_file=tmp_path / "none.toml")
+    loaded = settings.load("vataga", machine_file=tmp_path / "none.toml", shipped=shipped.DIR)
     assert loaded.layer("queue.parallel") == "shipped"
 
 
@@ -231,30 +233,28 @@ def test_the_schema_file_is_the_one_the_code_describes_and_accepts_the_defaults(
     import tomllib
     on_disk = json.loads(settings.SCHEMA_FILE.read_text())
     assert on_disk == settings.schema()
-    with settings.DEFAULTS.open("rb") as handle:
+    with (shipped.DIR / "defaults.toml").open("rb") as handle:
         jsonschema.validate(tomllib.load(handle), on_disk)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"queue": {"bogus": 1}}, on_disk)
 
 
 def test_the_engine_package_holds_no_shipped_data():
-    from vataga import shipped
     engine = Path(settings.__file__).parent
     assert not (engine / "defaults.toml").exists() and not (engine / "roles").exists()
-    assert settings.DEFAULTS.is_relative_to(shipped.DIR) and settings.DEFAULTS.is_file()
-    assert settings.SHIPPED_ROLES.is_relative_to(shipped.DIR)
+    assert (shipped.DIR / "defaults.toml").is_file() and (shipped.DIR / "roles").is_dir()
 
 
 def test_the_shipped_role_instructions_exist(home):
     loaded = home.load()
     for role in ("worker", "reviewer"):
-        assert settings.instruction_path(loaded.value(f"roles.{role}.instruction"), home.repo).is_file()
+        assert settings.instruction_path(loaded.value(f"roles.{role}.instruction"), home.repo, shipped=shipped.DIR).is_file()
 
 
 def test_a_repository_instruction_file_wins_over_the_shipped_one(home):
     (home.repo / "roles").mkdir()
     (home.repo / "roles" / "reviewer.md").write_text("mine")
-    assert settings.instruction_path("roles/reviewer.md", home.repo).read_text() == "mine"
+    assert settings.instruction_path("roles/reviewer.md", home.repo, shipped=shipped.DIR).read_text() == "mine"
 
 
 # role-probe reads the role and the provider from the settings
@@ -292,7 +292,7 @@ def test_probe_of_a_provider_the_settings_lack_is_refused(home, tmp_path, monkey
 
 
 def test_the_shipped_layer_names_no_private_profile():
-    text = settings.DEFAULTS.read_text()
+    text = (shipped.DIR / "defaults.toml").read_text()
     assert "personal" not in text and "claude-work" not in text
 
 
@@ -516,7 +516,7 @@ def write_repository_layer(home, name, text):
 
 def test_a_repository_named_with_a_dot_loads_with_whole_segments(home):
     home.machine_layer(DOTTED_MACHINE)
-    loaded = settings.load(None, machine_file=home.machine)
+    loaded = settings.load(None, machine_file=home.machine, shipped=shipped.DIR)
     path = f"repositories.{DOTTED}.workflows.task.edges.merge: behind.to"
     assert loaded.segments[path] == ("repositories", DOTTED, "workflows", "task", "edges", "merge: behind", "to")
     assert loaded.value(path) == "stopped" and loaded.value(f"repositories.{DOTTED}.public") is True
@@ -584,7 +584,7 @@ def test_a_repository_that_drops_a_node_a_global_edge_names_is_refused_with_its_
     assert raised.value.repository == "o/r" and raised.value.key == "to" and raised.value.path.startswith("workflows.task.edges.")
     assert "worker" in str(raised.value)
     with pytest.raises(settings.SettingsError):      # the same error without a repository layer
-        settings.load(None, machine_file=home.machine, machine_text=text)
+        settings.load(None, machine_file=home.machine, machine_text=text, shipped=shipped.DIR)
 
 
 def test_a_settings_repository_file_that_drops_a_node_is_refused_with_its_repository(home):
@@ -601,12 +601,12 @@ def test_a_valid_edit_validates(home):
 
 def test_load_reads_the_machine_text_it_is_given(home):
     home.machine_layer("[queue]\nparallel = 2\n")
-    loaded = settings.load(None, machine_file=home.machine, machine_text="[queue]\nparallel = 7\n")
+    loaded = settings.load(None, machine_file=home.machine, machine_text="[queue]\nparallel = 7\n", shipped=shipped.DIR)
     assert loaded.value("queue.parallel") == 7 and loaded.files[settings.MACHINE] == home.engine
 
 
 def test_the_defaults_carry_the_models_and_the_web_settings(home):
-    loaded = settings.load(None, machine_file=home.machine)
+    loaded = settings.load(None, machine_file=home.machine, shipped=shipped.DIR)
     assert loaded.value("providers.claude.models") == ["sonnet"] and loaded.value("providers.codex.models") == ["terra"]
     assert loaded.value("web.settings_edit") == ["local", "public"]
     readonly = loaded.value("web.public_readonly")
@@ -661,7 +661,7 @@ def test_inbox_question_defaults(home):
 
 
 def test_setup_settings_ship_a_value_and_are_machine_only(home):
-    loaded = settings.load(None, machine_file=home.machine)
+    loaded = settings.load(None, machine_file=home.machine, shipped=shipped.DIR)
     assert loaded.value("daemon.setup_timeout") == 600 and loaded.value("daemon.output_tail_lines") == 20
     assert loaded.repository_value("demo", "setup") == ""
     assert {"repositories.*.setup", "repositories.*.live_check", "repository_defaults.setup", "repository_defaults.live_check"} <= set(loaded.value("web.public_readonly"))
@@ -700,14 +700,34 @@ def test_a_scheme_condition_reads_cards_confirm(home):
 def test_an_unknown_input_stops_loading_with_the_key(tmp_path):
     (tmp_path / "engine.toml").write_text('[roles.worker]\ninputs = ["nope"]\n')
     with pytest.raises(settings.SettingsError) as error:
-        settings.load(None, machine_file=tmp_path / "machine.toml")
+        settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     assert "roles.worker.inputs" in str(error.value) and "nope" in str(error.value)
 
 
 def test_the_architect_role_is_shipped_with_its_check_and_inputs():
-    loaded = settings.load(None, Path("/nonexistent/machine.toml"))
+    loaded = settings.load(None, Path("/nonexistent/machine.toml"), shipped=shipped.DIR)
     assert loaded.value("roles.architect.instruction") == "roles/architect.md"
     assert loaded.value("roles.architect.verdicts") == ["split", "remainder", "refuse", "invalid result"]
     assert loaded.value("roles.architect.passes") == ["split", "remainder", "refuse"]
     assert (loaded.value("roles.architect.check"), loaded.value("roles.architect.inputs"), loaded.value("roles.architect.rounds")) == ("cards", ["open_cards"], 3)
     assert loaded.value("roles.architect.writes_code") is False
+
+
+def test_load_without_shipped_is_refused_naming_the_argument(home):
+    with pytest.raises(settings.SettingsError, match="pass shipped="):
+        settings.load("vataga", home.machine)
+
+
+def test_the_shipped_directory_comes_from_the_caller(home, tmp_path):
+    import shutil
+    copy = tmp_path / "shipped"
+    shutil.copytree(shipped.DIR, copy)
+    file = copy / "defaults.toml"
+    text = file.read_text()
+    original = settings.load("vataga", home.machine, shipped=shipped.DIR).value("roles.worker.rounds")
+    file.write_text(re.sub(r"(?s)(\[roles\.worker\]\n.*?\nrounds = )\d+", lambda m: m.group(1) + str(original + 7), text, count=1))
+    (copy / "roles" / "worker.md").write_text("changed worker")
+    loaded = settings.load("vataga", home.machine, shipped=copy)
+    assert loaded.value("roles.worker.rounds") == original + 7
+    path = settings.instruction_path(loaded.value("roles.worker.instruction"), home.repo, shipped=copy)
+    assert path.is_relative_to(copy) and path.read_text() == "changed worker"

@@ -1,4 +1,5 @@
 """The notify port: what is due, quiet hours, what was sent, and the daemon's pass over the open questions."""
+from vataga import shipped
 import hashlib
 import json
 from datetime import datetime
@@ -17,7 +18,7 @@ def load(tmp_path, text=""):
     machine = tmp_path / "machine.toml"
     machine.write_text("")
     (tmp_path / "engine.toml").write_text(text)
-    return settings.load(None, machine_file=machine)
+    return settings.load(None, machine_file=machine, shipped=shipped.DIR)
 
 
 def item(qid="demo#5@1", step="owner yes on merge"):

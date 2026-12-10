@@ -1,4 +1,5 @@
 """The Mini App's initData check (C4.3), against data built the way Telegram builds it with a test token."""
+from vataga import shipped
 import hashlib
 import hmac
 import json
@@ -56,7 +57,7 @@ def test_data_without_a_user_is_refused():
 
 def load(tmp_path, text):
     (tmp_path / "engine.toml").write_text(text)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_the_token_comes_from_the_token_file(tmp_path):

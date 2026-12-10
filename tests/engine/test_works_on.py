@@ -2,6 +2,7 @@
 
 The fakes are those of test_run.py; a second workflow `x` works on the registry entry `probe`, which shares the task's branch.
 """
+from vataga import shipped
 import subprocess
 import threading
 from dataclasses import replace
@@ -64,7 +65,7 @@ def world_of(tmp_path, script=None, running=0):
     folder = tmp_path / "machine"
     folder.mkdir()
     (folder / "engine.toml").write_text(PROBE)
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     world = base.World(tmp_path)
     world.removed = []
     agent = base.Agent(world, script or SCRIPT, running)
@@ -146,7 +147,7 @@ def test_a_source_that_yields_what_the_workflow_does_not_work_on_is_a_settings_e
     folder.mkdir()
     (folder / "engine.toml").write_text(PROBE.replace('starts_from = "probe list"', 'starts_from = "tracker queue"'))
     with pytest.raises(settings.SettingsError, match="starts_from.*tracker queue.*yields.*task.*probe"):
-        settings.load(None, machine_file=folder / "machine.toml")
+        settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
 
 
 def test_a_registry_name_that_does_not_exist_is_a_settings_error(tmp_path, probe):
@@ -154,7 +155,7 @@ def test_a_registry_name_that_does_not_exist_is_a_settings_error(tmp_path, probe
     folder.mkdir()
     (folder / "engine.toml").write_text(PROBE.replace('works_on = "probe"', 'works_on = "nothing"'))
     with pytest.raises(settings.SettingsError, match="works_on.*nothing"):
-        settings.load(None, machine_file=folder / "machine.toml")
+        settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
 
 
 def test_a_reference_waits_while_another_on_its_branch_has_a_role_started_and_unfinished(tmp_path, probe):
@@ -294,7 +295,7 @@ def epics_found(tmp_path, monkeypatch, workflow, epic_branch, delivered=()):
     folder.mkdir()
     (folder / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repository_defaults]\nepic_branch = {str(epic_branch).lower()}\n' + NO_BRANCH)
     world, agent, engine = base.build(tmp_path, SCRIPT)
-    engine.loaded = settings.load(None, machine_file=folder / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     monkeypatch.setattr(epics, "epic_delivered", lambda engine, epic, chosen, local: epic in delivered)
     entries = [ports.QueueEntry("task", task=engine.tracker.task(NUMBER))]
     entries += [ports.QueueEntry("epic", epic=ports.Epic(number, f"epic {number}", state, None)) for number, state in (("9", "open"), ("8", "closed"), ("7", "open"))]

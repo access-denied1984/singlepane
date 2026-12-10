@@ -1,5 +1,6 @@
 """A code host through the bridge (C3): the example adapter's host port over a local bare repository, its capabilities
 (`supports`) and the settings check that refuses a workflow the host cannot serve."""
+from vataga import shipped
 import json
 import shutil
 import subprocess
@@ -169,7 +170,7 @@ def test_code_host_unset_is_github_as_before(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text('[repositories.demo]\nengine = "new"\ntracker = "github:acme/demo"\n')
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     assert "github" in trackers.HOSTS
     host = trackers.connect_host(loaded, "demo")
     assert isinstance(host, github.GitHubCodeHost) and "post_review" in host.supports()
@@ -179,6 +180,6 @@ def test_an_unknown_code_host_is_named(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "machine.toml").write_text("")
     (tmp_path / "engine.toml").write_text('[repositories.demo]\nengine = "new"\ntracker = "github:acme/demo"\ncode_host = "nope"\n')
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     with pytest.raises(trackers.TrackerPluginError, match="nope"):
         trackers.connect_host(loaded, "demo")

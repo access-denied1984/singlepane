@@ -1,4 +1,5 @@
 """Role input blocks (`roles.<r>.inputs`): the registry, `open_cards`, and what a failed read does to a role start."""
+from vataga import shipped
 from types import SimpleNamespace
 
 from vataga.engine import findings, inputs, run, settings
@@ -9,7 +10,7 @@ from tests.engine.test_orchestrator import ANSWER, QUESTION, entries, orchestrat
 from tests.engine.test_run import TASK
 import pytest
 
-LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+LOADED = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
 CARDS = [Task(3, "Add CSV", "open", "Queue"), Task(4, "Old", "closed", None)]
 
 
@@ -44,7 +45,7 @@ def test_open_cards_lists_pending_remainders_of_the_same_epic(tmp_path):
     from tests.engine import test_run as base
     world, agent, engine = base.build(tmp_path)
     (tmp_path / "engine.toml").write_text('[repository_defaults]\nworkflows = ["task", "remainder"]\n[skills]\nadapter = "none"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     remainders.enter(engine, remainders.Remainder("Export  the list\nas CSV", 3, "E1"))
     remainders.enter(engine, remainders.Remainder("Elsewhere", 99, "E2"))
     ended, _ = remainders.enter(engine, remainders.Remainder("Done already", 3, "E1"))

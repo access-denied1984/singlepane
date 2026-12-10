@@ -1,4 +1,5 @@
 """The helpers of tests/engine/schemes.py."""
+from vataga import shipped
 import pytest
 
 from vataga.engine import scheme_check, settings
@@ -25,13 +26,13 @@ def test_linear_ends_done_and_stopped():
 
 def test_minimal_loads_through_settings(tmp_path):
     machine = tmp_path / "machine.toml"
-    loaded = settings.load(None, machine_file=machine, machine_text=schemes.minimal("tiny"))
+    loaded = settings.load(None, machine_file=machine, machine_text=schemes.minimal("tiny"), shipped=shipped.DIR)
     assert loaded.is_scheme(None, "tiny") and set(loaded.scheme(None, "tiny").nodes) == {"done"}
 
 
 def test_minimal_overrides_are_leaf_values(tmp_path):
     machine = tmp_path / "machine.toml"
-    loaded = settings.load(None, machine_file=machine, machine_text=schemes.minimal("tiny", prefix="t-", id_pattern="[0-9]+"))
+    loaded = settings.load(None, machine_file=machine, machine_text=schemes.minimal("tiny", prefix="t-", id_pattern="[0-9]+"), shipped=shipped.DIR)
     assert loaded.workflow_value(None, "tiny", "prefix") == "t-"
 
 

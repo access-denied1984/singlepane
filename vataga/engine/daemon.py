@@ -45,6 +45,7 @@ and no restart) and the daemon exits with code 75, which the unit (`RestartForce
 A task whose step fails (is refused, or raises) `daemon.failures` times in a row gets one inbox entry (`<step>: gave up`,
 options retry and stop) and no more tries; before that, a failure is tried again at the next poll, not at once.
 """
+from .. import shipped
 import fcntl
 import os
 import re
@@ -301,7 +302,7 @@ def journal_class(entries, on_end, tags):
 
 class Daemon:
     def __init__(self, machine_file, *, state=None, connect=run.connect, step=run.step, pool=None, clock=time.time,
-                 now=datetime.now, log=print, load=settings.load, checkout=None, funnel_run=funnel.execute,
+                 now=datetime.now, log=print, load=lambda *args, **kw: settings.load(*args, shipped=shipped.DIR, **kw), checkout=None, funnel_run=funnel.execute,
                  notifier=None, stats=None):
         self.machine_file, self.state, self.connect, self.step = Path(machine_file), state, connect, step
         self.pool = pool or ThreadPoolExecutor(max_workers=32)
@@ -1482,7 +1483,7 @@ def install(machine_file, directory=None):
     file = Path(directory) / UNIT if directory else unit_dir() / UNIT
     file.parent.mkdir(parents=True, exist_ok=True)
     machine_file = Path(machine_file).expanduser().resolve()
-    file.write_text(unit_text(machine_file, settings.load(None, machine_file).value("daemon.python")))
+    file.write_text(unit_text(machine_file, settings.load(None, machine_file, shipped=shipped.DIR).value("daemon.python")))
     return file
 
 

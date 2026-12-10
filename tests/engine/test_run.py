@@ -2,6 +2,7 @@
 
 Everything outside is a fake: tracker, code host, git and agent. The journal is a real one in a temporary folder.
 """
+from vataga import shipped
 import fcntl
 import json
 from types import SimpleNamespace
@@ -225,7 +226,7 @@ def no_skills_machine():
     return folder / "machine.toml"
 
 
-LOADED = settings.load(None, machine_file=no_skills_machine())
+LOADED = settings.load(None, machine_file=no_skills_machine(), shipped=shipped.DIR)
 
 
 def build(tmp_path, script=None, running=0, choose=PICK, workflow=None):
@@ -457,7 +458,7 @@ def test_a_step_kind_is_a_registry_entry(tmp_path, monkeypatch):
 
 
 def test_every_action_the_shipped_schemes_name_is_in_the_registry():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     named = {node.do or node.id for workflow in loaded.names("workflows") for node in loaded.scheme(None, workflow).nodes.values() if node.kind == "action"}
     assert named <= set(run.ACTIONS)
     assert {"set status", "branch", "merge base", "checks", "open PR", "merge", "close task", "cleanup"} <= set(run.ACTIONS)
@@ -490,7 +491,7 @@ def test_the_pr_body_carries_the_trackers_closing_reference(tmp_path):
 
 def test_the_closing_reason_is_a_setting(tmp_path, monkeypatch):
     (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n[repository_defaults]\nclose_reason = "not_planned"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     world, agent, engine = build(tmp_path, SCRIPT)
     engine.loaded = loaded
     drive(engine, 15)
@@ -575,7 +576,7 @@ def test_a_conflict_the_worker_cannot_resolve_goes_to_the_owner_at_the_conflict_
 def merging_without_the_owner(tmp_path, script=SCRIPT):
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\npath = "/x"\nmerge_without_owner = true\n')
     world, agent, engine = build(tmp_path, script)
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     return world, agent, engine
 
 
@@ -611,7 +612,7 @@ def command_engine(tmp_path, command, checks_from="command", script=None):
     (tmp_path / "engine.toml").write_text(
         f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "{checks_from}"\ncheck = {json.dumps(command)}\n')
     world, agent, engine = build(tmp_path, script or SCRIPT)
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     engine.command = CommandCheck(state=tmp_path / "commands")
     world.checks_result = "none"
     return world, agent, engine
@@ -693,7 +694,7 @@ def test_both_fails_on_the_code_hosts_failure_and_runs_the_command_otherwise(tmp
 def test_checks_from_command_with_no_command_records_none(tmp_path):
     world, agent, engine = command_engine(tmp_path, "true")
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nchecks_from = "command"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     to_checks(engine)
     outcome = engine_step(engine)
     assert outcome.result == "none"
@@ -702,7 +703,7 @@ def test_checks_from_command_with_no_command_records_none(tmp_path):
 def test_a_workflow_reads_its_own_checks_from(tmp_path):
     world, agent, engine = command_engine(tmp_path, "true")
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}.workflows.task]\nchecks_from = "command"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     assert run.checks_from(engine.loaded, REPOSITORY, "task") == "command"
     assert run.checks_from(engine.loaded, REPOSITORY, "pr review") == "codehost"
 
@@ -959,7 +960,7 @@ def test_a_round_ends_with_what_it_worked_on_and_starts_again_when_that_changed(
 def at_merge(tmp_path, toml="", script=SCRIPT):
     (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n' + toml)
     world, agent, engine = build(tmp_path, script)
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     drive(engine, 15)
     journal(tmp_path).append({"step": "owner yes on merge", "result": "yes", "head": world.remote[world.branch], "source": "owner"})
     return world, agent, engine
@@ -1147,7 +1148,7 @@ def setup_engine(tmp_path, command, script=None, extra=""):
     setting = f"setup = {json.dumps(command)}\n" if command is not None else ""
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\n{setting}{extra}')
     world, agent, engine = build(tmp_path, script or SCRIPT)
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     engine.command = CommandCheck(state=tmp_path / "commands")
     return world, agent, engine
 
@@ -1197,7 +1198,7 @@ def test_setup_replay_through_decide(tmp_path):
     assert label(engine_step(engine)) == ("setup", "started")
     assert until_setup_done(engine).result == "ok"
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{REPOSITORY}]\nsetup = "echo other"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")      # the command changed
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)      # the command changed
     assert label(engine_step(engine)) == ("setup", "started")
 
 
@@ -1251,7 +1252,7 @@ def test_setup_survives_daemon_restart(tmp_path):
 
 
 def test_setup_in_epic_workflows():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     for name in ("task local", "epic", "epic local"):
         assert loaded.scheme(None, name).nodes["setup"].do == "setup", name
     assert run.ACTIONS["setup"].kind == "command"
@@ -1302,7 +1303,7 @@ def test_setup_failure_tail(tmp_path):
     (tmp_path / "again").mkdir()
     world, agent, engine = setup_engine(tmp_path / "again", "seq 1 100; exit 3", extra="")
     (tmp_path / "again" / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[daemon]\noutput_tail_lines = 5\n[repositories.{REPOSITORY}]\nsetup = "seq 1 100; exit 3"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "again" / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "again" / "machine.toml", shipped=shipped.DIR)
     drive(engine, 3)
     until_setup_done(engine)
     assert Journal(REPOSITORY, NUMBER, tmp_path / "again" / "state").read()[-1]["data"]["tail"].splitlines() == ["96", "97", "98", "99", "100"]
@@ -1322,7 +1323,7 @@ def test_setup_timeout(tmp_path):
     import time
     world, agent, engine = setup_engine(tmp_path, "sleep 30", extra="")
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[daemon]\nsetup_timeout = 1\n[repositories.{REPOSITORY}]\nsetup = "sleep 30"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     drive(engine, 3)
     time.sleep(1.3)
     handle = [e for e in journal(tmp_path).read() if e.get("handle")][-1]["handle"]

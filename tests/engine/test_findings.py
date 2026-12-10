@@ -2,6 +2,7 @@
 
 The fakes are those of test_run.py; a finding touches no tracker: the journal is the only record.
 """
+from vataga import shipped
 import pytest
 
 from vataga import cli
@@ -39,7 +40,7 @@ def world_of(tmp_path, extra=SCHEME, workflows='"task", "finding test"'):
     folder = tmp_path / "machine"
     folder.mkdir()
     (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = [{workflows}]\n[skills]\nadapter = "none"\n{extra}')
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     world = base.World(tmp_path)
     engine = run.Engine(loaded, REPOSITORY, base.Tracker(world), base.Host(world), base.Git(world), base.Agent(world, {}),
                         state=tmp_path / "state", choose=base.PICK)
@@ -171,7 +172,7 @@ def test_a_source_that_yields_another_kind_is_refused_by_the_settings(tmp_path):
 def test_the_cli_enters_once_and_says_so(tmp_path, monkeypatch, capsys):
     engine = world_of(tmp_path)
     monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
-    monkeypatch.setattr(settings, "load", lambda repository, config: engine.loaded)
+    monkeypatch.setattr(settings, "load", lambda repository, config, **kw: engine.loaded)
     argv = ["engine", "finding", "add", REPOSITORY, RECORD["location"], "--seen", RECORD["seen"], "--why", RECORD["why"]]
     assert cli.run(["--config", str(tmp_path / "machine.toml"), *argv]) == 0
     first = capsys.readouterr().out
@@ -185,7 +186,7 @@ def test_the_cli_enters_once_and_says_so(tmp_path, monkeypatch, capsys):
 def test_the_cli_refuses_a_location_without_a_line(tmp_path, monkeypatch, capsys):
     engine = world_of(tmp_path)
     monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
-    monkeypatch.setattr(settings, "load", lambda repository, config: engine.loaded)
+    monkeypatch.setattr(settings, "load", lambda repository, config, **kw: engine.loaded)
     assert cli.run(["--config", str(tmp_path / "machine.toml"), "engine", "finding", "add", REPOSITORY, "run.py", "--seen", "x", "--why", "y"]) == 2
     assert "file:line" in capsys.readouterr().err
     assert Journal.all(engine.state) == []
@@ -250,7 +251,7 @@ def role_world(tmp_path, reviews, extra=SCHEME, workflows='"task", "finding test
     folder = tmp_path / "machine"
     folder.mkdir()
     (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = [{workflows}]\n[skills]\nadapter = "none"\n{extra}')
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     world = base.World(tmp_path)
     agent = base.Agent(world, {"worker": [("done", {})] * 3, "reviewer": list(reviews)})
     return run.Engine(loaded, REPOSITORY, base.Tracker(world), base.Host(world), base.Git(world), agent,

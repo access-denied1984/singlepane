@@ -1,5 +1,6 @@
 """The shipped workflow `epic close` (defaults.toml): an epic whose tasks merge one by one is closed when its last task is, after the walk of its QA scenarios
 on the head of the target when it has a `## QA` section; what a `pass` and a `close anyway` count for is the epic's member set."""
+from vataga import shipped
 import pytest
 
 from vataga.engine import interpret, scheme_check, settings
@@ -7,7 +8,7 @@ from vataga.engine.ports import Epic, Facts
 from tests.engine.cases import e
 
 WORKFLOW = "epic close"
-LOADED = settings.load(None, machine_text="")
+LOADED = settings.load(None, machine_text="", shipped=shipped.DIR)
 LIVE = settings.SettingsLive(LOADED, "")
 QA = "## QA\n\nScenario: the page opens\n  Then it shows\n"
 SET = "11:closed,12:closed"                 # the members of the epic when its last task is closed
@@ -51,7 +52,7 @@ def none_answer(answer, members=SET):
 
 
 def machine(text):
-    return settings.load(None, machine_text=text)
+    return settings.load(None, machine_text=text, shipped=shipped.DIR)
 
 
 # ---- an epic without QA
@@ -198,8 +199,8 @@ def test_invalid_verdict_walks_once_more_then_asks():
 
 def test_disabled_by_default():
     assert WORKFLOW not in LOADED.repository_value("demo", "workflows")
-    assert WORKFLOW not in settings.load(None, machine_text='[repositories.demo]\nbase = "master"\n').repository_value("demo", "workflows")
-    works_on = settings.load(None, machine_text="").workflow_value("demo", WORKFLOW, "works_on")
+    assert WORKFLOW not in settings.load(None, machine_text='[repositories.demo]\nbase = "master"\n', shipped=shipped.DIR).repository_value("demo", "workflows")
+    works_on = settings.load(None, machine_text="", shipped=shipped.DIR).workflow_value("demo", WORKFLOW, "works_on")
     assert works_on == "epic"
     assert LOADED.workflow_value("demo", WORKFLOW, "starts_from") == "epics"
     assert LOADED.workflow_value("demo", WORKFLOW, "needs_epic_branch", True) is False

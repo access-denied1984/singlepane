@@ -2,6 +2,7 @@
 
 The outside is the fakes of test_run.py; `hermes` is a script on PATH that logs its argv and the agent's starts, in order.
 """
+from vataga import shipped
 import copy
 import importlib.util
 import json
@@ -243,7 +244,7 @@ def test_chat_send_must_hold_its_placeholders(tmp_path):
     machine.write_text("")
     (tmp_path / "engine.toml").write_text('[agents.hermes]\nchat_send = "hermes --resume {session}"\n')
     with pytest.raises(settings.SettingsError, match="agents.hermes.chat_send.*text"):
-        settings.load(None, machine_file=machine)
+        settings.load(None, machine_file=machine, shipped=shipped.DIR)
 
 
 def test_finished_but_unrecovered_role_keeps_the_message_queued(tmp_path, hermes):

@@ -2,6 +2,7 @@
 
 The workflows are the shipped ones (defaults.toml) over the fakes of test_run.py and test_finding_workflow.py.
 """
+from vataga import shipped
 from vataga.engine import inbox, remainders, run, settings
 from vataga.engine.decisions import Ask, End, Step
 from vataga.engine.journal import Journal
@@ -20,7 +21,7 @@ def orchestrated(tmp_path, script, enabled=True):
     world, agent, engine = base.build(tmp_path, script)
     workflows = '[repository_defaults]\nworkflows = ["task", "remainder"]\n' if enabled else ""
     (tmp_path / "engine.toml").write_text(f'{workflows}[skills]\nadapter = "none"\n[repositories.demo]\npath = "/x"\n[repositories.demo.questions]\nanswered_by = "orchestrator"\n')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     return world, agent, engine
 
 
@@ -79,7 +80,7 @@ def world_of(tmp_path, architect, confirm="", epic="E1", origin=7, state_epic_cl
     folder = tmp_path / "machine"
     folder.mkdir(parents=True)
     (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = ["remainder"]\n[skills]\nadapter = "none"\n{confirm}')
-    loaded = settings.load(None, machine_file=folder / "machine.toml")
+    loaded = settings.load(None, machine_file=folder / "machine.toml", shipped=shipped.DIR)
     tracker = Tracker()
     if epic:
         tracker.epics[origin] = epic

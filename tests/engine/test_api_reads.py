@@ -1,4 +1,5 @@
 """The read endpoints and serializers of the HTTP API: /api/tasks, /api/task, /api/inbox, /api/queue."""
+from vataga import shipped
 import json
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ def test_tasks_maps_none_pr_to_null():
     assert found["ref"] == "a/b#5" and found["last_output"] == "worker: done"
 
 
-LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+LOADED = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
 
 
 def test_ref_with_slash_round_trips():
@@ -95,7 +96,7 @@ def test_a_task_reference_answers_with_its_workflow_id_and_number(tmp_path, monk
 def settings_server(tmp_path, monkeypatch, machine=""):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(machine)
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     return SimpleNamespace(daemon=SimpleNamespace(machine_file=tmp_path / "machine.toml"), loaded=loaded)
 
 

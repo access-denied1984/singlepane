@@ -1,4 +1,5 @@
 """The `command` node (vataga/engine/command_node.py): real `python -c` processes on the fakes of test_run.py."""
+from vataga import shipped
 import ast
 import json
 import os
@@ -32,7 +33,7 @@ def load(tmp_path, argv, repeat=True, extra="", other=""):
     (tmp_path / "engine.toml").write_text(
         f'[skills]\nadapter = "none"\n[repository_defaults]\nworkflows = ["cmd"]\n[repositories.{REPOSITORY}]\npath = "/x"\n'
         + table(argv, repeat, extra) + other)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def command(tmp_path, argv, **kwargs):

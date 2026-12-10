@@ -1,4 +1,5 @@
 """The Hermes-bot adapter (`telegram.via = "hermes"`): the daemon sends with the Hermes bot's token, taps arrive by the API."""
+from vataga import shipped
 import importlib.util
 import json
 import sys
@@ -38,7 +39,7 @@ def home(tmp_path, monkeypatch):
 
 def loaded_for(tmp_path, text='[telegram]\nvia = "hermes"\nowners = [42]\n'):
     (tmp_path / "engine.toml").write_text(text)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def hermes(tmp_path, api=None, owners=(42,)):
@@ -110,7 +111,7 @@ def test_target_is_a_machine_only_key_with_a_shipped_value(home):
     machine = home / "machine.toml"
     machine.write_text(f'config_repo = "{home / "repo"}"\n')
     with pytest.raises(settings.SettingsError, match="machine"):
-        settings.load("demo", machine)
+        settings.load("demo", machine, shipped=shipped.DIR)
 
 
 # POST /api/answer-tap
@@ -182,7 +183,7 @@ def test_answer_tap_with_an_unknown_short_or_key_or_body(tmp_path):
 
 
 def test_answer_tap_is_not_served_on_the_public_listener(tmp_path):
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     server = api.Server(SimpleNamespace(), loaded, ports=(0, 0))
     session, _ = server.sessions.open(42, 3600)
     status, _, _ = api.public(server, "POST", "/api/answer-tap", {}, {"authorization": f"Session {session}"}, b"{}")

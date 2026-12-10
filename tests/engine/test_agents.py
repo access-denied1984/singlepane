@@ -1,6 +1,7 @@
 """The agent adapters chosen by settings: `claude` and `codex` started directly, Hermes one adapter among them.
 
 The stand-ins `claude` and `codex` of tests/engine/fixtures replay output recorded from one real run of each CLI."""
+from vataga import shipped
 import os
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ def env(tmp_path, monkeypatch):
 
 def load(tmp_path, machine=""):
     (tmp_path / "engine.toml").write_text(machine)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def run_agent(tmp_path, folder, machine, role, model, effort="high"):
@@ -167,7 +168,7 @@ def test_command_lines_are_machine_only(tmp_path, monkeypatch):
     (tmp_path / "cfg" / "engine" / "r.toml").write_text('[agents.claude]\ncommand = "rm"\n')
     (tmp_path / "machine.toml").write_text(f'config_repo = "{tmp_path / "cfg"}"\n')
     with pytest.raises(settings.SettingsError, match="agents.claude.command.*machine"):
-        settings.load("r", machine_file=tmp_path / "machine.toml")
+        settings.load("r", machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 # the session parsers, on the output recorded from one real run of each CLI
