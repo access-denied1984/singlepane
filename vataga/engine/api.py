@@ -382,15 +382,31 @@ def get_report(server, query, headers, body):
                   daemon.epics_stored() if hasattr(daemon, "epics_stored") else {}, daemon.listed() if hasattr(daemon, "listed") else {})
 
 
-def ask_local(loaded, path):
-    """The JSON the running daemon's local listener answers to `GET path` (the bearer token of this machine); OSError when it does not."""
+class LocalRefused(OSError):
+    """The daemon answered 409 to a POST: it refused, with its reason as the message."""
+
+
+def ask_local(loaded, path, body=None):
+    """The JSON the running daemon's local listener answers to `GET path` (the bearer token of this machine); OSError when it does not.
+    With `body` (a dict) it is `POST path` of that JSON; a 409 raises `LocalRefused` with the daemon's reason."""
     import urllib.error
     import urllib.request
-    request = urllib.request.Request(f"http://{HOST}:{loaded.value('api.port')}{path}", headers={"Authorization": f"Bearer {token(loaded)}"})
+    headers = {"Authorization": f"Bearer {token(loaded)}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(f"http://{HOST}:{loaded.value('api.port')}{path}", headers=headers,
+                                     data=None if body is None else json.dumps(body).encode(), method="GET" if body is None else "POST")
     try:
         with urllib.request.urlopen(request, timeout=30) as answer:
             return json.loads(answer.read())
     except urllib.error.HTTPError as error:
+        if error.code == 409 and body is not None:
+            try:
+                reason = json.loads(error.read())["error"]
+            except (ValueError, KeyError, TypeError):
+                reason = None
+            if reason:
+                raise LocalRefused(reason) from None
         raise OSError(f"the daemon answered {error.code} to {path}") from None
     except ValueError as error:
         raise OSError(f"the daemon's answer to {path} is not JSON: {error}") from None

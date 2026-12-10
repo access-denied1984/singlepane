@@ -2102,6 +2102,77 @@ def run_engine_chat(args):
     return subprocess.run(argv, env={**os.environ, **env}, cwd=folder if folder and os.path.isdir(folder) else None).returncode
 
 
+def engines_of(args):
+    """`(loaded settings, state folder, {repository: engine})` of the machine's served repositories."""
+    from .engine import daemon, journal
+    found = daemon.Daemon(args.config, log=lambda text: print(text, file=sys.stderr))
+    return found.loaded, found.state if found.state is not None else journal.state_root(), found.engines()
+
+
+def running_refs(loaded, state, engines):
+    """The references with a started process (agent or check) not finished, whose round runs and has no stop recorded, in journal order."""
+    from .engine import refs, run
+    from .engine.inbox import last_ended
+    from .engine.journal import Journal
+    found = []
+    for repository, name in Journal.all(state):
+        engine = engines.get(repository)
+        if engine is None:
+            continue
+        try:
+            ref = refs.of_name(loaded, repository, name)
+        except ValueError:
+            continue
+        entries = Journal(repository, name, state).read()
+        live = entries[last_ended(entries) + 1:]
+        if run.runs_something(engine, ref) and run.running_handles(live) and not run.stopping_of(entries):
+            found.append(ref)
+    return found
+
+
+def run_engine_stop(args):
+    """`engine stop <reference>` / `engine stop --all`: the owner's stop of a running task, through the running daemon's local listener, else
+    `inbox.stop_task` on the state. One line per stopped reference; exit 1 naming the reference on a refusal."""
+    from .engine import api, daemon, inbox, settings
+    from .ports.tracker import TrackerError
+    if bool(args.reference) == bool(args.all):
+        print("engine: name one reference, or --all", file=sys.stderr)
+        return 2
+    code = 0
+    try:
+        if args.all:
+            loaded, state, engines = engines_of(args)
+            wanted = [(engines[ref.repository], ref) for ref in running_refs(loaded, state, engines)]
+        else:
+            engine, ref = engine_of(args)
+            if engine is None:
+                return 2
+            wanted = [(engine, ref)]
+        for engine, ref in wanted:
+            try:
+                asked = False
+                if daemon.running(engine.state):
+                    try:
+                        api.ask_local(engine.loaded, "/api/task/stop", {"ref": ref.text()})
+                        asked = True
+                    except api.LocalRefused:
+                        raise
+                    except OSError as error:
+                        print(f"engine: the daemon is running but does not answer ({error}): stopping {ref.text()} on the state",
+                              file=sys.stderr)
+                if not asked:
+                    inbox.stop_task(engine, ref)
+            except (inbox.AnswerError, api.LocalRefused) as error:
+                print(f"engine: {ref.text()}: {error}", file=sys.stderr)
+                code = 1
+                continue
+            print(f"stopped {ref.text()}")
+    except (settings.SettingsError, TrackerError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 1
+    return code
+
+
 def run_engine_daemon(args):
     """`engine daemon`: keep the queue, notice changes and move workflows on, in the foreground until stopped."""
     from .engine import daemon, settings
@@ -2350,6 +2421,8 @@ def run_engine_command(args):
             return run_engine_answer(args)
         if args.action == "repin":
             return run_engine_repin(args)
+        if args.action == "stop":
+            return run_engine_stop(args)
         if args.action == "finding":
             return run_engine_finding(args)
         if args.action == "chat":
@@ -2577,6 +2650,9 @@ def run(argv=None):
     eng_answer.add_argument("text", nargs="?", default=None, help="a text for the worker or the record")
     eng_repin = eng_actions.add_parser("repin", help="move a task that is asking to the scheme the settings hold now")
     eng_repin.add_argument("reference", metavar="REPOSITORY#TASK")
+    eng_stop = eng_actions.add_parser("stop", help="stop a task's running agent or check (or every running one with --all)")
+    eng_stop.add_argument("reference", nargs="?", default=None, metavar="REPOSITORY#TASK")
+    eng_stop.add_argument("--all", action="store_true", help="every reference with a running agent or check")
     eng_finding = eng_actions.add_parser("finding", help="findings: add one (`finding add`), entered once; the workflow of the settings starts on it")
     eng_finding.add_argument("finding_action", choices=["add"])
     eng_finding.add_argument("repository")
