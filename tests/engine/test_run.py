@@ -1411,3 +1411,35 @@ def test_changed_is_unrouted_owner_question_in_shipped_task(tmp_path):
     agent.effects["reviewer"] = lambda folder, world: (Path(folder) / "notes.txt").write_text("x\n")
     until_reviewer_result(engine)
     assert engine_step(engine).decision == Ask("reviewer", {})
+
+
+def test_started_entry_names_the_matched_rules(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT, choose=lambda role, loaded, now: providers.Pick("claude:sonnet", ("night",)))
+    drive(engine, 5)
+    worker = [e for e in journal(tmp_path).read() if e.get("started") == "worker" and e.get("runs") == "agent"]
+    assert worker[0]["rules"] == ["night"]
+    assert all("rules" not in e for e in journal(tmp_path).read() if e.get("started") and e.get("runs") != "agent")
+
+
+def test_started_entry_has_no_rules_key_without_a_match(tmp_path):
+    world, agent, engine = build(tmp_path, SCRIPT)
+    drive(engine, 5)
+    assert any(e.get("runs") == "agent" for e in journal(tmp_path).read())
+    assert all("rules" not in e for e in journal(tmp_path).read() if e.get("started"))
+
+
+def test_a_started_agent_keeps_its_model_when_rules_change(tmp_path):
+    calls, models = [], iter(["claude:sonnet", "codex:terra", "codex:terra"])
+
+    def spy(role, loaded, now):
+        calls.append(role)
+        return providers.Pick(next(models), ("r",))
+    world, agent, engine = build(tmp_path, SCRIPT, running=2, choose=spy)
+    drive(engine, 3)
+    engine_step(engine)                                  # the worker starts
+    assert calls == ["worker"]
+    engine_step(engine)                                  # still running: no new choice
+    assert calls == ["worker"] and [m["model"] for m in agent.started] == ["claude:sonnet"]
+    for _ in range(6):
+        engine_step(engine)
+    assert agent.started[1]["model"] == "codex:terra"

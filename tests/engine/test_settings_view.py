@@ -219,3 +219,21 @@ def test_a_repository_adds_its_layer(tmp_path, monkeypatch):
 def test_an_unknown_repository_is_refused(tmp_path):
     with pytest.raises(settings_view.UnknownRepository):
         make(tmp_path, repository="nope/x")
+
+
+def test_settings_api_role_has_rules_and_notes(tmp_path):
+    rules = ('[model_rules.night]\nwhen = "has_reading(\'claude\') && used(\'claude\', \'week\') < 50"\n'
+             'action = "prepend"\nmodels = ["codex:terra"]\n'
+             '[model_rules.cold]\nwhen = "used(\'nobody\', \'week\') > 5"\naction = "remove"\nmodels = ["codex:terra"]\n'
+             '[providers.nobody]\nkind = "api_key"\nbudget = 1\nspent = 0\n')
+    found = make(tmp_path, rules)          # the api_contract fixture validates the answer against api.schema.json
+    worker = role(found, "worker")
+    assert worker["rules"] == ["night"] and worker["picks"] == "codex:terra"
+    assert any("nobody" in note for note in worker["notes"])
+
+
+def test_without_rules_the_role_entry_only_gains_empty_rules_and_notes(tmp_path):
+    found = make(tmp_path)
+    for entry in found["roles"]:
+        assert entry["rules"] == [] and entry["notes"] == []
+        assert set(entry) == {"name", "models", "picks", "waits_until", "error", "rules", "notes"}

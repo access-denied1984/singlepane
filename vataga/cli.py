@@ -2357,7 +2357,8 @@ def run_engine_command(args):
         if args.action == "providers":
             from .engine import providers
             loaded = settings.load(args.repository, args.config, shipped=shipped.DIR)
-            return providers.report([args.role] if args.role else loaded.names("roles"), loaded)
+            from .engine.journal import state_root
+            return providers.report([args.role] if args.role else loaded.names("roles"), loaded, state=state_root())
         if args.action == "settings":
             print("\n".join(settings.load(args.repository, args.config, shipped=shipped.DIR).lines()))
             return 0
