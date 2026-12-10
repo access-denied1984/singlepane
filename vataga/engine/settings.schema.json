@@ -1299,7 +1299,9 @@
               "replace",
               "prepend",
               "append",
-              "remove"
+              "remove",
+              "order",
+              "share"
             ]
           },
           "models": {
@@ -1310,6 +1312,29 @@
               "minLength": 1
             },
             "description": "The `provider:model` entries the action works on."
+          },
+          "by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "direction": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "weights": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "window_hours": {
+            "type": "integer",
+            "minimum": 1
           },
           "order": {
             "type": "integer"

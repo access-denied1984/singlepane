@@ -50,6 +50,15 @@ def rule(body, name="r"):
     ('action = "remove"\nmodels = ["alpha:x"]\nwhen = "hour"', "model_rules.r.when", "bool"),
     ('action = "remove"\nmodels = ["alpha:x"]\nwhen = "checks == \'pass\'"', "model_rules.r.when", "checks"),
     ('action = "remove"\nmodels = ["alpha:x"]\nwhen = "used_min(\'nogroup\', \'week\') > 1"', "model_rules.r.when", "nogroup"),
+    ('action = "order"', "model_rules.r.action", "by"),
+    ('action = "order"\nby = "used"', "model_rules.r.by", "used"),
+    ('action = "order"\nby = "started"', "model_rules.r.by", "started"),
+    ('action = "order"\nby = "ghost"', "model_rules.r.by", "ghost"),
+    ('action = "order"\nby = "running"\ndirection = "sideways"', "model_rules.r.direction", "asc, desc"),
+    ('action = "share"', "model_rules.r.action", "weights"),
+    ('action = "share"\nweights = { alpha = 0 }', "model_rules.r.weights.alpha", "alpha"),
+    ('action = "share"\nweights = { ghost = 1 }', "model_rules.r.weights.ghost", "ghost"),
+    ('action = "share"\nweights = { alpha = 1 }\nwindow_hours = 0', "model_rules.r.window_hours", "window_hours"),
 ])
 def test_a_rule_is_refused(tmp_path, body, path, word):
     refused(tmp_path, rule(body), path, word)
@@ -101,3 +110,12 @@ def test_a_rules_table_matches_the_schema_file():
     import json
     assert json.loads(settings.SCHEMA_FILE.read_text()) == settings.schema()
     assert "model_rules" in settings.schema()["properties"] and "provider_groups" in settings.schema()["properties"]
+
+
+def test_order_and_share_rules_load(tmp_path):
+    loaded = load(tmp_path, rule('action = "order"\nby = "running"\ndirection = "desc"', "o")
+                  + rule('action = "share"\nweights = { alpha = 3, gamma = 1 }\nwindow_hours = 6', "s"))
+    found = {r.name: r for r in model_rules.rules(loaded)}
+    assert (found["o"].by, found["o"].direction) == ("running", "desc")
+    assert dict(found["s"].weights) == {"alpha": 3, "gamma": 1} and found["s"].window_hours == 6
+    assert found["o"].window_hours == 24 and found["o"].direction == "desc" and found["s"].direction == "asc"

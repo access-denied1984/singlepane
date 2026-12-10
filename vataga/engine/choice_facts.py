@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import timezone
 from typing import Callable
 
-from . import cel, providers
+from . import cel, model_use, providers
 from .fact_registry import Cost
 
 WINDOWS = ("five_hour", "week")
@@ -66,10 +66,11 @@ class ChoiceFact:
     args: tuple                     # kinds: "provider" | "group" | "window" | "int"
     read: Callable                  # (recorded, *args) -> value | None
     cost: Cost = Cost()
+    rooted: bool = False            # `read` also takes `root=`: the state root the journals are under
 
 
-def _fact(name, type, args, read, cost=Cost()):
-    return name, ChoiceFact(name, type, args, read, cost)
+def _fact(name, type, args, read, cost=Cost(), rooted=False):
+    return name, ChoiceFact(name, type, args, read, cost, rooted)
 
 
 CHOICE_FACTS = dict([
@@ -85,6 +86,10 @@ CHOICE_FACTS = dict([
     _fact("on_credits", "bool", ("provider",), _on_credits),
     _fact("credits_allowed", "bool", ("provider",),
           lambda recorded, provider: recorded.loaded.value(f"providers.{provider}.credits") == "allow"),
+    _fact("started", "int", ("provider", "int"), lambda recorded, provider, hours, root=None: model_use.started(root, provider, hours, recorded.now_)
+          if root is not None else 0, Cost(rate="per_decision"), rooted=True),
+    _fact("running", "int", ("provider",), lambda recorded, provider, root=None: model_use.running(root, provider) if root is not None else 0,
+          Cost(rate="per_decision"), rooted=True),
 ])
 
 
@@ -140,4 +145,5 @@ class ChoiceEnv:
         return CHOICE_FACTS[parts[0]].read(self.recorded)
 
     def call(self, name, args):
-        return CHOICE_FACTS[name].read(self.recorded, *args)
+        found = CHOICE_FACTS[name]
+        return found.read(self.recorded, *args, **({"root": self.state_root} if found.rooted else {}))

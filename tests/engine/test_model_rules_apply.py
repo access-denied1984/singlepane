@@ -224,3 +224,71 @@ def test_a_reader_is_never_run_by_a_rule(tmp_path):
                   + rule('action = "remove"\nmodels = ["claude:sonnet"]\nwhen = "used(\'codex\', \'week\') > 1"'))
     assert plan(loaded).models == ["claude:sonnet"]
     assert providers.choose("worker", loaded, NOW, readers(claude=windows(0, 0), codex=forbidden)).model == "claude:sonnet"
+
+
+# --- order and share ------------------------------------------------------------------------------------------------------------
+
+class Facts:
+    """An `env` answering `call` from a table: {(name, args): value}; anything else is 0."""
+
+    def __init__(self, table):
+        self.table, self.asked = table, []
+
+    def call(self, name, args):
+        self.asked.append((name, args))
+        return self.table.get((name, args), 0)
+
+
+def run(rule_, models, table):
+    return model_rules.APPLY[rule_.action](rule_, list(models), Facts(table))
+
+
+def test_order_sorts_by_a_fact():
+    models = ["a:m", "b:m", "c:m", "a:n", "d:m"]
+    table = {("running", ("a",)): 2, ("running", ("b",)): 1, ("running", ("c",)): 2, ("running", ("d",)): None}
+    asc = Rule("r", "true", ("*",), "order", (), by="running")
+    desc = Rule("r", "true", ("*",), "order", (), by="running", direction="desc")
+    assert run(asc, models, table) == ["b:m", "a:m", "c:m", "a:n", "d:m"]
+    assert run(desc, models, table) == ["a:m", "c:m", "a:n", "b:m", "d:m"]
+
+
+def share(weights, hours=24, **kw):
+    return Rule("r", "true", ("*",), "share", (), weights=tuple(weights.items()), window_hours=hours, **kw)
+
+
+def test_share_orders_providers_by_started_over_weight():
+    table = {("started", ("a", 24)): 3, ("started", ("b", 24)): 2}
+    assert run(share({"a": 3, "b": 1}), ["b:m", "b:n", "a:m", "a:n"], table) == ["a:m", "a:n", "b:m", "b:n"]
+    assert run(share({"a": 3, "b": 1}), ["b:m", "z:m", "a:m", "b:n"], table) == ["a:m", "b:m", "b:n", "z:m"]
+    assert run(share({"a": 1, "b": 1}), ["a:m", "b:m"], {("started", ("a", 24)): 2, ("started", ("b", 24)): 2}) == ["a:m", "b:m"]
+    facts = Facts({})
+    model_rules.APPLY["share"](share({"a": 1}, hours=6), ["a:m"], facts)
+    assert facts.asked == [("started", ("a", 6))]
+
+
+def test_share_with_no_history_keeps_list_order():
+    assert run(share({"a": 3, "b": 1}), ["b:m", "a:m", "b:n"], {}) == ["b:m", "b:n", "a:m"]
+    assert run(share({"a": 3, "b": 1}), ["a:m", "b:m", "a:n"], {}) == ["a:m", "a:n", "b:m"]
+
+
+def test_every_action_has_apply():
+    assert set(model_rules.APPLY) == set(model_rules.ACTION_KEYS)
+    assert model_rules.ACTION_KEYS["order"] == ("by",) and model_rules.ACTION_KEYS["share"] == ("weights",)
+
+
+@pytest.mark.parametrize("case", CLOSED)
+def test_order_and_share_never_open_a_closed_model(tmp_path, case):
+    import json
+    from vataga.engine.journal import Journal
+    extra, closed, reading, reason = CLOSED[case]
+    state = tmp_path / "state"
+    journal = Journal("repo", "1", state)
+    journal.path.parent.mkdir(parents=True)
+    journal.path.write_text(json.dumps({"started": "worker", "runs": "agent", "model": "claude:sonnet", "at": NOW.isoformat()}) + "\n")
+    provider = closed.partition(":")[0]
+    role = f'[roles.worker]\nmodels = ["claude:sonnet", "{closed}"]\n'
+    loaded = load(tmp_path, extra + role + rule(f'action = "share"\nweights = {{ claude = 1, {provider} = 1 }}'))
+    assert plan(loaded, state=state).models == [closed, "claude:sonnet"]
+    verdicts = {v.model: v for v in providers.status("worker", loaded, NOW, reading, state=state)}
+    assert not verdicts[closed].open and reason in verdicts[closed].reason
+    assert providers.choose("worker", loaded, NOW, reading, state=state).model == "claude:sonnet"

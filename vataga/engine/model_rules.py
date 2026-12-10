@@ -3,11 +3,13 @@
 This module reads and checks the settings; a rule is refused at load through `loaded.fail(path, message)`.
 """
 from dataclasses import dataclass
+from fractions import Fraction
 
 from . import cel
 from .choice_facts import CHOICE_FACTS, ChoiceScope
 
-ACTION_KEYS = {"replace": ("models",), "prepend": ("models",), "append": ("models",), "remove": ("models",)}
+ACTION_KEYS = {"replace": ("models",), "prepend": ("models",), "append": ("models",), "remove": ("models",),
+               "order": ("by",), "share": ("weights",)}
 ANY_ROLE = "*"
 
 
@@ -33,7 +35,8 @@ def rules(loaded):
         def get(key, default=None, name=name):
             return loaded.value(f"model_rules.{name}.{key}", default)
         found.append(Rule(name, get("when", "true"), tuple(get("roles", [ANY_ROLE])), get("action"), tuple(get("models", [])),
-                          order=get("order", 0)))
+                          get("by"), get("direction", "asc"), tuple(loaded.table(f"model_rules.{name}.weights").items()),
+                          get("window_hours", 24), get("hold", 0), get("order", 0)))
     return sorted(found, key=lambda rule: (rule.order, rule.name))
 
 
@@ -65,9 +68,17 @@ def check(loaded):
         if action not in ACTION_KEYS:
             loaded.fail(f"{base}.action", f"{action!r} is not an action (known: {', '.join(ACTION_KEYS)})")
         for key in ACTION_KEYS[action]:
-            if f"{base}.{key}" not in loaded.values:
+            if f"{base}.{key}" not in loaded.values and not any(path.startswith(f"{base}.{key}.") for path in loaded.values):
                 loaded.fail(f"{base}.action", f"{action!r} needs the key {key!r}")
         _models(loaded, f"{base}.models")
+        if action == "order":
+            fact = CHOICE_FACTS.get(loaded.value(f"{base}.by"))
+            if fact is None or fact.type != "int" or fact.args != ("provider",):
+                known = [name for name, one in CHOICE_FACTS.items() if one.type == "int" and one.args == ("provider",)]
+                loaded.fail(f"{base}.by", f"{loaded.value(f'{base}.by')!r} is not an int fact of one provider (known: {', '.join(known)})")
+        for key in loaded.table(f"{base}.weights"):
+            if key not in providers:
+                loaded.fail(f"{base}.weights.{key}", f"{key!r} is not a provider (known: {', '.join(providers)})")
         for role in loaded.value(f"{base}.roles", []):
             if role != ANY_ROLE and role not in roles:
                 loaded.fail(f"{base}.roles", f"names {role!r}, which is not a role (known: {', '.join(roles)})")
@@ -93,7 +104,34 @@ def _remove(rule, models, env):
     return [model for model in models if model not in rule.models]
 
 
-APPLY = {"replace": _replace, "prepend": _prepend, "append": _append, "remove": _remove}
+def _provider(model):
+    return model.partition(":")[0]
+
+
+def _order(rule, models, env):
+    """`models` sorted by the fact `rule.by` of each model's provider (`asc` or `desc`); no value last; ties keep the list's order."""
+    values = {provider: env.call(rule.by, (provider,)) for provider in dict.fromkeys(_provider(model) for model in models)}
+    sign = -1 if rule.direction == "desc" else 1
+
+    def key(model):
+        value = values[_provider(model)]
+        return (value is None, 0 if value is None else sign * value)
+    return sorted(models, key=key)
+
+
+def _share(rule, models, env):
+    """Providers grouped in first-occurrence order, the listed ones by runs started over weight (least first, stable), the others after;
+    the models of one provider keep their order."""
+    groups = {}
+    for model in models:
+        groups.setdefault(_provider(model), []).append(model)
+    weights = dict(rule.weights)
+    ratio = {provider: Fraction(env.call("started", (provider, rule.window_hours)) or 0, weights[provider]) for provider in groups if provider in weights}
+    ordered = sorted(groups, key=lambda provider: (provider not in weights, ratio.get(provider, 0)))
+    return [model for provider in ordered for model in groups[provider]]
+
+
+APPLY = {"replace": _replace, "prepend": _prepend, "append": _append, "remove": _remove, "order": _order, "share": _share}
 
 
 @dataclass(frozen=True)
