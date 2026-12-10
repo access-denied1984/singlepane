@@ -23,6 +23,11 @@
       "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
       "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
     },
+    "POST /api/task/restart": {
+      "200": {"$ref": "#/$defs/ok"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"},
+      "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
+      "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
     "POST /api/repin": {
       "200": {
         "type": "object", "additionalProperties": false, "required": ["hash", "differs"],

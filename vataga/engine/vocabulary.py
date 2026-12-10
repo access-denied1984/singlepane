@@ -9,6 +9,7 @@ TOUCHED = "touched"      # the live fact (a call with a glob) that reads the pat
 
 OWNER_ACTIONS = ("retry", "stop")
 RETRY, STOP = OWNER_ACTIONS
+RESTART = "restart"      # the owner starts a task that ended by their stop again, from the first node: an entry `{"restart": true}`, no answer
 REPIN = "repin"      # the owner moves a task to the settings' scheme: an action of its own, no answer and no retry (it is not in OWNER_ACTIONS)
 OWNER = "owner"      # `questions.answered_by`: no role answers before the owner
 HELD = ("daemon", "guard")      # the sources of a question that stops a task's steps until the owner answers

@@ -241,6 +241,25 @@ def post_stop(server, query, headers, body):
     return 200, {"ok": True}
 
 
+def post_restart(server, query, headers, body):
+    """`POST /api/task/restart {ref}`: the owner starts a stopped task again (`inbox.restart_task`); 409 unless its last round ended by their stop."""
+    try:
+        given = json.loads(body or b"{}")
+        if not isinstance(given["ref"], str):
+            raise TypeError
+        engine, ref = locate(server, given["ref"])
+    except UnknownRepository as error:
+        return 404, {"error": str(error)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 400, {"error": "expected {ref}"}
+    try:
+        inbox.restart_task(engine, ref)
+    except inbox.AnswerError as error:
+        return 409, {"error": str(error)}
+    server.daemon.kick.set()
+    return 200, {"ok": True}
+
+
 def post_repin(server, query, headers, body):
     """`POST /api/repin {reference}`: `repin.repin` as the CLI calls it; its `{hash, differs}`, or 422 with the reason when it is refused."""
     from . import repin
@@ -803,7 +822,7 @@ ROUTES.update({("GET", "/api/roles/{name}/instruction"): get_instruction, ("PUT"
                ("DELETE", "/api/roles/{name}/instruction"): delete_instruction})
 
 
-ROUTES.update({("POST", "/api/task/stop"): post_stop, ("POST", "/api/repin"): post_repin, ("GET", "/api/providers"): get_providers, ("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
+ROUTES.update({("POST", "/api/task/stop"): post_stop, ("POST", "/api/task/restart"): post_restart, ("POST", "/api/repin"): post_repin, ("GET", "/api/providers"): get_providers, ("GET", "/api/settings"): get_settings, ("PUT", "/api/settings"): put_settings, ("POST", "/api/answer-tap"): post_answer_tap, ("GET", "/api/report"): get_report, ("POST", "/api/chat"): post_chat, ("GET", "/api/chat"): get_chat, ("PUT", "/api/queue"): put_queue, ("POST", "/api/answer"): post_answer, ("GET", "/api/tasks"): get_tasks, ("GET", "/api/task"): get_task, ("GET", "/api/inbox"): get_inbox,
                ("GET", "/api/queue"): get_queue, ("GET", "/api/look"): get_look})
 
 
