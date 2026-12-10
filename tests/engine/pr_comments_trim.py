@@ -1,5 +1,6 @@
 """A smaller `pr comments` for a test: the shipped scheme with every node but the kept ones disabled, and the edges and interrupts that
 lead to or from a disabled node (a layer changes one leaf, `disabled = true` removes an entry of a lower layer)."""
+from vataga import shipped
 from pathlib import Path
 
 from vataga.engine import settings
@@ -10,7 +11,7 @@ ENDS = ("done", "task closed")      # the end `stopped` is kept only by a caller
 def trimmed(keep=None, extra="", prefix="", drop=()):
     """The TOML of a layer: the nodes outside `keep` (and the ends) are disabled with what touches them; `extra` is appended as it is (the
     other leaves to set; `keep` is None: every node but `drop`); `prefix` is the table path of the workflow in that layer."""
-    scheme = settings.load(None, machine_file=Path("/nonexistent/machine.toml")).scheme(None, "pr comments")
+    scheme = settings.load(None, machine_file=Path("/nonexistent/machine.toml"), shipped=shipped.DIR).scheme(None, "pr comments")
     kept = set(scheme.nodes) - set(drop) if keep is None else set(keep) | set(ENDS)      # `keep`: only these; `drop`: all but these
     path = f'{prefix}workflows."pr comments"'
     out = [f'[{path}.nodes."{id}"]\ndisabled = true\n' for id in scheme.nodes if id not in kept]

@@ -1,4 +1,5 @@
 """The engine's HTTP API server: two listeners, the bearer token, the static page, the Host/Origin checks."""
+from vataga import shipped
 import json
 import stat
 import urllib.error
@@ -14,7 +15,7 @@ from vataga.engine import api, settings
 def loaded(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "state" / "api.token"}"\n')
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 @pytest.fixture
@@ -99,7 +100,7 @@ def test_ports_come_from_the_settings(loaded):
 def test_the_two_ports_must_differ(tmp_path):
     (tmp_path / "engine.toml").write_text("[api]\nport = 9000\npublic_port = 9000\n")
     with pytest.raises(settings.SettingsError, match="api.public_port"):
-        settings.load(None, machine_file=tmp_path / "machine.toml")
+        settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_bearer_over_socket(server, loaded, test_route):
@@ -122,7 +123,7 @@ def public(tmp_path, monkeypatch):
     (tmp_path / "engine.toml").write_text(
         f'[api]\ntoken_file = "{tmp_path / "state" / "api.token"}"\nsession_ttl = 60\nkeepalive = 1\nwatch_interval = 1\n'
         f'[telegram]\ntoken_file = "{tmp_path / "bot.token"}"\nowners = [42]\nmax_age = 1000\n[web]\norigin = "{ORIGIN}"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     found = api.Server(SimpleNamespace(machine_file=tmp_path / "machine.toml"), loaded, ports=(0, 0), log=events.Log(tmp_path / "events", 100))
     found.start()
     found.now = 1_800_000_000

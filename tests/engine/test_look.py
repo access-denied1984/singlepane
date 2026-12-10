@@ -1,4 +1,5 @@
 """The look settings (`look.*`), the theme and language readers and `GET /api/look`."""
+from vataga import shipped
 import json
 import logging
 import subprocess
@@ -71,21 +72,21 @@ def test_user_theme_file(server, folder):
 def test_theme_name_refused(folder, name):
     set_look(folder, f'theme = "{name}"\n')
     with pytest.raises(settings.SettingsError, match="look.theme"):
-        settings.load(None, folder / "machine.toml")
+        settings.load(None, folder / "machine.toml", shipped=shipped.DIR)
 
 
 def test_unknown_theme_refused(folder):
     set_look(folder, 'theme = "nothere"\n')
     with pytest.raises(settings.SettingsError, match="look.theme"):
-        settings.load(None, folder / "machine.toml")
+        settings.load(None, folder / "machine.toml", shipped=shipped.DIR)
 
 
 def test_font_not_in_fonts_refused(folder):
     set_look(folder, 'font = "Comic"\n')
     with pytest.raises(settings.SettingsError, match="look.font"):
-        settings.load(None, folder / "machine.toml")
+        settings.load(None, folder / "machine.toml", shipped=shipped.DIR)
     (folder / "engine.toml").write_text(f'[api]\ntoken_file = "{folder / "t"}"\n[look]\nfont = "Inter"\n')
-    assert settings.load(None, folder / "machine.toml").value("look.font") == "Inter"
+    assert settings.load(None, folder / "machine.toml", shipped=shipped.DIR).value("look.font") == "Inter"
 
 
 def test_user_strings_overlay(server, folder, caplog):
@@ -157,7 +158,7 @@ def test_user_only_language(server, folder):
 def test_language_not_listed_refused(folder):
     set_look(folder, 'language = "fr"\n')
     with pytest.raises(settings.SettingsError, match="look.language"):
-        settings.load(None, folder / "machine.toml")
+        settings.load(None, folder / "machine.toml", shipped=shipped.DIR)
 
 
 def test_look_apply_in_node():

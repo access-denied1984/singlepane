@@ -3,6 +3,7 @@
 pushed over the head of one and merged it (refused on the old head, refused with 405 while the server was still checking, then accepted).
 The one thing the sandbox cannot make is a resolved review comment (this Forgejo has no API for it): that answer is the recorded one with `resolver` set.
 """
+from vataga import shipped
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -346,7 +347,7 @@ def machine(tmp_path, monkeypatch, workflows):
         f'[repositories.demo]\nengine = "new"\ntracker = "forgejo:{REPO}"\ncode_host = "forgejo"\n'
         f'host_url = "https://forgejo.example"\ntoken_file = "{tmp_path / "token"}"\n'
         '[repositories.demo.statuses]\nqueue = "queue"\ntaken = "taken"\ndone = "done"\n')
-    return settings.load("demo", tmp_path / "machine.toml")
+    return settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_the_shipped_task_workflow_with_the_thread_wait_passes_the_settings_check(tmp_path, monkeypatch):

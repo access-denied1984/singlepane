@@ -1,4 +1,5 @@
 """The staged schemes (`tests/schemes/`) decided by the interpreter over the shipped settings."""
+from vataga import shipped as shipped_dir
 import tomllib
 from functools import lru_cache
 from pathlib import Path
@@ -37,7 +38,7 @@ class StagedLive:
 
 def shipped():
     """The settings of the shipped layer alone: no machine file, no repository."""
-    return settings.load(None, Path("/nonexistent/machine.toml"))
+    return settings.load(None, Path("/nonexistent/machine.toml"), shipped=shipped_dir.DIR)
 
 
 def live():

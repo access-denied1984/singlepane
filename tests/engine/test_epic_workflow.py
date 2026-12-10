@@ -4,6 +4,7 @@ Real git (a bare `origin` and a clone) and the shipped tables; the tracker and t
 statuses, failing reads and writes added. The epic #10 has the tasks #11, #12 (blocked by #11) and #13; they run through the member tables
 of test_epic_branch.py, the epic through the settings' own table of its workflow.
 """
+from vataga import shipped
 import subprocess
 import threading
 import time
@@ -583,7 +584,7 @@ ROAD = {"epic": ["epic branch", "merge base", "push", "checks gate", "host check
 
 
 def test_the_shipped_epic_schemes_are_complete_disabled_and_pass_the_settings_check():
-    loaded = settings.load("demo", _machine_with(None, ""))
+    loaded = settings.load("demo", _machine_with(None, ""), shipped=shipped.DIR)
     for name, base_from, fetch in (("epic", "remote", True), ("epic local", "local", False)):
         value = lambda key, default=None: loaded.workflow_value("demo", name, key, default)
         assert (value("works_on"), value("starts_from"), value("prefix"), value("base_from"), value("fetch")) == ("epic", "epics", "epic-", base_from, fetch)

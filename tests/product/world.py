@@ -1,4 +1,5 @@
 """The shared fake world: one `World` holds several tasks, their branches and PRs; `Tracker`, `Host`, `Git` and `Agent` are the fakes over it."""
+from vataga import shipped
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -159,7 +160,7 @@ def no_skills_machine():
     return folder / "machine.toml"
 
 
-LOADED = settings.load(None, machine_file=no_skills_machine())
+LOADED = settings.load(None, machine_file=no_skills_machine(), shipped=shipped.DIR)
 
 
 def build(tmp_path, verdicts=None, loaded=LOADED):

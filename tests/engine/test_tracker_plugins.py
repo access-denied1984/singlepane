@@ -4,6 +4,7 @@ by the `tracker` value of `[repositories.<name>]` and used through the engine's 
 The fake plugin is a real distribution: a temporary `dist-info` with an `entry_points.txt` on `sys.path`, found by
 `importlib.metadata` as an installed plugin is.
 """
+from vataga import shipped
 import sys
 
 import pytest
@@ -111,7 +112,7 @@ def plugin(tmp_path, monkeypatch):
 
 
 def test_a_plugin_registered_through_the_entry_point_is_found_and_used(home, plugin):
-    loaded = settings.load("outside", home)
+    loaded = settings.load("outside", home, shipped=shipped.DIR)
     tracker = trackers.connect_tracker(loaded, "outside")
     assert type(tracker).__name__ == "FakeTracker" and tracker.repository == "outside"
     assert tracker.task(5) == ports.Task(5, "fake 5", "open", "ready", "fake://5", "body")
@@ -119,37 +120,37 @@ def test_a_plugin_registered_through_the_entry_point_is_found_and_used(home, plu
 
 
 def test_the_plugin_is_found_by_the_name_before_the_colon(home, plugin):
-    assert trackers.tracker_name(settings.load("outside", home), "outside") == "fakeplug"
-    assert trackers.tracker_name(settings.load("inside", home), "inside") == "github"
+    assert trackers.tracker_name(settings.load("outside", home, shipped=shipped.DIR), "outside") == "fakeplug"
+    assert trackers.tracker_name(settings.load("inside", home, shipped=shipped.DIR), "inside") == "github"
 
 
 def test_a_github_tracker_does_not_need_a_plugin(home, monkeypatch):
     monkeypatch.setattr(github, "token_of", lambda path: "t0ken")
-    tracker = trackers.connect_tracker(settings.load("inside", home), "inside")
+    tracker = trackers.connect_tracker(settings.load("inside", home, shipped=shipped.DIR), "inside")
     assert isinstance(tracker, github.GitHubTracker) and tracker.repo == "o/r"
 
 
 def test_an_unknown_tracker_names_what_is_registered(home, plugin):
     with pytest.raises(trackers.TrackerPluginError, match=r"nosuch.*fakeplug"):
-        trackers.connect_tracker(settings.load("missing", home), "missing")
+        trackers.connect_tracker(settings.load("missing", home, shipped=shipped.DIR), "missing")
 
 
 def test_no_plugin_registered_says_so(home, tmp_path, monkeypatch):
     monkeypatch.setattr(trackers, "entry_points_of", lambda: [])
     with pytest.raises(trackers.TrackerPluginError, match="none registered"):
-        trackers.connect_tracker(settings.load("missing", home), "missing")
+        trackers.connect_tracker(settings.load("missing", home, shipped=shipped.DIR), "missing")
 
 
 def test_a_plugin_that_does_not_load_is_a_plugin_error(home, tmp_path, monkeypatch):
     install(tmp_path, monkeypatch, target="fake_engine_plugin:nope")
     with pytest.raises(trackers.TrackerPluginError, match="fakeplug.*cannot be loaded"):
-        trackers.connect_tracker(settings.load("outside", home), "outside")
+        trackers.connect_tracker(settings.load("outside", home, shipped=shipped.DIR), "outside")
 
 
 def test_a_plugin_that_returns_no_tracker_is_refused(home, tmp_path, monkeypatch):
     install(tmp_path, monkeypatch, module="def connect(settings, repository):\n    return object()\n")
     with pytest.raises(trackers.TrackerPluginError, match=r"fakeplug.*task, queue, set_status, blockers, add_blocker, blocking, close, closing_reference, epic, epic_tasks, epic_of, set_epic_status, close_epic, split"):
-        trackers.connect_tracker(settings.load("outside", home), "outside")
+        trackers.connect_tracker(settings.load("outside", home, shipped=shipped.DIR), "outside")
 
 
 def test_two_plugins_with_one_name_are_refused(home, plugin, tmp_path, monkeypatch):
@@ -157,20 +158,20 @@ def test_two_plugins_with_one_name_are_refused(home, plugin, tmp_path, monkeypat
     other.mkdir()
     install(other, monkeypatch, module=PLUGIN + "\n# second\n", dist_name="other_plugin")
     with pytest.raises(trackers.TrackerPluginError, match="more than one"):
-        trackers.connect_tracker(settings.load("outside", home), "outside")
+        trackers.connect_tracker(settings.load("outside", home, shipped=shipped.DIR), "outside")
 
 
 # ---- the read-only probe
 
 def test_the_probe_reads_the_list_one_task_and_blockers_and_writes_nothing(home, plugin):
-    result = trackers.probe(settings.load("outside", home), "outside", 7)
+    result = trackers.probe(settings.load("outside", home, shipped=shipped.DIR), "outside", 7)
     assert [entry.task.number for entry in result.queue] == [1, 2]
     assert result.task.title == "fake 7" and result.blockers == [9]
     assert plugin.CALLS == [("queue",), ("task", 7), ("blockers", 7)]
 
 
 def test_the_probe_hands_the_plugin_no_way_to_write(home, plugin):
-    guard = trackers.ReadOnly(trackers.connect_tracker(settings.load("outside", home), "outside"))
+    guard = trackers.ReadOnly(trackers.connect_tracker(settings.load("outside", home, shipped=shipped.DIR), "outside"))
     with pytest.raises(trackers.TrackerPluginError, match="read-only"):
         guard.set_status(1, "taken")
     assert ("set_status", 1, "taken") not in plugin.CALLS
@@ -200,7 +201,7 @@ def test_the_engine_is_built_on_a_plugin_tracker(home, plugin, monkeypatch):
     monkeypatch.setattr(github, "slug_of", lambda loaded, repository: "o/r")
     from vataga.engine.adapters import git
     monkeypatch.setattr(git, "connect", lambda loaded, repository, host=None: object())
-    engine = engine_run.connect(settings.load("outside", home), "outside")
+    engine = engine_run.connect(settings.load("outside", home, shipped=shipped.DIR), "outside")
     assert type(engine.tracker).__name__ == "FakeTracker"
 
 
@@ -222,6 +223,6 @@ def test_the_tracker_kind_comes_from_repository_defaults_when_the_repository_set
     (config / "engine.toml").write_text('[adapters.file]\ncommand = ["node", "x.js"]\n[repository_defaults]\ntracker = "process:file"\n'
                                         '[repositories.bare]\nbase = "master"\n'
                                         '[repositories.own]\ntracker = "github:o/r"\n')
-    loaded = settings.load("bare", config / "machine.toml")
+    loaded = settings.load("bare", config / "machine.toml", shipped=shipped.DIR)
     assert trackers.tracker_name(loaded, "bare") == "process"
     assert trackers.tracker_name(loaded, "own") == "github"

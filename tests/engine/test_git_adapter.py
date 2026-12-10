@@ -1,4 +1,5 @@
 """The engine's git adapter on temporary repositories (a bare `origin` and a clone); nothing leaves the temp directory."""
+from vataga import shipped
 import subprocess
 from pathlib import Path
 
@@ -154,7 +155,7 @@ def load(tmp_path, monkeypatch, engine, machine=""):
     from vataga.engine import settings
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(machine + engine.replace("[repositories.demo]\n", ""))   # the machine layer
-    return settings.load("demo", tmp_path / "machine.toml")
+    return settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_connect_reads_path_base_root_templates_and_remote_from_settings(world, tmp_path, monkeypatch):
@@ -200,7 +201,7 @@ def test_a_bad_template_is_a_settings_error_naming_the_key(tmp_path, monkeypatch
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[repositories.demo]\n{key} = "{value}"\n')
     with pytest.raises(settings.SettingsError, match=f"repositories.demo.{key}"):
-        settings.load("demo", tmp_path / "machine.toml")
+        settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_a_bad_shipped_style_template_is_refused_in_the_repository_defaults_too(tmp_path, monkeypatch):
@@ -208,7 +209,7 @@ def test_a_bad_shipped_style_template_is_refused_in_the_repository_defaults_too(
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text('[repository_defaults]\nfolder = "same"\n')
     with pytest.raises(settings.SettingsError, match="repository_defaults.folder"):
-        settings.load("demo", tmp_path / "machine.toml")
+        settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def test_the_shipped_settings_alone_give_the_shipped_rules(world, tmp_path, monkeypatch):
@@ -217,7 +218,7 @@ def test_the_shipped_settings_alone_give_the_shipped_rules(world, tmp_path, monk
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[repositories.demo]\npath = "{world[0]}"\nbase = "master"\n'
                                           'tracker = "github:o/n"\n')
-    loaded = settings.load("demo", tmp_path / "machine.toml")
+    loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
     git = git_module.connect(loaded, "demo")
     assert git.branch(TASK) == "feat/sp-161/engine-git-adapter"
     assert git.folder(TASK).name == "sp-161" and git.remote == "origin"

@@ -2,6 +2,7 @@
 
 Outside is fakes: one world holds several tasks, their branches and PRs; the journals are real ones in a temporary folder.
 """
+from vataga import shipped
 import pytest
 
 from tests.engine.numbered import read_queue
@@ -75,7 +76,7 @@ def test_blockers_that_cannot_be_read_hold_the_task(tmp_path):
 
 def test_a_task_is_not_held_when_wait_for_blockers_is_off(tmp_path):
     (tmp_path / "engine.toml").write_text("[skills]\nadapter = \"none\"\n[repository_defaults]\nwait_for_blockers = false\n")
-    world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
+    world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR))
     assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Step("take task")
 
 
@@ -85,7 +86,7 @@ def test_the_shipped_setting_waits():
 
 def test_a_task_is_not_stacked_when_the_setting_is_off(tmp_path):
     (tmp_path / "engine.toml").write_text("[skills]\nadapter = \"none\"\n[repository_defaults]\nstack_on_blockers = false\n")
-    world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml"))
+    world, engine = build(tmp_path, loaded=settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR))
     go(engine, 1, None)
     assert run.step(engine, Ref(engine.repository, 'task', str(2), '')).decision == Step("take task")        # no stacking, so no waiting for the blocker's PR either
     assert world.prs["feat/sp-1/x"].base == "main"

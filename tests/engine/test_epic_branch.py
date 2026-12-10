@@ -3,6 +3,7 @@
 Real git (a bare `origin` and a clone); the tracker and the code host are fakes that keep one world: an epic #10 with the tasks #11, #12 (blocked
 by #11) and #13. The journals are real ones in a temporary folder. The workflows are the shipped schemes, or chains cut from them here (`schemes.cut`).
 """
+from vataga import shipped as shipped_dir
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -170,7 +171,7 @@ class Harness:
         (tmp_path / "engine.toml").write_text(text.format(more=""))
         self.tmp, self.w = tmp_path, tracker_world or Outside()
         self.host = Raising() if host_raises else Host(self.w, self.origin)
-        loaded = settings.load("demo", tmp_path / "machine.toml")
+        loaded = settings.load("demo", tmp_path / "machine.toml", shipped=shipped_dir.DIR)
         self.engine = run.Engine(loaded, "demo", Tracker(self.w), self.host, self.git, base.Agent(base.World(tmp_path), {}),
                                  state=tmp_path / "state", choose=base.PICK, workflow=flow)
         self.workflow = "task local" if "task local" in text else "task"
@@ -391,7 +392,7 @@ def test_the_shipped_task_workflow_holds_the_merge_for_threads_and_for_earlier_m
     assert shipped_flow("task").decisions(facts(earlier_members_pending=True), journal)[0] == Wait("merge gate")
     assert shipped_flow("task").decisions(facts(), journal)[0] == Step("merge")
     machine = Path(tempfile.mkdtemp(prefix="engine-test-")) / "machine.toml"
-    off = settings.load("demo", machine_file=machine, machine_text='[repositories.demo]\nmerge_waits_for_threads = false\n')
+    off = settings.load("demo", machine_file=machine, machine_text='[repositories.demo]\nmerge_waits_for_threads = false\n', shipped=shipped_dir.DIR)
     assert shipped_flow("task", off).decisions(facts(needs_work=thread), journal)[0] == Step("merge")
     assert shipped_flow("task", off).decisions(facts(earlier_members_pending=True), journal)[0] == Wait("merge gate")
 

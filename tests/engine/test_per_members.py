@@ -1,4 +1,5 @@
 """The fact and `per` kind `members`: a result counts only for the set of the epic's members it was given for (works_on.py, per.py, run.py)."""
+from vataga import shipped
 from dataclasses import replace
 
 from vataga.engine import interpret, settings, works_on
@@ -84,7 +85,7 @@ def start_role(h, per, role_result="go"):
 
 def restart(h):
     """A new daemon: nothing is kept but the state folder and the agent's own processes."""
-    h.engine = replace(h.engine, loaded=settings.load("demo", h.tmp / "machine.toml"), tracker=WideTracker(h.w),
+    h.engine = replace(h.engine, loaded=settings.load("demo", h.tmp / "machine.toml", shipped=shipped.DIR), tracker=WideTracker(h.w),
                        workflow=SchemeFlow(h.engine.workflow.scheme, None, False))
 
 

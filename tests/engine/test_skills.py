@@ -1,4 +1,5 @@
 """Skill sets: roles are told to load working practices through the `Skills` port (vataga/engine/skills.py), chosen by settings."""
+from vataga import shipped
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ def settings_with(tmp_path, extra="", installed=("test-driven-development", "sys
                                                  "verification-before-completion")):
     folder = install(tmp_path / "skills", installed)
     (tmp_path / "engine.toml").write_text(f'[skills.superpowers.claude]\ndirs = ["{folder}"]\n{extra}')
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def worker_prompt(tmp_path, loaded):
@@ -96,14 +97,14 @@ def test_where_an_agent_keeps_its_skills_is_data_of_the_adapter(tmp_path):
     codex = install(tmp_path / "codex", ["test-driven-development"])
     (tmp_path / "engine.toml").write_text(f'[skills.superpowers.hermes]\ndirs = ["{tmp_path}/hermes/*"]\n'
                                           f'[skills.superpowers.codex]\ndirs = ["{codex}"]\n')
-    port = skills.connect(settings.load(None, machine_file=tmp_path / "machine.toml"))
+    port = skills.connect(settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR))
     assert port.ready("hermes", ["systematic-debugging", "test-driven-development"]) == ["test-driven-development"]
     assert port.ready("codex", ["systematic-debugging", "test-driven-development"]) == ["systematic-debugging"]
     assert hermes.is_dir()
 
 
 def test_the_shipped_places_hold_every_agent_of_the_registry():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     from vataga.engine.agents import AGENTS
     for agent in AGENTS:
         assert loaded.value(f"skills.superpowers.{agent}.dirs")
@@ -112,7 +113,7 @@ def test_the_shipped_places_hold_every_agent_of_the_registry():
 def test_an_unknown_adapter_is_a_settings_error_listing_the_registry(tmp_path):
     (tmp_path / "engine.toml").write_text('[skills]\nadapter = "ghost"\n')
     with pytest.raises(settings.SettingsError) as error:
-        settings.load(None, machine_file=tmp_path / "machine.toml")
+        settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     assert "superpowers" in str(error.value) and "none" in str(error.value)
 
 

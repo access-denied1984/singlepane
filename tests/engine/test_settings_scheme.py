@@ -1,5 +1,6 @@
 """Settings of a scheme workflow: the `nodes`, `edges` and `interrupts` tables as keys of every layer, merged leaf by leaf, and
 checked per repository (task 26)."""
+from vataga import shipped
 import json
 from types import SimpleNamespace
 
@@ -125,7 +126,7 @@ def test_settings_view_lists_the_scheme_leaves_with_their_layer(tmp_path, monkey
 def test_the_scheme_table_overlays_the_repository_leaf_by_leaf(home):
     home.machine_layer(SCHEME + '[repositories."o/r".workflows.flowx.edges."reviewer: no_go"]\nto = "done"\n'
                        '[repositories."o/r".workflows.flowx.nodes.reviewer.join]\nof = "x"\n')
-    loaded = settings.load(None, home.machine)
+    loaded = settings.load(None, home.machine, shipped=shipped.DIR)
     plain = loaded.scheme_table(None, "flowx")
     assert plain["start"] == "worker" and plain["edges"]["reviewer: no_go"] == {"from": "reviewer", "to": "@owner", "when": "result == 'no_go'"}
     own = loaded.scheme_table("o/r", "flowx")
@@ -145,7 +146,7 @@ def test_a_workflow_without_nodes_has_no_scheme(home):
 
 def test_the_live_settings_answer_what_the_check_asks(home):
     home.machine_layer(SCHEME + '[repositories."o/r"]\nmerge_via = "push"\n')
-    loaded = settings.load(None, home.machine)
+    loaded = settings.load(None, home.machine, shipped=shipped.DIR)
     live = settings.SettingsLive(loaded, "o/r")
     assert live.passes("reviewer") == frozenset({"go"}) and live.rounds("reviewer") == 3
     assert "no_go" in live.verdicts("reviewer") and live.writes_code("worker") is True and live.writes_code("reviewer") is False

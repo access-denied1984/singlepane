@@ -1,4 +1,5 @@
 """The `{qa}` part of a role's prompt, the settings `walk.*` and the result `no scenario` (run.py, C4, C5)."""
+from vataga import shipped
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +20,7 @@ FEATURE = """Feature: power
 
 def load(tmp_path, text=""):
     (tmp_path / "engine.toml").write_text('[skills]\nadapter = "none"\n' + text)
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def feature(folder, path, tag, name):

@@ -2,6 +2,7 @@
 
 The daemon is the Machine of test_daemon.py; the API handler is called as in test_answers.py.
 """
+from vataga import shipped
 import importlib.util
 import json
 import multiprocessing
@@ -65,7 +66,7 @@ def test_put_queue_changes_only_that_key(tmp_path, monkeypatch):
     assert status == 200
     shown = api.ROUTES[("GET", "/api/queue")](server, {}, {}, b"")[1]
     assert (shown["mode"], shown["parallel"]) == ("pause", 3)
-    assert settings.load(None, machine.machine).value("queue.order") == ["acme/demo#2", "acme/demo#1"]
+    assert settings.load(None, machine.machine, shipped=shipped.DIR).value("queue.order") == ["acme/demo#2", "acme/demo#1"]
     assert "# keep it low" in machine.engine_file.read_text() and "# a comment between tables" in machine.engine_file.read_text()
 
 

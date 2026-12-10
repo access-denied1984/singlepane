@@ -1,5 +1,6 @@
 """The launcher and the systemd unit run an interpreter that is not inside a virtual environment, so removing the
 environment that ran the install does not break them (SP-384)."""
+from vataga import shipped
 import os
 import stat
 from pathlib import Path
@@ -45,7 +46,7 @@ def test_the_unit_uses_the_interpreter_named_in_settings(tmp_path):
 
 
 def test_the_setting_is_shipped_with_a_default_that_is_a_name():
-    assert settings.load(None, Path("/nonexistent/machine.toml")).value("daemon.python") == "python3"
+    assert settings.load(None, Path("/nonexistent/machine.toml"), shipped=shipped.DIR).value("daemon.python") == "python3"
 
 
 def test_doctor_flags_a_launcher_and_a_unit_whose_interpreter_is_gone(tmp_path):

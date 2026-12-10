@@ -13,7 +13,7 @@ answer. Then write the file .vataga/result.json in your working folder (create t
 
 
 def brief_text(role, loaded):
-    path = settings.instruction_path(loaded.value(f"roles.{role}.instruction"), loaded.repo)
+    path = settings.instruction_path(loaded.value(f"roles.{role}.instruction"), loaded.repo, shipped=loaded.shipped)
     return path.read_text() if path.is_file() else f"You are the {role} role."
 
 

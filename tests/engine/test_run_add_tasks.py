@@ -1,4 +1,5 @@
 """`add tasks` (vataga/engine/run.py): each finding of a role's last verdict becomes one queued sub-task of the subject."""
+from vataga import shipped
 from types import SimpleNamespace
 
 import pytest
@@ -297,7 +298,7 @@ def test_the_shipped_default_is_the_body_alone():
 @pytest.mark.parametrize("workflow", ["epic", "epic local", "epic close"])
 def test_the_qa_node_of_every_epic_workflow_lists_scenario_and_step(workflow):
     from vataga.engine import settings
-    node = settings.load(None, machine_text="").scheme(None, workflow).nodes["add tasks"]
+    node = settings.load(None, machine_text="", shipped=shipped.DIR).scheme(None, workflow).nodes["add tasks"]
     assert node.args["body_fields"] == ["body", "scenario", "step"]
 
 

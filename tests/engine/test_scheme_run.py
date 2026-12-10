@@ -2,6 +2,7 @@
 
 The workflow is `probe` (tests/schemes/probe.toml), a machine-layer scheme, on the fakes of test_run.py.
 """
+from vataga import shipped
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ def load(tmp_path, text=PROBE, repository=""):
     """The settings with `text` as the scheme `probe` of the machine layer; `repository` are lines of the repository's table."""
     text = text.replace(HEADER, HEADER + 'works_on = "task"\nprefix = "p-"\nid_pattern = "[0-9]+"\n', 1)
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repository_defaults]\nworkflows = ["probe"]\n[repositories.{REPOSITORY}]\npath = "/x"\n{repository}{text}')
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def probe(tmp_path, text=PROBE, script=SCRIPT, repository=""):

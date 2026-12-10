@@ -1,4 +1,5 @@
 """`GET /api/settings` by section: the list of sections, one section on request, providers and roles from the stored readings."""
+from vataga import shipped
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -47,7 +48,7 @@ def server_of(tmp_path, machine=None, readings=()):
     state.mkdir(exist_ok=True)
     (state / "providers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in readings))
     return SimpleNamespace(daemon=SimpleNamespace(machine_file=tmp_path / "machine.toml", state=state, reload=lambda **k: None),
-                           loaded=settings.load(None, tmp_path / "machine.toml"), events=SimpleNamespace(append=lambda *a: None))
+                           loaded=settings.load(None, tmp_path / "machine.toml", shipped=shipped.DIR), events=SimpleNamespace(append=lambda *a: None))
 
 
 def get(server, query=None, path="/api/settings"):
@@ -142,7 +143,7 @@ LOCAL_ROLE = '[roles.near]\nmodels = ["local0:m", "paid0:m"]\n'
 def engine_choose(server, up, reason):
     """The engine's own choice for the role `near`: it probes the local provider and notes the check in its state."""
     found = {"local": lambda pool: endpoint.Reading(up, reason)}
-    loaded = settings.load(None, server.daemon.machine_file)
+    loaded = settings.load(None, server.daemon.machine_file, shipped=shipped.DIR)
     return providers.choose("near", loaded, providers.now(), found, state=server.daemon.state)
 
 

@@ -1,4 +1,5 @@
 """The shipped `triage` role: its entry loads and is read-only."""
+from vataga import shipped
 import tomllib
 from pathlib import Path
 
@@ -12,7 +13,7 @@ def role():
 
 
 def test_the_role_entry_loads_through_the_settings_loader():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     assert loaded.value("roles.triage.verdicts") == ["confirmed", "disproved", "escalate"]
     assert loaded.value("roles.triage.writes_code") is False
 

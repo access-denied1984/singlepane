@@ -5,6 +5,7 @@ comment that has no path and so belongs to no thread), so a reply is a review of
 the same conversation; and it has no way to resolve a comment (`POST .../issues/comments/{id}/resolve` is 404), so `resolve` is not supported.
 `StubForgejo` answers like the recorded server, with state, so that a second call can be seen to change nothing.
 """
+from vataga import shipped
 import json
 from pathlib import Path
 
@@ -214,7 +215,7 @@ def machine(tmp_path, monkeypatch, workflows, extra=""):
         f'[repositories.demo]\nengine = "new"\ntracker = "forgejo:{REPO}"\ncode_host = "forgejo"\n'
         f'host_url = "https://forgejo.example"\ntoken_file = "{tmp_path / "token"}"\n'
         '[repositories.demo.statuses]\nqueue = "queue"\ntaken = "taken"\ndone = "done"\n' + extra)
-    return settings.load("demo", tmp_path / "machine.toml")
+    return settings.load("demo", tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 @pytest.mark.parametrize("workflow", ["pr review", "pr comments"])

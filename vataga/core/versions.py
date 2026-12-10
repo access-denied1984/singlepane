@@ -17,6 +17,7 @@ process starts in between, and a process that started from the version just repl
 The venv of a version sees the site directories of the python that installed it (`adapter_sites`), so the adapters and
 the packages installed there stay discoverable after a switch.
 """
+from .. import shipped
 import fcntl
 import io
 import json
@@ -186,7 +187,7 @@ def configured_python(config=None):
     """The `daemon.python` setting of this machine, or None when the settings cannot be read."""
     from ..engine import settings
     try:
-        return settings.load(None, config).value("daemon.python")
+        return settings.load(None, config, shipped=shipped.DIR).value("daemon.python")
     except (settings.SettingsError, OSError):
         return None
 

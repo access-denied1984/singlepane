@@ -3,6 +3,7 @@
 The outside is fakes (a tracker with a task list, an agent whose processes the test ends); the steps are a script that
 writes the journal the way `run.step` does; the journal is a real one in a temporary folder.
 """
+from vataga import shipped
 import fcntl
 import json
 import itertools
@@ -308,7 +309,7 @@ def test_schedule_starts_work_only_inside_a_window(machine, hour, started):
 def test_a_schedule_window_must_be_hours_and_minutes(machine):
     machine.set('[queue]\nschedule = ["night"]\n')
     with pytest.raises(settings.SettingsError, match="schedule"):
-        settings.load(None, machine.machine)
+        settings.load(None, machine.machine, shipped=shipped.DIR)
 
 
 # ---- the changes that wake a task
@@ -579,7 +580,7 @@ def test_the_queue_lists_tasks_in_order_with_the_mode_and_parallel(machine):
 
 
 def test_the_shipped_settings_hold_every_number_the_daemon_uses():
-    loaded = settings.load(None, "/nonexistent/machine.toml")
+    loaded = settings.load(None, "/nonexistent/machine.toml", shipped=shipped.DIR)
     for key in ("daemon.poll_interval", "daemon.safety_interval", "daemon.watch_interval", "daemon.failures"):
         assert isinstance(loaded.value(key), int) and loaded.value(key) >= 1
     assert loaded.value("queue.schedule") == [] and loaded.value("queue.order") == []

@@ -1,4 +1,5 @@
 """`GET /api/settings`: the settings with their layers, redaction, the public listener's read-only keys, provider and role state."""
+from vataga import shipped
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -43,7 +44,7 @@ def section(found, path):
 def test_every_leaf_of_the_merge_appears_once_in_spec_order(tmp_path):
     found = make(tmp_path)
     paths = [s["path"] for s in found["sections"]]
-    loaded = settings.load(None, tmp_path / "machine.toml")
+    loaded = settings.load(None, tmp_path / "machine.toml", shipped=shipped.DIR)
     assert len(paths) == len(set(paths))
     assert {settings.toml_key(s) for s in loaded.segments.values()} <= set(paths)
     assert paths.index("skills.adapter") < paths.index("agent.adapter") < paths.index("api.port") < paths.index("queue.parallel")
@@ -81,7 +82,7 @@ def test_a_below_holding_a_secret_is_masked(tmp_path, monkeypatch):
     (repo / "engine" / "o").mkdir(parents=True)
     (repo / "engine" / "o" / "r.toml").write_text('[workflows.task.edges.x]\nfrom = "merge"\nto = "done"\n')
     monkeypatch.setenv("VATAGA_CONFIG", str(repo))
-    loaded = settings.load(None, tmp_path / "machine.toml")
+    loaded = settings.load(None, tmp_path / "machine.toml", shipped=shipped.DIR)
     # a secret in a lower layer: the machine layer sets a plain reference above a (hypothetical) lower secret
     assert settings_view.secret(("agents", "claude", "env", "TOKEN"), "abc123")
     masked = settings_view.mask(("agents", "claude", "env", "TOKEN"), "abc123")
@@ -97,7 +98,7 @@ def test_a_secret_never_appears_in_a_view_a_reason_or_an_error(tmp_path):
     assert provider(found, "local1")["reason"] == "***"
     assert "abc123" not in json.dumps(found)
     assert settings_view.redact({"error": "bad value abc123 here", "n": ["x", "abc123"]}, {"abc123"}) == {"error": "***", "n": ["x", "***"]}
-    loaded = settings.load(None, tmp_path / "machine.toml")
+    loaded = settings.load(None, tmp_path / "machine.toml", shipped=shipped.DIR)
     secrets = settings_view.secrets([loaded], {"providers.claude.api_key": "zzz-secret"})
     assert "abc123" in secrets and "zzz-secret" in secrets
     try:

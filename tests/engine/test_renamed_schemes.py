@@ -1,6 +1,9 @@
 """The names test (task 48d): every workflow, node, edge, interrupt and role name of the shipped schemes is replaced by a generated one,
 and a flow of each scheme runs to its end on both sets of names with the same journal shape (the same steps in the same order, names mapped).
 A literal of the engine's code that names a shipped id makes the renamed run fail; no test scans source text."""
+import shutil
+
+from vataga import shipped as shipped_dir
 import re
 import tomllib
 
@@ -13,7 +16,7 @@ QUOTED = re.compile(r"'([^']*)'")
 
 
 def shipped_table():
-    return tomllib.loads(settings.DEFAULTS.read_text(encoding="utf-8"))
+    return tomllib.loads((shipped_dir.DIR / "defaults.toml").read_text(encoding="utf-8"))
 
 
 def _condition(text, nodes, interrupts):
@@ -139,14 +142,15 @@ def loaded_with(tmp_path, monkeypatch, renamed):
     """The shipped settings, or the same with every name generated; `names` maps shipped names to the ones in use (the identity for the shipped)."""
     shipped = shipped_table()
     table, names = rename(shipped)
+    directory = shipped_dir.DIR
     if renamed:
-        file = tmp_path / "renamed-defaults.toml"
-        file.write_text(toml_text(table), encoding="utf-8")
-        monkeypatch.setattr(settings, "DEFAULTS", file)
+        directory = tmp_path / "renamed-shipped"
+        shutil.copytree(shipped_dir.DIR, directory)
+        (directory / "defaults.toml").write_text(toml_text(table), encoding="utf-8")
     else:
         names = {"workflows": {n: n for n in shipped["workflows"]}, "roles": {n: n for n in shipped["roles"]},
                  "ids": {w: {p: {i: i for i in ids} for p, ids in parts.items()} for w, parts in names["ids"].items()}}
-    return settings.load(None, machine_file=base.no_skills_machine()), names
+    return settings.load(None, machine_file=base.no_skills_machine(), shipped=directory), names
 
 
 def shipped_name(names, workflow):

@@ -2,6 +2,7 @@
 seen once, the repository's hook (`engine webhook on|off|status`) and the polling that stays as the safety pass.
 
 The payloads are the deliveries of `fixtures/github/hooks/<event>.json` (headers and payload, as GitHub sends them)."""
+from vataga import shipped
 import hashlib
 import hmac
 import json
@@ -91,7 +92,7 @@ def test_a_signature_is_the_hmac_sha256_of_the_body_with_the_secret():
 def test_the_secret_file_is_created_0600_at_first_use_and_kept(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[webhooks]\nsecret_file = "{tmp_path / "state" / "hook.secret"}"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     first = webhooks.secret(loaded)
     assert first and stat.S_IMODE((tmp_path / "state" / "hook.secret").stat().st_mode) == 0o600
     assert webhooks.secret(loaded) == first
@@ -100,7 +101,7 @@ def test_the_secret_file_is_created_0600_at_first_use_and_kept(tmp_path, monkeyp
 def test_the_webhook_settings_have_their_shipped_values(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[repositories.acme]\ntracker = "github:acme/demo"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     assert loaded.value("daemon.webhook_poll_interval") == 1800
     assert loaded.repository_value("acme", "webhooks.github") is False
     assert loaded.value("webhooks.secret_file")
@@ -217,7 +218,7 @@ def test_a_failed_read_of_the_sources_does_not_drop_the_wake_of_the_known_refere
 def listener(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n[webhooks]\nsecret_file = "{tmp_path / "hook.secret"}"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     (tmp_path / "hook.secret").write_text(SECRET + "\n")
     got = []
     daemon_like = SimpleNamespace(machine_file=tmp_path / "machine.toml", receive=lambda *a: got.append(a) or True)
@@ -371,11 +372,11 @@ def run_cli(machine, *args):
 def test_the_command_on_creates_the_hook_and_sets_the_repository_setting(cli_machine, capsys):
     assert run_cli(cli_machine, "on", REPOSITORY) == 0
     assert len(cli_machine.hooks.rows) == 1 and cli_machine.hooks.rows[0]["config"]["url"] == URL
-    assert settings.load(REPOSITORY, cli_machine.machine).repository_value(REPOSITORY, "webhooks.github") is True
+    assert settings.load(REPOSITORY, cli_machine.machine, shipped=shipped.DIR).repository_value(REPOSITORY, "webhooks.github") is True
     assert run_cli(cli_machine, "on", REPOSITORY) == 0 and len(cli_machine.hooks.rows) == 1
     assert run_cli(cli_machine, "status", REPOSITORY) == 0 and "active" in capsys.readouterr().out
     assert run_cli(cli_machine, "off", REPOSITORY) == 0 and cli_machine.hooks.rows == []
-    assert settings.load(REPOSITORY, cli_machine.machine).repository_value(REPOSITORY, "webhooks.github") is False
+    assert settings.load(REPOSITORY, cli_machine.machine, shipped=shipped.DIR).repository_value(REPOSITORY, "webhooks.github") is False
 
 
 def test_on_without_an_api_url_is_refused_and_creates_nothing(cli_machine, capsys):
@@ -724,14 +725,14 @@ def test_the_command_on_for_a_forgejo_repository_creates_one_forgejo_hook_and_se
     assert run_cli(forgejo_cli, "on", REPOSITORY) == 0
     [row] = forgejo_cli.hooks.rows
     assert row["url"] == FORGEJO_URL and row["type"] == "forgejo"
-    assert settings.load(REPOSITORY, forgejo_cli.machine).repository_value(REPOSITORY, "webhooks.forgejo") is True
-    assert settings.load(REPOSITORY, forgejo_cli.machine).repository_value(REPOSITORY, "webhooks.github") is False
+    assert settings.load(REPOSITORY, forgejo_cli.machine, shipped=shipped.DIR).repository_value(REPOSITORY, "webhooks.forgejo") is True
+    assert settings.load(REPOSITORY, forgejo_cli.machine, shipped=shipped.DIR).repository_value(REPOSITORY, "webhooks.github") is False
     writes = len([c for c in forgejo_cli.hooks.calls if c[0] != "GET"])
     assert run_cli(forgejo_cli, "on", REPOSITORY) == 0
     assert len(forgejo_cli.hooks.rows) == 1 and len([c for c in forgejo_cli.hooks.calls if c[0] != "GET"]) == writes      # a second `on` changes nothing
     assert run_cli(forgejo_cli, "status", REPOSITORY) == 0 and "active" in capsys.readouterr().out
     assert run_cli(forgejo_cli, "off", REPOSITORY) == 0 and forgejo_cli.hooks.rows == []
-    assert settings.load(REPOSITORY, forgejo_cli.machine).repository_value(REPOSITORY, "webhooks.forgejo") is False
+    assert settings.load(REPOSITORY, forgejo_cli.machine, shipped=shipped.DIR).repository_value(REPOSITORY, "webhooks.forgejo") is False
 
 
 def test_the_command_for_a_repository_whose_host_has_no_webhooks_is_refused(forgejo_cli, capsys):
@@ -742,7 +743,7 @@ def test_the_command_for_a_repository_whose_host_has_no_webhooks_is_refused(forg
 
 
 def test_the_webhook_settings_of_forgejo_have_their_shipped_value(machine):  # noqa: F811
-    loaded = settings.load(REPOSITORY, machine.machine)
+    loaded = settings.load(REPOSITORY, machine.machine, shipped=shipped.DIR)
     assert loaded.repository_value(REPOSITORY, "webhooks.forgejo") is False
 
 

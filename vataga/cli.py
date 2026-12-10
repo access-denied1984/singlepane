@@ -1,4 +1,5 @@
 """The harness command line."""
+from . import shipped
 import argparse
 import dataclasses
 import functools
@@ -1940,7 +1941,7 @@ def reference_of(args):
     from .engine import refs, settings
     repository = args.reference.rpartition("#")[0]
     try:
-        loaded = settings.load(repository, args.config)
+        loaded = settings.load(repository, args.config, shipped=shipped.DIR)
         return loaded, refs.parse(loaded, args.reference)
     except (settings.SettingsError, ValueError) as error:
         print(f"engine: {error}", file=sys.stderr)
@@ -2050,7 +2051,7 @@ def run_engine_finding(args):
     from .engine import findings, run as engine_run, settings
     from .ports.tracker import TrackerError
     try:
-        loaded = settings.load(args.repository, args.config)
+        loaded = settings.load(args.repository, args.config, shipped=shipped.DIR)
         finding = findings.make(args.location, args.seen, args.why)
         findings.workflow_of(loaded, args.repository)      # refused before anything is connected
         ref, entered = findings.enter(engine_run.connect(loaded, args.repository), finding)
@@ -2120,7 +2121,7 @@ def run_engine_funnel(args):
     """`engine funnel on|off|status`: the Tailscale Funnel in front of the public listener."""
     from .engine import funnel, settings
     try:
-        loaded = settings.load(None, args.config)
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
         command = funnel.argv(args.funnel_action, loaded)
         done = funnel.execute(command)
     except (settings.SettingsError, OSError, subprocess.SubprocessError) as error:
@@ -2140,7 +2141,7 @@ def run_engine_adapter(args):
     """`engine adapter check <name> --repository <r>`: every method of the ports the adapter serves, one line each (exit 1 on a failure)."""
     from .engine import adapter_check, settings
     try:
-        loaded = settings.load(args.repository, args.config)
+        loaded = settings.load(args.repository, args.config, shipped=shipped.DIR)
         lines = adapter_check.check(loaded, args.name, args.repository, args.task, args.pr, args.write)
     except adapter_check.Refused as error:
         print(f"engine: {error}", file=sys.stderr)
@@ -2156,7 +2157,7 @@ def run_engine_webhook(args):
     from .engine import machine_file, settings, webhooks
     from .engine.adapters import github
     try:
-        loaded = settings.load(args.repository, args.config)
+        loaded = settings.load(args.repository, args.config, shipped=shipped.DIR)
         provider = webhooks.provider_of(loaded, args.repository)
         if provider is None:
             print(f"engine: repositories.{args.repository}.code_host is {loaded.repository_value(args.repository, 'code_host')!r}, which has no webhooks",
@@ -2195,7 +2196,7 @@ def run_engine_open(args):
     """`engine open`: the standalone window, the default browser at the local listener with the token in the fragment."""
     from .engine import api, settings
     try:
-        loaded = settings.load(None, args.config)
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
         url = f"http://{api.HOST}:{loaded.value('api.port')}/#auth={api.token(loaded)}"
     except (settings.SettingsError, OSError) as error:
         print(f"engine: {error}", file=sys.stderr)
@@ -2214,7 +2215,7 @@ def run_engine_endpoint(args):
     from .core import legacy
     from .engine import settings
     try:
-        loaded = settings.load(None, args.config)
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
         print(json.dumps({"api": f"http://127.0.0.1:{loaded.value('api.port')}",
                           "token_file": str(legacy.file(Path(loaded.value("api.token_file")).expanduser())),
                           "answer_wait": loaded.value("inbox.answer_wait")}))      # how long the API may hold an answer
@@ -2238,7 +2239,7 @@ def run_engine_setup(args):
     import tomllib
     from .engine import machine_file, settings
     try:
-        loaded = settings.load(None, args.config)
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
         file = settings.engine_file(args.config)
         try:
             present = "via" in tomllib.loads(file.read_text()).get("telegram", {})
@@ -2298,7 +2299,7 @@ def run_engine_lists(args):
                 def engine_of_repository(repository):
                     if repository not in engines:
                         try:
-                            engines[repository] = engine_run.connect(settings.load(repository, args.config), repository)
+                            engines[repository] = engine_run.connect(settings.load(repository, args.config, shipped=shipped.DIR), repository)
                         except (settings.SettingsError, TrackerError, OSError, ValueError) as error:
                             print(f"engine: {repository}: {error}", file=sys.stderr)
                             engines[repository] = None
@@ -2355,18 +2356,18 @@ def run_engine_command(args):
             return run_engine_chat(args)
         if args.action == "providers":
             from .engine import providers
-            loaded = settings.load(args.repository, args.config)
+            loaded = settings.load(args.repository, args.config, shipped=shipped.DIR)
             return providers.report([args.role] if args.role else loaded.names("roles"), loaded)
         if args.action == "settings":
-            print("\n".join(settings.load(args.repository, args.config).lines()))
+            print("\n".join(settings.load(args.repository, args.config, shipped=shipped.DIR).lines()))
             return 0
         if args.action == "scheme":
             from .engine import scheme_cli
-            loaded_for = lambda repository: settings.load(repository, args.config)
+            loaded_for = lambda repository: settings.load(repository, args.config, shipped=shipped.DIR)
             if args.scheme_action == "check":
                 return scheme_cli.check(loaded_for, args.repository, sys.stdout)
             return scheme_cli.show(loaded_for, args.repository, args.workflow, sys.stdout)
-        loaded = settings.load(None, args.config)
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
     except settings.SettingsError as error:
         print(f"engine: {error}", file=sys.stderr)
         if args.action == "scheme":

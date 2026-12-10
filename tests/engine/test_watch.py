@@ -1,4 +1,5 @@
 """The event log and the journal watcher: events of every process, in order, durable, never twice, never lost."""
+from vataga import shipped
 import json
 import subprocess
 import sys
@@ -187,7 +188,7 @@ def test_stream_replays_from_last_event_id_and_resets_old_ids(tmp_path):
 def test_event_stream_over_http_shows_a_cli_write_within_two_seconds(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n')
-    loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
     state = tmp_path / "state"
     log = events.Log(state, 100)
     server = api.Server(SimpleNamespace(state=state), loaded, ports=(0, 0), log=log)

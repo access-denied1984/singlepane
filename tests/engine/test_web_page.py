@@ -1,5 +1,6 @@
 """The page (vataga/web): its sections, the fields it reads against the API's shapes, the offline text, the packaging,
 the local listener serving it, and `engine open`. No JS runtime: the page is read as text."""
+from vataga import shipped
 import json
 import re
 import tomllib
@@ -56,7 +57,7 @@ def test_tab_bar():
     assert page.tabs == ["inbox", "tasks", "report", "settings"]
 
 
-LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
+LOADED = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
 
 
 def shapes(tmp_path, monkeypatch):

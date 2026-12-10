@@ -1,4 +1,5 @@
 """The API schema (C5): it covers every JSON route and event kind, every object in it is closed, and real answers fit it."""
+from vataga import shipped
 import json
 import re
 from pathlib import Path
@@ -53,7 +54,7 @@ def test_schemas_closed():
 def loaded(tmp_path, monkeypatch):
     monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n')
-    return settings.load(None, machine_file=tmp_path / "machine.toml")
+    return settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 @pytest.fixture

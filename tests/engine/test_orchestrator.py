@@ -2,6 +2,7 @@
 
 The workflow is the shipped `task` on the fakes of test_run.py; a repository's own settings are the `engine.toml` beside the machine file.
 """
+from vataga import shipped
 import pytest
 
 from datetime import timezone
@@ -20,7 +21,7 @@ NO_GO = ("no_go", {"findings": ["power(0, 0) is not defined"]})
 def configure(engine, tmp_path, text="", name="demo"):
     """The settings with `text` as the repository's own table `[repositories.<name>]`."""
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.{name}]\npath = "/x"\n{text}')
-    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml", shipped=shipped.DIR)
 
 
 def orchestrated(tmp_path, script, text='[repositories.demo.questions]\nanswered_by = "orchestrator"\n'):
@@ -54,7 +55,7 @@ def asked(tmp_path):
 # ---- the settings
 
 def test_the_shipped_setting_leaves_every_question_to_the_owner():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     assert loaded.repository_value("demo", "questions.answered_by") == "owner"
     assert loaded.repository_value("demo", "questions.always_owner") == ["money", "keys", "infrastructure", "product"]
 
@@ -67,7 +68,7 @@ def test_the_setting_is_read_per_repository(tmp_path):
 
 
 def test_the_orchestrator_is_a_role_of_the_settings():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     base, reviewer = "roles.orchestrator", "roles.reviewer"
     assert loaded.value(f"{base}.verdicts") == ["answer", "escalate", "investigate", "drop"] and loaded.value(f"{base}.passes") == ["answer"]
     assert loaded.value(f"{base}.writes_code") is False
@@ -270,7 +271,7 @@ def test_a_name_that_is_no_role_stops_the_load_naming_path_key_and_repository(tm
 
 
 def test_the_shipped_setting_loads_with_the_owner_answering():
-    loaded = settings.load(None, machine_file="/nonexistent/machine.toml")
+    loaded = settings.load(None, machine_file="/nonexistent/machine.toml", shipped=shipped.DIR)
     assert loaded.value("repository_defaults.questions.answered_by") == "owner"
 
 

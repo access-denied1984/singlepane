@@ -16,7 +16,6 @@ from pathlib import Path
 
 from ..accounts.governor import CREDITS
 from ..core import legacy
-from .. import shipped
 from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS
@@ -26,9 +25,7 @@ from .skills import SKILL_SETS
 from .vocabulary import MERGE_METHODS, MERGE_VIA
 
 HERE = Path(__file__).resolve().parent
-DEFAULTS = shipped.DIR / "defaults.toml"
 SCHEMA_FILE = HERE / "settings.schema.json"
-SHIPPED_ROLES = shipped.DIR
 ENGINE_FILE = "engine.toml"
 REPOSITORY_FOLDER = "engine"
 ENV_CONFIG = "VATAGA_CONFIG"
@@ -659,7 +656,7 @@ def schema():
             **body}
 
 
-def instruction_path(instruction, repo=None):
+def instruction_path(instruction, repo=None, *, shipped):
     """The file of a role's `instruction`: an absolute path as it is (`~` expanded), else in the settings repository, else the
     shipped one of that name."""
     own = Path(instruction).expanduser()
@@ -667,7 +664,7 @@ def instruction_path(instruction, repo=None):
         return own
     if repo is not None and (Path(repo) / instruction).is_file():
         return Path(repo) / instruction
-    return SHIPPED_ROLES / instruction
+    return Path(shipped) / instruction
 
 
 def _read(path):
@@ -706,7 +703,8 @@ class _Values(dict):
 
 
 class Settings:
-    def __init__(self, values, files, repo, segments=None, history=None):
+    def __init__(self, values, files, repo, segments=None, history=None, shipped=None):
+        self.shipped = shipped      # the shipped data directory this was loaded from
         self.values = _Values(values)      # {path: (value, layer)}
         self.history = history if history is not None else {path: [(layer, value)] for path, (value, layer) in values.items()}
         # {path: [(layer, value), ...]}: what every layer set, the lowest first; `values` keeps the last
@@ -1193,14 +1191,17 @@ def require_handed_over(loaded, repository):
                             f"(set repositories.{repository}.engine = \"{HANDED}\" in {loaded.files[MACHINE]})")
 
 
-def load(repository=None, machine_file=None, machine_text=None):
+def load(repository=None, machine_file=None, machine_text=None, *, shipped=None):
     """The merged settings for `repository` (None: no repository layer). With `machine_text` the machine layer is that text, not
     the file's."""
     if machine_file is None:
         machine_file = legacy.folder(Path.home() / ".config" / "vataga") / "machine.toml"
+    if shipped is None:
+        raise SettingsError("settings.load needs the shipped data directory: pass shipped=")
+    shipped = Path(shipped)
     machine_file = Path(machine_file)
     repo = settings_repo(machine_file)
-    layers = [(SHIPPED, DEFAULTS)]
+    layers = [(SHIPPED, shipped / "defaults.toml")]
     if repository and repo is not None:
         layers.append((REPOSITORY, repo / REPOSITORY_FOLDER / f"{repository}.toml"))
     layers.append((MACHINE, engine_file(machine_file)))
@@ -1219,7 +1220,7 @@ def load(repository=None, machine_file=None, machine_text=None):
         for path, value in flatten(table, SPEC, layer, file, segments=segments).items():
             values[path] = (value, layer)
             history.setdefault(path, []).append((layer, value))
-    found = Settings(values, files, repo, segments, history)
+    found = Settings(values, files, repo, segments, history, shipped)
     found.check()
     return found
 
@@ -1227,9 +1228,11 @@ def load(repository=None, machine_file=None, machine_text=None):
 def validate(machine_file, machine_text):
     """Raise the first `SettingsError` the machine layer `machine_text` has: as the merge without a repository, then as the merge
     of every repository it lists. `repository` of the error is the repository it failed for."""
-    for name in load(None, machine_file, machine_text).names("repositories"):
+    from .. import shipped as data
+    shipped = data.DIR
+    for name in load(None, machine_file, machine_text, shipped=shipped).names("repositories"):
         try:
-            load(name, machine_file, machine_text)
+            load(name, machine_file, machine_text, shipped=shipped)
         except SettingsError as error:
             if error.repository is None:
                 error.repository = name
