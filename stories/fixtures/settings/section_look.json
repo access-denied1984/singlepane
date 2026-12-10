@@ -1,7 +1,7 @@
 {
   "route": "GET /api/settings",
   "status": 200,
-  "schema": "fad39ab6806555d0a6ced95a88eeb2a04d3101a77cad5b7fa749af46c90d6a1f",
+  "schema": "53d4ef5d6de80866f82106537bc7ad239c6a5698cc2feda1045b975b37757731",
   "body": {
     "version": "4a9c4ef52ced9984a01b270b4d2b47a1f610f2a6486f0918b86e98c0ce93e88f",
     "repository": null,

@@ -480,7 +480,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "models", "picks", "waits_until", "error"],
+        "required": ["name", "models", "picks", "waits_until", "error", "rules", "notes"],
         "properties": {
           "name": {"type": "string"},
           "models": {
@@ -494,7 +494,9 @@
           },
           "picks": {"type": ["string", "null"]},
           "waits_until": {"type": ["string", "null"]},
-          "error": {"type": ["string", "null"]}
+          "error": {"type": ["string", "null"]},
+          "rules": {"type": "array", "items": {"type": "string"}},
+          "notes": {"type": "array", "items": {"type": "string"}}
         }
       }
     },

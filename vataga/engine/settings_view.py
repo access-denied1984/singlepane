@@ -282,11 +282,13 @@ def _providers(loaded, merges, now_, stored):
 def _roles(loaded, now_, stored):
     found = []
     for name in loaded.names("roles"):
-        entry = {"name": name, "models": [], "picks": None, "waits_until": None, "error": None}
+        entry = {"name": name, "models": [], "picks": None, "waits_until": None, "error": None, "rules": [], "notes": []}
         try:
+            edited = providers.plan(name, loaded, now_, stored=stored)
+            entry["rules"], entry["notes"] = list(edited.matched), list(edited.notes)
             entry["models"] = [{"model": v.model, "open": v.open, "reason": v.reason}
-                               for v in providers.status(name, loaded, now_, stored=stored)]
-            result = providers.choose(name, loaded, now_, stored=stored)
+                               for v in providers.status(name, loaded, now_, stored=stored, edited=edited)]
+            result = providers.choose(name, loaded, now_, stored=stored, edited=edited)
             if isinstance(result, providers.Pick):
                 entry["picks"] = result.model
             else:

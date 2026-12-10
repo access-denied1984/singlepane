@@ -180,6 +180,7 @@ class Ctx:
             engine.loaded, engine.tracker, engine.host, engine.git, engine.agent)
         self.works = works_on_of(engine, ref)
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
+        self.rules = ()
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
         self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
         self.via = ""       # the interrupt the step being run is an excursion for
@@ -1383,7 +1384,7 @@ def role_ready(ctx, step):
     if isinstance(pick, providers.Wait):
         until = f"; reopens {providers.when(pick.until)}" if pick.until else ""
         return Pending("no model is open: " + "; ".join(pick.reasons) + until)
-    ctx.model = pick.model
+    ctx.model, ctx.rules = pick.model, pick.rules
     return skills_missing(ctx, step)
 
 
@@ -1475,6 +1476,7 @@ def role_run(ctx, step):
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
              if fact != "head" and not PER[fact].at_end and PER[fact].applies(ctx.facts)}             # however long it runs
     ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
+                        **({"rules": list(ctx.rules)} if ctx.rules else {}),
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
