@@ -345,6 +345,7 @@ SPEC = Table({
         "direction": _text(enum=("asc", "desc")),       # order: unset `asc`
         "weights": Each(Leaf("int", minimum=1)),        # share: provider -> its weight
         "window_hours": Leaf("int", minimum=1),         # share: the span of started runs counted; unset 24
+        "hold": Leaf("int", minimum=0),                 # seconds a matched rule stays matched after its condition falls; unset 0
         "order": Leaf("int"),                           # evaluation order; ties by rule name
     })),
     "inbox": Table({"actions": Leaf("list", empty=True), "answer_wait": Leaf("int", minimum=1),         # what the owner may do with every inbox entry
