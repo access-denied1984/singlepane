@@ -24,6 +24,7 @@ def origin_number(ctx):
 
 
 def open_cards(ctx):
+    from . import remainders    # late: remainders -> refs -> settings, which imports this registry
     number = origin_number(ctx)
     try:
         epic = ctx.tracker.epic_of(number) if number is not None else None
@@ -33,6 +34,10 @@ def open_cards(ctx):
     if not epic:
         return "(the task is in no epic)"
     lines = [f"#{task.number} {task.title} ({task.status})" for task in members if task.state == "open"]
+    own = getattr(ctx.facts, "remainder", "")      # the remainder the role works on is no other pending work
+    for one in remainders.pending(ctx.engine, {task.number for task in members} | {number}):
+        if not own or remainders.normal(one.text) != remainders.normal(own):
+            lines.append(f"(pending remainder of #{one.task}) {remainders.normal(one.text)}")
     return "\n".join(lines) if lines else "(the epic has no open cards)"
 
 

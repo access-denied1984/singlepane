@@ -57,3 +57,7 @@ When the card's contract, scope or goal must change, finish with the verdict `as
 A defect you see that is outside this task (not in the change, not yours to fix here) does not go in your verdict or your findings: add it to `data` as
 `"noticed": [{"location": "path:line", "seen": "what you saw", "why": "why it is a defect"}]`. Each item is entered once as a finding for the owner's
 workflow; leave `noticed` out when you saw nothing.
+
+## A remainder is not this task's work
+An answer you read in the journal (the orchestrator's, the owner's) may carry a `remainder`: work that was left out of this task and entered as a card of
+its own. It is not part of your card: do not do it, do not widen the change for it, and do not repeat it in your result.

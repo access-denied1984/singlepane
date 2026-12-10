@@ -52,6 +52,7 @@ from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
 from . import findings as findings_module
+from . import remainders
 from . import flow as flow_module
 from . import pin, vocabulary
 from .pin import PinnedJournal
@@ -1432,6 +1433,28 @@ def enter_noticed(engine, data, task=None):
     return findings_module.enter_all(engine, data["noticed"], task=task)
 
 
+def enter_remainder(ctx, role, data):
+    """The `remainder` text of a role's result (work left over, outside the task) is entered once as a reference of the workflow that works on remainders;
+    with none enabled, or the entry refused, the journal holds one note and the answer goes on."""
+    text = data.get("remainder") if isinstance(data, dict) else None
+    if not (isinstance(text, str) and text.strip()):
+        return
+    if ctx.task is None:
+        ctx.journal.append({"note": f"a remainder of {role} was not entered: the run has no task", "source": "engine"})
+        return
+    number = ctx.task.number
+    try:
+        epic, read = ctx.tracker.epic_of(number), True
+    except guard.Forbidden:
+        raise
+    except Exception:       # the record is entered anyway: `add tasks` reads the epic then
+        epic, read = None, False
+    try:
+        remainders.enter(ctx.engine, remainders.Remainder("\n".join(line.strip() for line in text.strip().splitlines()), number, epic, read))
+    except ValueError as error:
+        ctx.journal.append({"note": f"a remainder of {role} was not entered: {error}", "source": "engine"})
+
+
 def role_run(ctx, step):
     role = ctx.flow.role_of_node(step)
     folder = workspace(ctx)
@@ -1553,6 +1576,7 @@ def role_recover(ctx, step, started):
         _, problems = enter_noticed(ctx.engine, data, task=ctx.task.number if ctx.task is not None else ctx.facts.origin)
         for problem in problems:
             ctx.journal.append({"note": f"a finding of {role} was not entered: {problem}", "source": "engine"})
+        enter_remainder(ctx, role, data)
     return Done(verdict, data, head, entries_module.source_of(role, answering_role(ctx)), found.get("session"), found.get("usage"), info.get("model"))
 
 

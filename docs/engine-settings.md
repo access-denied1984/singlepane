@@ -246,6 +246,20 @@ A worker's `split` is a proposal. The node `architect` (role `architect`, shippe
 - An answer that does not keep to the shape (the check `cards`, `vataga/engine/cards_check`) is `invalid result`: the architect runs again; over
   `roles.architect.rounds` the owner is asked (`architect: round limit`).
 
+## The workflow `remainder`: leftover work becomes a card
+
+A role's answer may carry `remainder` in its `data`: a text for work left over outside the task (the orchestrator's rule: "that is a different piece of
+work"). The answer reaches the asker at once whatever happens to the remainder; the engine enters the text once (`vataga/engine/remainders.py`), as the
+journal `remainder-<marker>` (the marker is the sha256 of the task and the text, spacing ignored: a retry enters none), with the epic of the task read when
+it is entered. With no enabled workflow that `works_on = "remainder"` the task's journal holds one note, `a remainder of <role> was not entered: <reason>`,
+and nothing else changes. `[workflows.remainder]` is shipped but not in `repository_defaults.workflows`: list `remainder` to enable it.
+
+- `architect` reads the remainder (and `open_cards`, which also lists the remainders still waiting in the same epic) and answers `remainder` with the cards in
+  `data.tasks` (no `needs`), or `refuse` with a `reason`.
+- With `cards.confirm = "owner"` the owner sees the cards (`owner yes on cards`; `no` ends the remainder `refused`); with `none` they are made at once.
+- `add tasks` (`parent = "epic"`, `blocked_by = "source"`) makes each card in the epic of the source task, blocked by it; a source with no epic, or a closed one,
+  gives a standalone card. `roles.architect.verdicts` and `passes` hold `remainder`.
+
 ## `findings`: how the findings of a repository are found and decided
 
 `repositories.<r>.findings` (also a table of `repository_defaults`):

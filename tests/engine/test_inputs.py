@@ -30,12 +30,29 @@ class Tracker:
 
 def context(tracker, task=None, origin=None, inputs=("open_cards",)):
     loaded = SimpleNamespace(value=lambda key, default=None: list(inputs) if key.endswith(".inputs") else default)
-    return SimpleNamespace(tracker=tracker, loaded=loaded, facts=SimpleNamespace(task=task, origin=origin))
+    engine = SimpleNamespace(loaded=LOADED, repository="demo", state=None)      # the shipped settings run no workflow of remainders
+    return SimpleNamespace(tracker=tracker, loaded=loaded, engine=engine, facts=SimpleNamespace(task=task, origin=origin))
 
 
 def test_open_cards_lists_the_open_cards_of_the_tasks_epic():
     text = inputs.blocks(context(Tracker(), task=Task(7, "x", "open", None)), "orchestrator")
     assert text == "## open_cards\n#3 Add CSV (Queue)\n"
+
+
+def test_open_cards_lists_pending_remainders_of_the_same_epic(tmp_path):
+    from vataga.engine import remainders
+    from tests.engine import test_run as base
+    world, agent, engine = base.build(tmp_path)
+    (tmp_path / "engine.toml").write_text('[repository_defaults]\nworkflows = ["task", "remainder"]\n[skills]\nadapter = "none"\n')
+    engine.loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
+    remainders.enter(engine, remainders.Remainder("Export  the list\nas CSV", 3, "E1"))
+    remainders.enter(engine, remainders.Remainder("Elsewhere", 99, "E2"))
+    ended, _ = remainders.enter(engine, remainders.Remainder("Done already", 3, "E1"))
+    run.Journal(base.REPOSITORY, ended.name(), engine.state).append({"ended": "done"})
+    ctx = context(Tracker(), task=Task(7, "x", "open", None))
+    ctx.engine = engine
+    text = inputs.blocks(ctx, "orchestrator")
+    assert text == "## open_cards\n#3 Add CSV (Queue)\n(pending remainder of #3) Export the list as CSV\n"
 
 
 def test_open_cards_without_an_epic_says_so():
