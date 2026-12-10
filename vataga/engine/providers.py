@@ -385,14 +385,21 @@ def when(moment):
     return f"{moment:%Y-%m-%d %H:%M} UTC"
 
 
-def report(roles, loaded, out=print, readers=None):
-    """Print each model of `roles` with its state and the choice; 0 when every role has a pick, else 1."""
+def report(roles, loaded, out=print, readers=None, state=None):
+    """Print each model of `roles` with its state and the choice; 0 when every role has a pick, else 1. The model rules of a role are
+    evaluated once, over the readings recorded in `state` (none without one); they, and a line per note, are printed before the models."""
     code, now_ = 0, now()
+    stored = stored_readings(state, now_) if state else None
     for role in roles:
-        for verdict in status(role, loaded, now_, readers):
+        edited = plan(role, loaded, now_, stored=stored)
+        if edited.matched:
+            out(f"rules: {', '.join(edited.matched)}")
+        for note in edited.notes:
+            out(f"  {note}")
+        for verdict in status(role, loaded, now_, readers, edited=edited):
             again = f", reopens {when(verdict.reopens)}" if verdict.reopens else ""
             out(f"  {verdict.model}  {'open' if verdict.open else 'closed'}  {verdict.reason}{again}")
-        result = choose(role, loaded, now_, readers)
+        result = choose(role, loaded, now_, readers, edited=edited)
         if isinstance(result, Pick):
             out(f"{role}: {result.model}")
         else:

@@ -400,3 +400,52 @@ def test_a_cached_codex_reading_keeps_its_credits_state(tmp_path):
     reader, calls = counting(lambda n: windows(0, 0))
     verdict = providers.status("worker", loaded, NOW + timedelta(seconds=30), readers(codex=reader), state=state)[0]
     assert calls == [] and verdict.open and verdict.reason == "on credits"
+
+
+# --- model rules named in the command and kept out of the way without them ------------------------------------------------------
+
+RULE = '[model_rules.night]\nwhen = "role == \'worker\'"\naction = "prepend"\nmodels = ["codex:terra"]\n'
+
+
+def test_engine_providers_prints_rules_and_notes(tmp_path):
+    loaded = load(tmp_path, RULE + '[model_rules.gone]\nwhen = "has_reading(\'claude\') && used(\'claude\', \'week\') > 50"\n'
+                  'action = "remove"\nmodels = ["codex:terra"]\n')
+    lines = []
+    providers.report(["worker"], loaded, lines.append, readers(claude=windows(10, 10), codex=windows(0, 0)), state=tmp_path / "state")
+    assert "rules: night" in lines
+    assert lines[-1] == "worker: codex:terra"
+
+
+def test_report_prints_a_note_for_a_rule_with_no_reading(tmp_path):
+    loaded = load(tmp_path, '[model_rules.cold]\nwhen = "used(\'claude\', \'week\') > 50"\naction = "remove"\nmodels = ["codex:terra"]\n')
+    lines = []
+    providers.report(["worker"], loaded, lines.append, readers(claude=windows(10, 10), codex=windows(0, 0)), state=tmp_path / "state")
+    assert any("not evaluated" in line and "claude" in line for line in lines), lines
+    assert not any(line.startswith("rules:") for line in lines)
+
+
+def test_without_rules_the_output_is_unchanged(tmp_path):
+    loaded = load(tmp_path)
+    state = tmp_path / "state"
+    providers.record_reading(state, "claude", windows(99, 99), NOW - timedelta(minutes=1))      # stale, conflicts with the live reader
+    plain, with_state = [], []
+    live = readers(claude=windows(10, 10), codex=windows(0, 0))
+    providers.report(["worker"], loaded, plain.append, live)
+    providers.report(["worker"], loaded, with_state.append, live, state=state)
+    assert plain == with_state
+    assert plain[-1] == "worker: claude:sonnet" and not any(line.startswith("rules:") for line in plain)
+
+
+def test_report_evaluates_rules_once(tmp_path, monkeypatch):
+    loaded = load(tmp_path, RULE)
+    real, calls = providers.plan, []
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        edited = real(*args, **kwargs)
+        return edited if len(calls) == 1 else __import__("vataga.engine.model_rules", fromlist=["Edited"]).Edited(["claude:sonnet"], (), ())
+    monkeypatch.setattr(providers, "plan", spy)
+    lines = []
+    providers.report(["worker"], loaded, lines.append, readers(claude=windows(10, 10), codex=windows(0, 0)), state=tmp_path / "state")
+    assert len(calls) == 1
+    assert "rules: night" in lines and lines[-1] == "worker: codex:terra" and any("codex:terra  open" in l for l in lines)
