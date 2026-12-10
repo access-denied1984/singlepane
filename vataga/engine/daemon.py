@@ -65,7 +65,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 from ..core import pathinstall, versions
-from . import api, api_json, bridge, chat, events, funnel, inbox, notify, queue_tree, refs, run, settings, store, take, watch, webhooks
+from . import api, api_json, bridge, chat, events, funnel, inbox, notify, orphans, queue_tree, refs, run, settings, store, take, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decisions import Ask, End, Step, Wait
 from .journal import Journal, state_root
@@ -313,6 +313,8 @@ class Daemon:
         bridge.LOG = log
         self.known, self.woken, self.busy, self.flying = {}, {}, {}, {}          # flying: reference -> how many of its agents run
         self.cache, self.discovered = {}, count()
+        self.orphaned = orphans.expired(folder(state), self.loaded.value("daemon.orphan_grace"), self.clock)    # the last daemon was gone longer than the grace (read before this one writes its heartbeat)
+        self.orphans_seen = set()       # the references whose runs the start has dealt with
         self.leftovers_done = False     # the folders left unscrubbed by a crash are scrubbed once, at the first watch
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
@@ -1008,6 +1010,7 @@ class Daemon:
 
     def watch_agents(self):
         """A task with fewer running agents than before is woken: an agent's exit. A Stop of the owner is carried on first."""
+        self.stop_orphans()
         self.finish_stops()
         self.scrub_leftovers()
         now = {}
@@ -1022,6 +1025,23 @@ class Daemon:
         for reference in sorted(r for r, before in self.flying.items() if r not in self.busy and now.get(r, 0) < before):
             self.wake(reference, "agent finished")
         self.flying = now | {r: count for r, count in self.flying.items() if r in self.busy}
+
+    def stop_orphans(self):
+        """After a daemon that was gone longer than `daemon.orphan_grace`: each reference's unfinished runs get the `stopping` entry of the
+        engine (the reason `daemon gone`), once; `finish_stops` signals them and writes the stop. A restart within the grace does nothing."""
+        if not self.orphaned:
+            return
+        for reference, known in list(self.known.items()):
+            engine = self.engine(known.repository)
+            if reference in self.orphans_seen or known.ended or reference in self.busy or engine is None:
+                continue
+            try:
+                if inbox.stop_orphaned(engine, known.ref):
+                    self.log(f"engine: {reference}: its runs are stopped, the daemon was gone for longer than daemon.orphan_grace")
+            except Exception as error:      # one task's journal must not stop the others; it is tried again
+                self.log(f"engine: stopping the runs of {reference}: {error}")
+                continue
+            self.orphans_seen.add(reference)
 
     def scrub_leftovers(self):
         """Once, after the references are known: the agent folders with a `hidden.json` and no `scrubbed` whose step no journal still waits on
@@ -1067,9 +1087,10 @@ class Daemon:
         with run.locked(journal.path.with_suffix(".lock")) as free:
             if not free or run.stopping_of(journal.read()) is None:
                 return
+            gone = stopping.get("reason") == orphans.REASON
             journal.append({"action": "stop", "aborted": [item["step"] for item in stopping["stopping"]],
-                            "reason": "stopped by the owner", "source": "owner"})
-        self.wake(reference, "stopped by the owner")
+                            "reason": orphans.REASON if gone else "stopped by the owner", "source": "engine" if gone else "owner"})
+        self.wake(reference, orphans.REASON if gone else "stopped by the owner")
 
     # the steps
 
@@ -1345,6 +1366,7 @@ class Daemon:
         self.watch_idle(self.clock())
         self.update_code()
         self.notify_owner()
+        orphans.beat(folder(self.state), self.clock)
 
     def watched(self, batch):
         """The event log watcher saw new journal lines (any process wrote them): look at the questions now, not at the next poll."""
@@ -1446,6 +1468,7 @@ class Daemon:
                 self.log(f"engine: {error!r}")
             self.kick.wait(self.value("daemon.watch_interval"))
             self.kick.clear()
+        orphans.beat(folder(self.state), self.clock)        # the grace of `daemon.orphan_grace` counts from here
         if server is not None:
             server.stop()
         stopped.set()
@@ -1497,6 +1520,7 @@ def run_daemon(machine_file, log=print):
     with serving(found.state):
         found.log(f"daemon started: mode {found.value('queue.mode')}, parallel {found.value('queue.parallel')}, "
                   f"repositories {', '.join(found.served()) or 'none'}")
+        orphans.spawn(machine_file, found.state)       # a watcher of its own: it stops the runs when no daemon is back in `daemon.orphan_grace`
         found.log(f"daemon code at {found.started_at or 'no git checkout (no restart on update)'}")
         try:
             found.serve(stop)

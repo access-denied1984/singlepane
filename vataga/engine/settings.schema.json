@@ -1502,6 +1502,11 @@
           "minimum": 0,
           "description": "Seconds a Stop waits after SIGTERM before it sends SIGKILL to the processes of the task that still run."
         },
+        "orphan_grace": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds a run of the engine (agent or check) may go on after its daemon is gone; after that it gets SIGTERM, SIGKILL after `daemon.stop_grace`, and its journal gets a stop entry with the reason `daemon gone`. 0: at once."
+        },
         "launch_wait": {
           "type": "integer",
           "minimum": 1,
