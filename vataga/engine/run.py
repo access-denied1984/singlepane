@@ -59,7 +59,7 @@ from .pin import PinnedJournal
 from .scheme_flow import SchemeFlow
 from .decisions import Ask, End, Step, Wait
 from .per import PER, entry_value, recorded_value
-from .rounds import begun, last_ended
+from .rounds import begun, last_ended, restart_cut, rounds_closed
 from .journal import Journal, state_root
 from .ports import LockTimeout, PushRefused, RemoteMoved, StaleHead, read_facts, subject_id
 from .rounds import stopping_of
@@ -1103,7 +1103,7 @@ def pushed_commit(ctx):
 def marker_of(ctx, step, index=None, number=0):
     """The line every review and reply ends with: how an uncertain earlier write is found again (a review: the round counts the `ended` entries)."""
     if index is None:
-        index = sum("ended" in e for e in ctx.entries)
+        index = rounds_closed(ctx.entries)
     return f"<!-- vataga {ctx.ref.text()} {step} {index} {number} -->"
 
 
@@ -2186,7 +2186,7 @@ def ended(ctx, decision):
     if ctx.flow.again_when():
         worked = begun(ctx.entries[last + 1:], on_end or None)
     else:
-        worked = last < 0                                   # the report reads it: once per task
+        worked = not any("ended" in e for e in ctx.entries[restart_cut(ctx.entries):])      # the report reads it: once per task (and per restart)
     if worked:
         ctx.journal.append({"ended": decision.reason, "again": again_value(ctx), "source": "engine"})
     release_branch(ctx)

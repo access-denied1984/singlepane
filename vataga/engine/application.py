@@ -49,6 +49,14 @@ def stop_task(ctx, ref: str) -> dict:
     return {"ok": True}
 
 
+def restart_task(ctx, ref: str) -> dict:
+    """`POST /api/task/restart`."""
+    engine, found = api.locate(ctx, ref)
+    inbox.restart_task(engine, found)
+    ctx.daemon.kick.set()
+    return {"ok": True}
+
+
 def report(ctx, week: str | None = None, since: str | None = None, until: str | None = None) -> dict:
     """`GET /api/report`: ISO week `week` (default: this one), or `[since, until)` in `YYYY-MM-DD`."""
     status, found = api.get_report(ctx, {"week": week, "from": since, "to": until}, {}, b"")

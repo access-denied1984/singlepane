@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from . import agents, api_json, epics, pin, refs, run
 from . import entries as entries_module
 from .per import PER
-from .rounds import begun, last_ended
-from .vocabulary import HELD, OWNER_ACTIONS, REPIN, RETRY, STOP
+from .rounds import begun, last_ended, stopped_round
+from .vocabulary import HELD, OWNER_ACTIONS, REPIN, RESTART, RETRY, STOP
 from .journal import NOTICES, Journal
 from .store import NOT_READ
 from .agent import FAILED
@@ -404,7 +404,7 @@ def task_actions(engine, ref, entries):
     if asks:
         return differs, actions_of(engine, workflow, asks[0], entries)
     found = [a for a in engine.loaded.value("inbox.actions", []) if a in OWNER_ACTIONS and a != RETRY]
-    return differs, found + [REPIN] * differs
+    return differs, found + [REPIN] * differs + [RESTART] * restartable(engine, ref, entries)
 
 
 def options_of(engine, ref, asked, entries=None):
@@ -687,6 +687,25 @@ def stop_task(engine, ref):
             journal.append({"stopping": handles, "source": "owner"})
         else:
             journal.append({"action": STOP, "aborted": [], "reason": "stopped by the owner", "source": "owner"})
+    daemon.wake(engine.state, ref.text())
+
+
+def restartable(engine, ref, entries):
+    """Whether the owner may start the task again: its last round ended by their stop (the stop entry is written; a `stopping` still
+    signalling processes is not yet an end), and no round has begun since."""
+    return run.runs_something(engine, ref) and stopped_round(entries, workflow_of(engine, ref).on_end())
+
+
+def restart_task(engine, ref):
+    """The owner's restart of a stopped task, under the step lock: the entry `{"restart": true, "source": "owner"}` closes the round the stop ended,
+    and the next decision starts a new one from the first node; the old rounds stay in the journal. `AnswerError` unless the last round ended by the stop."""
+    from . import daemon        # the daemon imports this module
+    journal = journal_of(engine, ref)
+    with step_lock(journal, engine.loaded.value("inbox.answer_wait")):
+        entries = journal.read()
+        if not restartable(engine, ref, entries):
+            raise AnswerError("the task is not stopped: only a round that ended by the owner's stop can be started again")
+        journal.append({"restart": True, "source": "owner"})
     daemon.wake(engine.state, ref.text())
 
 
