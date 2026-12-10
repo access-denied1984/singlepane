@@ -105,7 +105,7 @@ reaches the plugin.
 
 ## The shipped workflows
 
-A workflow is a table `[workflows.<name>]` in the settings (shipped values: `vataga/engine/defaults.toml`; every key:
+A workflow is a table `[workflows.<name>]` in the settings (shipped values: `vataga/shipped/defaults.toml`; every key:
 `settings.schema.json`). The engine knows no workflow or step by name: the steps, their order and what happens after each result
 are settings. A repository changes one key with `[repositories.<r>.workflows.<name>]`; a list or table value (`steps`,
 `per.head`, `on."<key>"`) replaces the whole value, an empty list is a value. The workflows a repository runs are

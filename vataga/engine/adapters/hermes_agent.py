@@ -2,9 +2,10 @@
 import tomllib
 from pathlib import Path
 
+from ... import shipped
 from .. import processes
 
-DEFAULTS = Path(__file__).resolve().parents[1] / "defaults.toml"
+DEFAULTS = shipped.DIR / "defaults.toml"
 
 
 def default_command():
@@ -29,7 +30,7 @@ def usage_of(lines):
 class HermesAgent(processes.ProcessAgent):
     def __init__(self, profile_of=lambda provider: provider, command=None, state=None, **options):
         """`profile_of(provider)` is the Hermes profile of a provider; `command` is the command line as settings data
-        (default: `engine/defaults.toml`)."""
+        (default: `shipped/defaults.toml`)."""
         super().__init__(command or default_command(), session_of, usage_of, state=state,
                          context=lambda provider: {"profile": profile_of(provider)}, **options)
 

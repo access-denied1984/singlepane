@@ -94,8 +94,8 @@ def test_a_python_source_selects_every_suite_that_imports_the_package():
     assert set(plan("vataga/engine/run.py")) == PYTHON_SUITES | {"deny-terms"}
 
 
-@pytest.mark.parametrize("path", ["vataga/engine/defaults.toml", "vataga/engine/settings.schema.json",
-                                  "vataga/engine/roles/worker.md"])
+@pytest.mark.parametrize("path", ["vataga/shipped/defaults.toml", "vataga/engine/settings.schema.json",
+                                  "vataga/shipped/roles/worker.md"])
 def test_data_read_at_run_time_runs_engine_and_client_whole(path):
     found = plan(path)
     assert found["engine"] is None and found["client"] is None

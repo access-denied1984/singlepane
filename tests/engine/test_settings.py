@@ -237,6 +237,14 @@ def test_the_schema_file_is_the_one_the_code_describes_and_accepts_the_defaults(
         jsonschema.validate({"queue": {"bogus": 1}}, on_disk)
 
 
+def test_the_engine_package_holds_no_shipped_data():
+    from vataga import shipped
+    engine = Path(settings.__file__).parent
+    assert not (engine / "defaults.toml").exists() and not (engine / "roles").exists()
+    assert settings.DEFAULTS.is_relative_to(shipped.DIR) and settings.DEFAULTS.is_file()
+    assert settings.SHIPPED_ROLES.is_relative_to(shipped.DIR)
+
+
 def test_the_shipped_role_instructions_exist(home):
     loaded = home.load()
     for role in ("worker", "reviewer"):

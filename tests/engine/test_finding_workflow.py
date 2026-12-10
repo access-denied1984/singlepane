@@ -309,7 +309,7 @@ def test_another_epic_may_take_it(tmp_path):
 
 
 def test_the_instruction_of_the_orchestrator_says_a_refactoring_epic_takes_no_behaviour_fix():
-    text = (Path(settings.__file__).parent / "roles" / "orchestrator.md").read_text()
+    text = (settings.SHIPPED_ROLES / "roles" / "orchestrator.md").read_text()
     assert "never takes a behaviour fix" in text and "refactoring epic" in text
     assert "duplicate of an open task" in text and "known limit" in text and "not a defect" in text
 

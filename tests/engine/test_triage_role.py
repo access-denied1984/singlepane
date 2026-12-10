@@ -4,11 +4,11 @@ from pathlib import Path
 
 from vataga.engine import settings
 
-ENGINE = Path(__file__).resolve().parents[2] / "vataga" / "engine"
+SHIPPED = Path(__file__).resolve().parents[2] / "vataga" / "shipped"
 
 
 def role():
-    return tomllib.loads((ENGINE / "defaults.toml").read_text())["roles"]["triage"]
+    return tomllib.loads((SHIPPED / "defaults.toml").read_text())["roles"]["triage"]
 
 
 def test_the_role_entry_loads_through_the_settings_loader():
