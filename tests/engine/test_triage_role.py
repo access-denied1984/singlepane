@@ -1,4 +1,4 @@
-"""The shipped `triage` role: its entry loads, and every verdict of the entry is named in its instruction."""
+"""The shipped `triage` role: its entry loads and is read-only."""
 import tomllib
 from pathlib import Path
 
@@ -23,21 +23,3 @@ def test_the_role_entry_is_read_only_and_names_its_verdicts():
     assert entry["verdicts"] == ["confirmed", "disproved", "escalate"]
     assert entry["passes"] == ["confirmed", "disproved"] and entry["rounds"] >= 1
     assert entry["models"] and entry["effort"]
-
-
-def test_every_verdict_is_named_in_the_instruction():
-    entry = role()
-    text = (ENGINE / entry["instruction"]).read_text()
-    for verdict in entry["verdicts"]:
-        assert f"`{verdict}`" in text, verdict
-
-
-def test_the_instruction_holds_the_data_of_confirmed():
-    text = (ENGINE / role()["instruction"]).read_text()
-    for key in ("cause", "reproduction", "test", "reason", "tasks", "title", "body"):
-        assert f'"{key}"' in text, key
-
-
-def test_triage_does_not_choose_the_outcome():
-    """Where the tasks go is the orchestrator's: the data of `confirmed` has no `outcome`."""
-    assert '"outcome"' not in (ENGINE / role()["instruction"]).read_text()

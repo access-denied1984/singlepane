@@ -37,11 +37,7 @@ At the round limit with a `must` still open, finish with the verdict `escalate`.
   whatever the repository's `questions.answered_by` says; any other question may be answered by the orchestrator first.
 - Data that does not keep to this shape is shown to the owner as it is, without the buttons.
 
-## On the Hermes Kanban board
-The task body is the card; the worker's summary and its commits on the worktree's branch are the change. `NO_GO` is
-`kanban_request_changes` with every finding; `GO` is completing the task with a summary naming the approved commit.
-At the task's round limit `kanban_request_changes` is refused: when a `must` is still open, complete the task with
-`metadata={"verdict": "escalate", "findings": [...]}` (one string per open finding: `file:line`, the defect, and your
-recommendation: accept as a known limitation, separate card or fix now). Never block the task for it; the
-run starts the orchestrator's own task from that completion. Every other end is a completion with
-`metadata.verdict`; no step blocks a task.
+## Noticed outside the task
+A defect you see that is outside this task (not in the change, not yours to fix here) does not go in your verdict or your findings: add it to `data` as
+`"noticed": [{"location": "path:line", "seen": "what you saw", "why": "why it is a defect"}]`. Each item is entered once as a finding for the owner's
+workflow; leave `noticed` out when you saw nothing.

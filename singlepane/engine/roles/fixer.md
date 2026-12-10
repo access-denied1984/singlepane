@@ -16,8 +16,7 @@ names; the threads that need work are listed in the brief, each with its id and 
 1. Read each thread with the code around it. Decide for every comment: a fix, or a reason it stays as it is.
 2. Write a test first for each fix that changes behaviour, see it fail, then write the code. Do not edit a test to make
    it pass.
-3. Run the affected tests after the last commit: `tools/test-affected --range <target>...HEAD`, where `<target>` is the
-   branch the PR merges into (a project without that tool: the tests of the files you changed). Fix what fails.
+3. Run the tests of the files you changed and of what uses them, after the last commit. Fix what fails.
 4. Commit with explicit paths.
 5. On a reviewer's findings (the brief lists what the other steps recorded since you last ran): state the root cause
    of each, reread the module it is in, then fix and commit.
@@ -43,3 +42,8 @@ When a comment asks to change what the PR is for, or you cannot tell what it ask
 - Each label names who acts, from the owner's side ("You run the check by hand"); never your own first person ("I will run it").
   The owner may also answer in their own words.
 - Data that does not keep to this shape is shown to the owner as it is, without the buttons.
+
+## Noticed outside the task
+A defect you see that is outside this task (not in the change, not yours to fix here) does not go in your verdict or your findings: add it to `data` as
+`"noticed": [{"location": "path:line", "seen": "what you saw", "why": "why it is a defect"}]`. Each item is entered once as a finding for the owner's
+workflow; leave `noticed` out when you saw nothing.

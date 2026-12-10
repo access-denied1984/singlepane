@@ -1416,6 +1416,14 @@ def snapshot_of(ctx, role):
     return found
 
 
+def enter_noticed(engine, data, task=None):
+    """`(new, problems)` of the items `data["noticed"]` of any role's result holds (`{location, seen, why}`): each is entered once as a finding;
+    a retry finds its journal there."""
+    if not isinstance(data, dict) or not data.get("noticed"):
+        return [], []
+    return findings_module.enter_all(engine, data["noticed"], task=task)
+
+
 def role_run(ctx, step):
     role = ctx.flow.role_of_node(step)
     folder = workspace(ctx)
@@ -1533,8 +1541,8 @@ def role_recover(ctx, step, started):
     check = role_check(ctx, role) if "check" in info else None      # a role whose check setting was removed since the start is unchecked
     if check and not moved and verdict != processes.FAILED and (wrong := check.problems(verdict, data, info["check"])):
         verdict, data = check.INVALID, {"problems": wrong}
-    if verdict != processes.FAILED and isinstance(data, dict) and data.get("findings"):
-        _, problems = findings_module.enter_all(ctx.engine, data["findings"], task=ctx.task.number if ctx.task is not None else ctx.facts.origin)      # once: a finding already entered is not entered again
+    if verdict != processes.FAILED:
+        _, problems = enter_noticed(ctx.engine, data, task=ctx.task.number if ctx.task is not None else ctx.facts.origin)
         for problem in problems:
             ctx.journal.append({"note": f"a finding of {role} was not entered: {problem}", "source": "engine"})
     return Done(verdict, data, head, entries_module.source_of(role, answering_role(ctx)), found.get("session"), found.get("usage"), info.get("model"))
