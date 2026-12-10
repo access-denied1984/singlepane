@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, daemon, events, settings, webhooks
-from singlepane.engine.ports import Facts, Pr
-from singlepane.engine.refs import Ref
+from vataga import cli
+from vataga.engine import api, daemon, events, settings, webhooks
+from vataga.engine.ports import Facts, Pr
+from vataga.engine.refs import Ref
 from tests.engine.test_daemon import REPOSITORY, machine  # noqa: F401  (fixture)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "github" / "hooks"
@@ -89,7 +89,7 @@ def test_a_signature_is_the_hmac_sha256_of_the_body_with_the_secret():
 
 
 def test_the_secret_file_is_created_0600_at_first_use_and_kept(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[webhooks]\nsecret_file = "{tmp_path / "state" / "hook.secret"}"\n')
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     first = webhooks.secret(loaded)
@@ -98,7 +98,7 @@ def test_the_secret_file_is_created_0600_at_first_use_and_kept(tmp_path, monkeyp
 
 
 def test_the_webhook_settings_have_their_shipped_values(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[repositories.acme]\ntracker = "github:acme/demo"\n')
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     assert loaded.value("daemon.webhook_poll_interval") == 1800
@@ -215,7 +215,7 @@ def test_a_failed_read_of_the_sources_does_not_drop_the_wake_of_the_known_refere
 
 @pytest.fixture
 def listener(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n[webhooks]\nsecret_file = "{tmp_path / "hook.secret"}"\n')
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     (tmp_path / "hook.secret").write_text(SECRET + "\n")
@@ -314,7 +314,7 @@ class Hooks:
 
 @pytest.fixture
 def host():
-    from singlepane.adapters.github.issues_transport import Transport
+    from vataga.adapters.github.issues_transport import Transport
     fake = Hooks()
     fake.http = Transport(lambda: "t0ken", fake)
     return fake
@@ -358,7 +358,7 @@ def cli_machine(machine, monkeypatch, capsys):  # noqa: F811
     machine.set(f'[web]\napi_url = "https://box.ts.net:8443"\n[webhooks]\nsecret_file = "{machine.root / "hook.secret"}"\n'
                 f'[api]\ntoken_file = "{machine.root / "api.token"}"\n')
     host = Hooks()
-    from singlepane.adapters.github.issues_transport import Transport
+    from vataga.adapters.github.issues_transport import Transport
     monkeypatch.setattr(webhooks, "connect", lambda loaded, repository: Transport(lambda: "t0ken", host))
     machine.hooks = host
     return machine
@@ -665,7 +665,7 @@ class ForgejoHooks:
 
 @pytest.fixture
 def forgejo_host():
-    from singlepane.adapters.github.issues_transport import Transport
+    from vataga.adapters.github.issues_transport import Transport
     fake = ForgejoHooks()
     fake.http = Transport(lambda: "t0ken", fake)
     return fake
@@ -714,7 +714,7 @@ def forgejo_cli(machine, monkeypatch, capsys):  # noqa: F811
                                    f'[api]\ntoken_file = "{machine.root / "api.token"}"\n[repositories.{REPOSITORY}]\nengine = "new"\n'
                                    f'tracker = "forgejo:acme/demo"\ncode_host = "forgejo"\nhost_url = "https://forgejo.example"\n')
     host = ForgejoHooks()
-    from singlepane.adapters.github.issues_transport import Transport
+    from vataga.adapters.github.issues_transport import Transport
     monkeypatch.setattr(webhooks, "connect", lambda loaded, repository: Transport(lambda: "t0ken", host))
     machine.hooks = host
     return machine

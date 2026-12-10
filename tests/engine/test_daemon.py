@@ -18,14 +18,14 @@ import pytest
 
 from tests.engine.numbered import Numbered, read_queue
 from tests.engine.pr_comments_trim import trimmed
-from singlepane import cli
-from singlepane.engine import daemon, inbox, queue_tree, run, settings, store, works_on
-from singlepane.engine.agent import FINISHED, RUNNING, UNKNOWN
-from singlepane.engine.decisions import End, Wait, Step
-from singlepane.engine.journal import Journal
-from singlepane.engine.refs import Ref
-from singlepane.engine.ports import Facts, QueueEntry, Task
-from singlepane.engine.run import Outcome
+from vataga import cli
+from vataga.engine import daemon, inbox, queue_tree, run, settings, store, works_on
+from vataga.engine.agent import FINISHED, RUNNING, UNKNOWN
+from vataga.engine.decisions import End, Wait, Step
+from vataga.engine.journal import Journal
+from vataga.engine.refs import Ref
+from vataga.engine.ports import Facts, QueueEntry, Task
+from vataga.engine.run import Outcome
 
 REPOSITORY = "demo"
 REF1 = Ref(REPOSITORY, "task", "1", "")
@@ -211,7 +211,7 @@ class Machine:
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     return Machine(tmp_path, "[queue]\nparallel = 1\n")
 
 
@@ -511,7 +511,7 @@ def test_one_task_failing_does_not_stop_the_others(machine):
 
 def test_the_unit_runs_the_daemon_of_this_machines_settings():
     text = daemon.unit_text(Path("/home/x/machine.toml"), python="/usr/bin/python3", path="/home/x/.local/bin:/usr/bin")
-    assert "ExecStart=/usr/bin/python3 -m singlepane --config /home/x/machine.toml engine daemon" in text
+    assert "ExecStart=/usr/bin/python3 -m vataga --config /home/x/machine.toml engine daemon" in text
     assert "Restart=on-failure" in text and "WantedBy=default.target" in text
     assert "PATH=/home/x/.local/bin:/usr/bin" in text           # the agents' commands (hermes) are found
 
@@ -520,7 +520,7 @@ def test_install_writes_the_unit_and_installs_nothing(machine, tmp_path, capsys,
     calls = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
     code = cli.run(["--config", str(machine.machine), "engine", "install", "--unit-dir", str(tmp_path / "units")])
-    unit = tmp_path / "units" / "singlepane-engine.service"
+    unit = tmp_path / "units" / "vataga-engine.service"
     assert code == 0 and unit.is_file() and "engine daemon" in unit.read_text()
     assert calls == [] and "systemctl --user" in capsys.readouterr().out
 
@@ -593,7 +593,7 @@ def test_a_queued_task_moves_to_the_merge_question_with_no_command(tmp_path, mon
     fakes = importlib.util.module_from_spec(spec)
     sys.modules["engine_test_run_fakes"] = fakes
     spec.loader.exec_module(fakes)
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     world, agent, engine = fakes.build(tmp_path, fakes.SCRIPT, running=1)
     engine.tracker.queue_candidates = lambda: [engine.tracker.task(fakes.NUMBER)]
     (tmp_path / "machine.toml").write_text("")
@@ -1060,8 +1060,8 @@ JOURNALS = Path(__file__).parent / "fixtures" / "journals"
 
 def journal_dirs():
     dirs = [JOURNALS]
-    if os.environ.get("SINGLEPANE_JOURNALS"):
-        dirs.append(Path(os.environ["SINGLEPANE_JOURNALS"]))
+    if os.environ.get("VATAGA_JOURNALS"):
+        dirs.append(Path(os.environ["VATAGA_JOURNALS"]))
     return dirs
 
 
@@ -1523,7 +1523,7 @@ class TreeTracker:
         return sum(call[0] == name for call in self.calls)
 
     def queue(self):
-        from singlepane.engine.ports import QueueEntry
+        from vataga.engine.ports import QueueEntry
         self.call("queue")
         return [QueueEntry("task", task=self.rows[n]) for n in self.queued]
 
@@ -1936,7 +1936,7 @@ def test_idle_notice_zero_is_off(machine):
 
 
 def test_slow_poll_logged(machine):
-    from singlepane.adapters.github.issues_transport import Stats
+    from vataga.adapters.github.issues_transport import Stats
     stats = Stats(clock=lambda: machine.time)
     for outcome in ("200", "200", "304"):
         stats.record(outcome)

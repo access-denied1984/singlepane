@@ -2,7 +2,7 @@
 lead to or from a disabled node (a layer changes one leaf, `disabled = true` removes an entry of a lower layer)."""
 from pathlib import Path
 
-from singlepane.engine import settings
+from vataga.engine import settings
 
 ENDS = ("done", "task closed")      # the end `stopped` is kept only by a caller that keeps an edge to it
 

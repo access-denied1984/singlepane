@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from singlepane.engine import run
+from vataga.engine import run
 
 SETTINGS = {"merge_via": "host", "require_up_to_date": True, "merge_method": "merge"}
 

@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from singlepane.engine import agents, processes, run, settings_view
-from singlepane.engine.agent import AgentError
+from vataga.engine import agents, processes, run, settings_view
+from vataga.engine.agent import AgentError
 from tests.engine import test_live_check as live
 from tests.engine import test_run as base
 
@@ -43,7 +43,7 @@ def run_script(tmp_path, script, env, adapter=None):
 
 def write_result(value):
     """A script that writes `value` (a JSON text) as the role's result."""
-    return f"mkdir -p .singlepane && cat > .singlepane/result.json <<'EOF'\n{json.dumps(value)}\nEOF\n"
+    return f"mkdir -p .vataga && cat > .vataga/result.json <<'EOF'\n{json.dumps(value)}\nEOF\n"
 
 
 # redact_all
@@ -265,7 +265,7 @@ def noisy(value):
 def test_result_file_scrubbed_before_read(tmp_path):
     adapter, handle, work = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
     assert adapter.scrub(handle, [SECRET]) is True
-    assert SECRET not in (work / ".singlepane" / "result.json").read_text()
+    assert SECRET not in (work / ".vataga" / "result.json").read_text()
     assert (tmp_path / "agents" / handle / "scrubbed").exists()
     assert adapter.result(handle, hidden=[SECRET])["data"] == {"note": "***"}          # what is read afterwards is the redacted file
 
@@ -273,9 +273,9 @@ def test_result_file_scrubbed_before_read(tmp_path):
 def test_raw_files_scrubbed_after_read(tmp_path):
     adapter, handle, work = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
     adapter.result(handle, hidden=[SECRET])
-    assert SECRET in (work / ".singlepane" / "result.json").read_text()          # reading redacts the answer, not the role's own file
+    assert SECRET in (work / ".vataga" / "result.json").read_text()          # reading redacts the answer, not the role's own file
     assert adapter.scrub(handle, [SECRET])
-    assert SECRET not in folder_text(tmp_path, handle) and SECRET not in (work / ".singlepane" / "result.json").read_text()
+    assert SECRET not in folder_text(tmp_path, handle) and SECRET not in (work / ".vataga" / "result.json").read_text()
     assert (tmp_path / "agents" / handle / "result.json").exists() and (tmp_path / "agents" / handle / "scrubbed").exists()
 
 
@@ -283,7 +283,7 @@ def test_scrub_deletes_what_cannot_be_verified(tmp_path):
     adapter, handle, work = run_script(tmp_path, noisy(SECRET), {"TOKEN": SECRET})
     assert adapter.scrub(handle, ["another-value"])                     # the values given are not the ones the role got
     home = tmp_path / "agents" / handle
-    assert not (home / "out.jsonl").exists() and not (home / "err.txt").exists() and not (work / ".singlepane" / "result.json").exists()
+    assert not (home / "out.jsonl").exists() and not (home / "err.txt").exists() and not (work / ".vataga" / "result.json").exists()
     assert (home / "scrubbed").exists()
 
 

@@ -1,10 +1,10 @@
 // Draws one of the page's screens as the page does: the same frame helpers (C6), the screen's own `register`, no server.
-import "../singlepane/web/api.js";
-import * as frame from "../singlepane/web/frame.js";
-import * as tasks from "../singlepane/web/screens/tasks.js";
-import * as inbox from "../singlepane/web/screens/inbox.js";
-import * as report from "../singlepane/web/screens/report.js";
-import * as settings from "../singlepane/web/screens/settings.js";
+import "../vataga/web/api.js";
+import * as frame from "../vataga/web/frame.js";
+import * as tasks from "../vataga/web/screens/tasks.js";
+import * as inbox from "../vataga/web/screens/inbox.js";
+import * as report from "../vataga/web/screens/report.js";
+import * as settings from "../vataga/web/screens/settings.js";
 
 const SCREENS = { tasks, inbox, report, settings };
 

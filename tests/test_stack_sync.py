@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import stack_sync  # noqa: E402
+from vataga.core import stack_sync  # noqa: E402
 
 
 def pr(number, head, base, decision=None, state="BLOCKED", oid=None):
@@ -194,7 +194,7 @@ class RealGitOnARepo(unittest.TestCase):
         self.assertEqual(sh(self.origin, "show", "feat:a.txt"), "2")
 
     def run_of_the_branch(self):
-        from singlepane.core import kanban_run
+        from vataga.core import kanban_run
         state = kanban_run.state_dir_of(self.repo)
         (state / "kanban").mkdir(parents=True, exist_ok=True)
         (state / "kanban" / "r-1.json").write_text(json.dumps({"id": "r-1", "branch": "feat"}))
@@ -303,7 +303,7 @@ class RealGitRegenerates(RealGitOnARepo):
 class Projects(unittest.TestCase):
     def test_only_projects_that_deliver_by_pull_request_have_stacks_to_sync(self):
         from types import SimpleNamespace
-        from singlepane import cli
+        from vataga import cli
         machine = SimpleNamespace(projects={
             "pr": SimpleNamespace(name="pr", delivery="pr"), "push": SimpleNamespace(name="push", delivery="push"),
             "preview": SimpleNamespace(name="preview", delivery="preview")})

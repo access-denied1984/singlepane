@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, daemon, inbox, run
-from singlepane.engine.journal import Journal
+from vataga import cli
+from vataga.engine import api, daemon, inbox, run
+from vataga.engine.journal import Journal
 
 
 def load(name, file):
@@ -46,7 +46,7 @@ def open_qid(tmp_path):
 
 
 def test_answer_wakes_the_daemon(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = dfakes.Machine(tmp_path, "[queue]\nparallel = 1\n")
     machine.tracker.add(1)
     found = machine.daemon()
@@ -170,7 +170,7 @@ def test_step_asking_while_answer_waits(tmp_path):
 
 
 def failed_machine(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = dfakes.Machine(tmp_path, "[daemon]\nfailures = 3\n")
     machine.tracker.add(1)
     found = machine.daemon()

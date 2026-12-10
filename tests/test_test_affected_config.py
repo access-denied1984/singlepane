@@ -27,7 +27,7 @@ CONFIG = json.loads((ROOT / "tools" / "test-affected.json").read_text())
 SUITES = CONFIG["suites"]
 TRACKED = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True).strip("\0").split("\0")
 TESTS = [path for path in TRACKED if fnmatch(Path(path).name, "test_*.py")
-         and not path.startswith(("singlepane/", "tools/coverage/"))]   # modules whose names only look like tests
+         and not path.startswith(("vataga/", "tools/coverage/"))]   # modules whose names only look like tests
 
 
 def owners(path):
@@ -75,7 +75,7 @@ def test_the_trees_are_the_suites():
     assert owners("tests/engine/test_deleted_path.py") == ["engine"]
     assert owners("tests/client/test_wait_gate.py") == ["client"]
     assert owners("tests/test_config.py") == ["core"]
-    assert owners("plugins/singlepane/tests/test_views.py") == ["plugins"]
+    assert owners("plugins/vataga/tests/test_views.py") == ["plugins"]
     assert owners("tests/product/test_features.py") == ["product"]
     assert owners("tests/test_deny_terms.py") == ["deny-terms"]
     assert ("stories" in SUITES) == (ROOT / "stories").is_dir()
@@ -90,19 +90,19 @@ def test_python_suites_collect_a_map_and_keep_a_file_on_one_worker():
 
 
 def test_a_python_source_selects_every_suite_that_imports_the_package():
-    assert set(plan("singlepane/cli.py")) == PYTHON_SUITES | {"deny-terms"}
-    assert set(plan("singlepane/engine/run.py")) == PYTHON_SUITES | {"deny-terms"}
+    assert set(plan("vataga/cli.py")) == PYTHON_SUITES | {"deny-terms"}
+    assert set(plan("vataga/engine/run.py")) == PYTHON_SUITES | {"deny-terms"}
 
 
-@pytest.mark.parametrize("path", ["singlepane/engine/defaults.toml", "singlepane/engine/settings.schema.json",
-                                  "singlepane/engine/roles/worker.md"])
+@pytest.mark.parametrize("path", ["vataga/engine/defaults.toml", "vataga/engine/settings.schema.json",
+                                  "vataga/engine/roles/worker.md"])
 def test_data_read_at_run_time_runs_engine_and_client_whole(path):
     found = plan(path)
     assert found["engine"] is None and found["client"] is None
 
 
 def test_a_web_file_runs_the_page_tests_only():
-    found = plan("singlepane/web/app.js")
+    found = plan("vataga/web/app.js")
     assert "tests/engine/test_web_page.py" in found["engine"]
     assert sorted(found["core"]) == ["tests/test_package.py", "tests/test_page_budget.py"]
     assert set(found) == {"engine", "core", "deny-terms"}
@@ -122,10 +122,10 @@ def test_an_ignored_or_foreign_file_a_test_reads_still_selects_it(path, suite):
 
 
 @pytest.mark.parametrize("path, test", [
-    ("plugins/singlepane/desktop/plugin.js", "tests/test_capacity_ui.py"),
-    ("plugins/singlepane/desktop/plugin.js", "tests/test_controls_scope_ui.py"),
+    ("plugins/vataga/desktop/plugin.js", "tests/test_capacity_ui.py"),
+    ("plugins/vataga/desktop/plugin.js", "tests/test_controls_scope_ui.py"),
     (".gitignore", "tests/test_package.py"),
-    ("singlepane/web/app.js", "tests/test_page_budget.py"),
+    ("vataga/web/app.js", "tests/test_page_budget.py"),
     ("tests/engine/page_waves.js", "tests/test_page_budget.py"),
     ("tests/engine/numbered.py", "tests/test_page_budget.py"),
     ("tests/engine/test_daemon.py", "tests/test_page_budget.py"),
@@ -190,7 +190,7 @@ def test_a_common_test_file_runs_with_every_partial_run():
         if common:
             # and one file reads every source, so a source change never leaves the suite with nothing to start
             readers = suite["comment_only"]["readers"].values()
-            assert any("singlepane/*" in globs or "*" in globs for globs in readers), name
+            assert any("vataga/*" in globs or "*" in globs for globs in readers), name
 
 
 def test_the_files_the_config_names_exist():
@@ -213,7 +213,8 @@ RECORDED_MERGES = {
 def test_a_dry_run_of_a_recorded_merge_names_its_suites(merge, tmp_path):
     if subprocess.run(["git", "cat-file", "-e", merge + "^2"], cwd=ROOT, capture_output=True).returncode:
         pytest.skip(f"merge {merge} is not in this clone")
-    then, tree = json.loads(json.dumps(CONFIG)), TOOL.CommitTree(str(ROOT), merge)
+    # the merges predate the rename of the project: their changed paths are under the old name, so the config is read as it was then
+    then, tree = json.loads(json.dumps(CONFIG).replace("vataga", "singlepane")), TOOL.CommitTree(str(ROOT), merge)
     for rule in then["rules"]:              # the tool refuses a rule naming a test file that was written after the merge
         if "files" in rule:
             rule["files"] = [path for path in rule["files"] if not path.startswith("tests/") or tree.has(path)]

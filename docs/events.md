@@ -12,7 +12,7 @@ Design source: Annex E and Annex T of issue #23.
 `card.closed`, `card.deleted`, `queue.changed`, `slot.free`, `run.resume`, `reconcile.subject`.
 
 ## Tracker poll (`core/card_poll.py`)
-`singlepane poll` (the tick and the watch loop on their own clock every `poll_every` seconds of the project, default
+`vataga poll` (the tick and the watch loop on their own clock every `poll_every` seconds of the project, default
 300; the watch with `--force` after a change) reads the cards of the queued epics and of the runs that hold a card through the tracker's `read_card(n)`:
 `Found(record) | NotFound | Unknown(reason)`. A card the snapshot knew that the epic no longer lists is read by its
 number: `NotFound` is a deletion, `Found` a card taken out of the epic (no event). A whole poll of a project runs under
@@ -49,10 +49,10 @@ forge that does not answer) is the event's, nothing is swallowed into a message.
 minutes; later events of the key wait. After the 5th failure the owner is told which event failed and the run of the
 event gets an open item `event:<id>` (`source: event`, subject `run:<id>`; an event of no run only the message); the
 event is not tried again by the tick and the next event of its key runs. The owner fixes the cause and runs
-`singlepane events run`: that run tries every given-up event again from its first attempt (its retry row keeps
+`vataga events run`: that run tries every given-up event again from its first attempt (its retry row keeps
 `recovering` through all later attempts, failed or backed off) and closes the item when the event is finally
 handled; while it fails the item stays open. The item of an event does not stop that event's own redelivery in the
-item gate (it is ignored there, so no board task is opened for it); every other open item still does. A dispatcher that ends with retries pending asks for one `singlepane events run` at the earliest time
+item gate (it is ignored there, so no board task is opened for it); every other open item still does. A dispatcher that ends with retries pending asks for one `vataga events run` at the earliest time
 (`systemd-run --user --on-active`, with the `--config` of the command that asked); the next tick's dispatch also finds
 due retries. A manual `kanban deliver` that cannot run because an earlier event of its run waits for its retry fails
 with that event named, leaves its own event in the inbox and asks for the retry time.
@@ -183,17 +183,17 @@ their callables are registered in `core/reactions.py`; the handlers bind the bod
 fails when a row using it is evaluated.
 
 ## Reconcile timer
-`singlepane reconcile` is the pass the timer runs, under the tick's lock and with the tick's stop on a merge into its own checkout: it re-checks every live subject through events and then starts the ready cards and runs the jobs as the tick does, so the timer loses nothing by the change. It re-checks every live subject through events, so an event that was
+`vataga reconcile` is the pass the timer runs, under the tick's lock and with the tick's stop on a merge into its own checkout: it re-checks every live subject through events and then starts the ready cards and runs the jobs as the tick does, so the timer loses nothing by the change. It re-checks every live subject through events, so an event that was
 lost (a hook that did not fire, a machine that was off) is found from the state of the board and the forge. A new
 generation makes each `reconcile.subject` a new event, so every reconcile checks the same run again; the same generation
 is one event. The timer is the Hermes cron job `harness-tick`: the machine setting `reconcile_every` (minutes, 1–1440,
 default 15, machine file only) is its schedule (`every <n>m`) and its script `harness-reconcile.sh` runs
-`singlepane reconcile`; `singlepane timer` sets both (the job itself must exist; `timer --show` prints the schedule
+`vataga reconcile`; `vataga timer` sets both (the job itself must exist; `timer --show` prints the schedule
 read back from `hermes cron list`). The time of each reconcile is kept in `reconcile.json` beside the machine file;
-`singlepane watch` runs one reconcile at once when that time is more than twice `reconcile_every` ago (the machine
+`vataga watch` runs one reconcile at once when that time is more than twice `reconcile_every` ago (the machine
 slept through the timer).
 
-## GitHub as a source (`singlepane watch`)
+## GitHub as a source (`vataga watch`)
 After a feed's ETag changes (and once at start) the watch reads, per GitHub repository, `gh pr list --state all
 --author @me --search "updated:>=<cursor>"` plus every PR a live run holds (a merged PR is not in an open list), and
 appends `pr.opened`, `pr.head_moved`, `pr.merged`, `pr.closed` and `pr.review_activity` events with ids taken from
@@ -209,8 +209,8 @@ pass though GitHub then answers 304, and the ETags are learned before the initia
 lost. A repository that cannot be named at start is asked again and reconciled meanwhile. The events of these kinds have no handler yet: they are recorded as handled.
 
 ## Commands
-`singlepane events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
-`retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `singlepane reconcile`, the tick and
+`vataga events run` handles the inbox (and tries the given-up events again); `events list [--json]` shows each event with its state (`pending`, `done`,
+`retry`, `given_up`, `unknown`); `events show <id>` shows one event with its retry row. `vataga reconcile`, the tick and
 `kanban sweep` append a `reconcile.subject` of a new generation for each run that is not over and, for the first two,
 each intent of the owner's queue in the queue store (subject `queue:card:<n>` or `queue:epic:<name>`, no run: the handler reads a card entry's card in the tracker and drops the entry from the queue when the card is closed;
 an unreachable tracker changes nothing; the planning decides what starts), and dispatch; `reconcile` and `tick` are the same pass (`tick` also takes `--dry-run`); `kanban deliver` appends its
@@ -218,7 +218,7 @@ own `board.task_done` and dispatches the run's key only; the board hook appends 
 starts `events run` detached.
 
 ## Tracker status journal and human changes
-A run keeps the writes of its card's status in its own file (`core/status_journal.py`), so singlepane's writes are told
+A run keeps the writes of its card's status in its own file (`core/status_journal.py`), so vataga's writes are told
 apart from changes made by people during the run:
 
 - `intent_at_claim`: the card's status at the claim (for a local delivery, read before the executor's claim moves the
@@ -246,9 +246,9 @@ apart from changes made by people during the run:
 - A write that must land (the merge's, and the restore of a run that ended) is owed until the tracker has it: the run
   keeps `status_owed` or stays unrestored, and the reconcile sweep includes it even when its phase is over, so a
   restart or a tracker that was down does not drop it.
-- `history: [{at, event, before, after, by}]`, `by` being `singlepane`, `human` or `unknown`; an event name with a suffix
+- `history: [{at, event, before, after, by}]`, `by` being `vataga`, `human` or `unknown`; an event name with a suffix
   (`:confirmed`, `:lost`, `:human`, `:race`) is a decision about the write of that event. Human changes and races are
-  listed by `singlepane status`.
+  listed by `vataga status`.
 
 The journal covers every path that writes the card's status: the project's generic status move (`kanban_run.move`), the
 GitHub projection (`projection.process`, with its gate and stored state kept), and the local delivery (its claim stores the

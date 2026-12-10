@@ -9,8 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO  # noqa: E402
-from singlepane.core import review_cap  # noqa: E402
-from singlepane.settings import config, roles  # noqa: E402
+from vataga.core import review_cap  # noqa: E402
+from vataga.settings import config, roles  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -108,10 +108,10 @@ class Roles(unittest.TestCase):
         self.refused(WORKER.format(p="p").replace('on = { done = "deliver" }', 'on = { done = "deliver" }\nstand = "yes"'), "stand is true or false")
 
     def test_the_default_preset_is_in_the_roles_table_of_workflow_toml(self):
-        with (ROOT / "singlepane" / "defaults" / "workflow.toml").open("rb") as handle:
+        with (ROOT / "vataga" / "defaults" / "workflow.toml").open("rb") as handle:
             table = tomllib.load(handle)["roles"]
         self.assertEqual(set(table["default"]), {"worker", "reviewer", "qa", "orchestrator", "architect"})
-        self.assertFalse((ROOT / "singlepane" / "defaults" / "role_presets.toml").exists())
+        self.assertFalse((ROOT / "vataga" / "defaults" / "role_presets.toml").exists())
 
     def test_the_shipped_briefs_exist_and_resolve_when_the_config_repository_has_none(self):
         empty = self.dir / "empty"
@@ -119,18 +119,18 @@ class Roles(unittest.TestCase):
         for name in ("worker", "reviewer", "qa", "orchestrator", "architect"):
             role = self.machine().projects["a"].roles.role(name)
             found = roles.brief_path(role, empty)
-            self.assertEqual(found.parent, ROOT / "singlepane" / "defaults" / "roles")
+            self.assertEqual(found.parent, ROOT / "vataga" / "defaults" / "roles")
             self.assertTrue(found.read_text().strip())
 
     def test_the_shipped_briefs_say_finish_with_a_verdict_and_never_block(self):
         for name in ("worker", "reviewer", "qa", "orchestrator", "architect"):
-            text = (ROOT / "singlepane" / "defaults" / "roles" / f"{name}.md").read_text()
+            text = (ROOT / "vataga" / "defaults" / "roles" / f"{name}.md").read_text()
             self.assertIn("verdict", text)
             self.assertNotIn("block the task with", text)
 
     def test_the_shipped_defaults_ship_with_the_package(self):
         with (ROOT / "pyproject.toml").open("rb") as handle:
-            data = tomllib.load(handle)["tool"]["setuptools"]["package-data"]["singlepane"]
+            data = tomllib.load(handle)["tool"]["setuptools"]["package-data"]["vataga"]
         self.assertIn("defaults/roles/*.md", data)
         self.assertIn("defaults/*.toml", data)
 
@@ -305,7 +305,7 @@ on = { done = "deliver" }
             self.refused(WORKER.format(p="p").replace('verdicts', f'round_limit = {bad}\nverdicts'), "round_limit")
 
     def test_no_verdict_name_is_known_to_the_code(self):
-        source = (ROOT / "singlepane" / "settings" / "roles.py").read_text()
+        source = (ROOT / "vataga" / "settings" / "roles.py").read_text()
         for name in ("escalate", "no_go", "\"go\"", "\"done\"", "\"pass\"", "\"fail\""):
             self.assertNotIn(name, source.split('"""', 2)[2], name)
 

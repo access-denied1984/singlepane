@@ -12,5 +12,5 @@ if os.environ.get("FAKE_LOG"):
 sys.stdout.write((Path(__file__).parent / "codex_stream.jsonl").read_text())
 if "FAKE_RESULT" in os.environ:
     folder = Path(args[args.index("-C") + 1])
-    (folder / ".singlepane").mkdir(exist_ok=True)
-    (folder / ".singlepane" / "result.json").write_text(os.environ["FAKE_RESULT"])
+    (folder / ".vataga").mkdir(exist_ok=True)
+    (folder / ".vataga" / "result.json").write_text(os.environ["FAKE_RESULT"])

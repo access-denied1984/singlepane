@@ -4,10 +4,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from singlepane import cli
-from singlepane.accounts import endpoint
-from singlepane.accounts.usage import Credits as usage_credits, UsageError, Window, Windows
-from singlepane.engine import providers, settings
+from vataga import cli
+from vataga.accounts import endpoint
+from vataga.accounts.usage import Credits as usage_credits, UsageError, Window, Windows
+from vataga.engine import providers, settings
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 

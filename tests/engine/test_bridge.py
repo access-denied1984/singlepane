@@ -1,4 +1,4 @@
-"""The bridge (singlepane/engine/bridge.py): an adapter in any language is a process that speaks JSON lines; the example adapter
+"""The bridge (vataga/engine/bridge.py): an adapter in any language is a process that speaks JSON lines; the example adapter
 (examples/adapters/file-tracker/index.js, run by `node`) serves the tracker port over a JSON file.
 
 Misbehaving adapters are the example wrapped in a few lines of JavaScript: it answers its `hello` and then, once (a marker file
@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import bridge, guard, run, settings, trackers
-from singlepane.engine.ports import Epic, IncompleteRead, Mention, QueueEntry, Task
-from singlepane.ports.tracker import TrackerError
+from vataga.engine import bridge, guard, run, settings, trackers
+from vataga.engine.ports import Epic, IncompleteRead, Mention, QueueEntry, Task
+from vataga.ports.tracker import TrackerError
 from tests.engine import test_run
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "adapters" / "file-tracker" / "index.js"
@@ -77,7 +77,7 @@ serve(methods, {{before(request, out) {{ {before}
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     logs = []
     monkeypatch.setattr(bridge, "LOG", logs.append)
     found = Setup(tmp_path)

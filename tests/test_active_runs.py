@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.core import kanban_run  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import kanban_run  # noqa: E402
 
 
 class ActiveRuns(unittest.TestCase):

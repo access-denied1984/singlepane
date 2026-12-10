@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HOOK = [sys.executable, "-m", "singlepane", "hook", "question-first"]
+HOOK = [sys.executable, "-m", "vataga", "hook", "question-first"]
 
 
 def run(payload):

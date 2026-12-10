@@ -1,9 +1,9 @@
-"""The action registry `ACTIONS` (singlepane/engine/run.py)."""
+"""The action registry `ACTIONS` (vataga/engine/run.py)."""
 import ast
 from pathlib import Path
 from types import SimpleNamespace
 
-from singlepane.engine import run
+from vataga.engine import run
 
 ASK_ONLY = {"yes"}      # `pass_owner_yes` records an ask step's yes by setting: an ask is no action of the registry
 
@@ -88,7 +88,7 @@ def test_git_branch_journals_the_target_only_when_asked_by_args(monkeypatch):
 # ---- `checkout target`: a detached worktree at the head of the target of a run (an epic with no branch of its own)
 import pytest   # noqa: E402
 
-from singlepane.engine import works_on   # noqa: E402
+from vataga.engine import works_on   # noqa: E402
 from tests.engine.test_epic_workflow import EPIC_LOCAL, EPIC_REMOTE, NO_BRANCH_EPIC, EpicHarness, WideHost   # noqa: E402
 from tests.engine.test_epic_branch import LOCAL_FLOW, PR_FLOW   # noqa: E402
 from tests.engine.test_git_adapter import commit, run as sh, world   # noqa: E402,F401  (fixture)
@@ -202,7 +202,7 @@ def test_checkout_head_is_run_head(tmp_path, monkeypatch, world):   # noqa: F811
 
 
 def test_qa_part_shows_the_check_of_the_checkout_head(tmp_path, monkeypatch, world):   # noqa: F811
-    from singlepane.engine.walk.scenarios import Selection
+    from vataga.engine.walk.scenarios import Selection
     h = remote_epic(tmp_path, monkeypatch, world, CHECK + (COMMAND_EPIC,))
     done, ctx = checkout(h)
     ctx.do = "checks"

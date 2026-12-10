@@ -1,8 +1,8 @@
 """Role `qa` in the shipped schemes `epic` and `epic local` (defaults.toml): where the gate sends an epic, and how a failure becomes tasks."""
 import pytest
 
-from singlepane.engine import interpret, scheme_check, settings
-from singlepane.engine.ports import Epic, Facts
+from vataga.engine import interpret, scheme_check, settings
+from vataga.engine.ports import Epic, Facts
 from tests.engine.cases import e
 
 FINDINGS = {"findings": [{"title": "t", "body": "b", "scenario": "s", "step": "a step"}]}

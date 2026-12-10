@@ -1,4 +1,4 @@
-"""The tasks of an epic are delivered into the epic's branch (singlepane/engine/epics.py, run.py, works_on.py, ports.py).
+"""The tasks of an epic are delivered into the epic's branch (vataga/engine/epics.py, run.py, works_on.py, ports.py).
 
 Real git (a bare `origin` and a clone); the tracker and the code host are fakes that keep one world: an epic #10 with the tasks #11, #12 (blocked
 by #11) and #13. The journals are real ones in a temporary folder. The workflows are the shipped schemes, or chains cut from them here (`schemes.cut`).
@@ -11,13 +11,13 @@ from pathlib import Path
 import pytest
 
 from tests.engine.numbered import Numbered
-from singlepane.engine import epics, guard, run, settings, works_on
-from singlepane.engine.scheme_flow import SchemeFlow
-from singlepane.engine.decisions import Step, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Comment, Facts, Pr, Task, Thread
+from vataga.engine import epics, guard, run, settings, works_on
+from vataga.engine.scheme_flow import SchemeFlow
+from vataga.engine.decisions import Step, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Comment, Facts, Pr, Task, Thread
 from tests.engine import schemes
-from singlepane.engine.refs import Ref
+from vataga.engine.refs import Ref
 from tests.engine import test_run as base
 from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
 
@@ -166,7 +166,7 @@ LOCAL_FLOW = shipped("task local", LOCAL_STEPS, {}, gates=("merge gate", "checko
 class Harness:
     def __init__(self, tmp_path, monkeypatch, world, text, flow, host_raises=False, tracker_world=None):
         self.repo, self.origin, self.git = world
-        monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+        monkeypatch.delenv("VATAGA_CONFIG", raising=False)
         (tmp_path / "engine.toml").write_text(text.format(more=""))
         self.tmp, self.w = tmp_path, tracker_world or Outside()
         self.host = Raising() if host_raises else Host(self.w, self.origin)

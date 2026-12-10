@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import run
+from vataga.engine import run
 
 ROOT = Path(__file__).resolve().parents[2]
 OLD_NAMES = {"Workflow", "STEPS", "ENGINE_OWN", "StepSpec"}
@@ -45,8 +45,8 @@ def scan(folder, skipped=()):
 
 
 def test_no_module_imports_the_old_decider():
-    assert not (ROOT / "singlepane/engine/decide.py").exists()
-    assert scan("singlepane/engine") == []
+    assert not (ROOT / "vataga/engine/decide.py").exists()
+    assert scan("vataga/engine") == []
 
 
 def test_no_test_imports_the_old_decider():
@@ -69,11 +69,11 @@ steps = ["take task", "worker", "checks"]
 
 def test_a_leftover_journal_of_a_workflow_without_nodes_breaks_no_listing(tmp_path, monkeypatch):
     """A user-layer workflow with only `steps` runs nothing; its journal is no workflow of the settings, for every reader."""
-    from singlepane.engine import daemon, inbox, refs, run
-    from singlepane.engine.journal import Journal
+    from vataga.engine import daemon, inbox, refs, run
+    from vataga.engine.journal import Journal
     from tests.engine.test_daemon import REPOSITORY, Machine
     from tests.engine.test_lists_read_nothing import rows_of
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = Machine(tmp_path, LEGACY)
     journal = Journal(REPOSITORY, "old-7", machine.state)
     journal.append({"workflow": "legacy"})
@@ -109,6 +109,6 @@ def test_the_shipped_schemes_carry_the_tags_that_replace_the_step_flags(workflow
 
 def test_a_round_with_no_on_end_counts_every_step_as_begun():
     """`begun` has no default `on_end`: a scheme that names none exempts no step."""
-    from singlepane.engine import rounds
+    from vataga.engine import rounds
     assert rounds.begun([{"step": "cleanup", "result": "ok"}], None)
     assert not rounds.begun([{"step": "cleanup", "result": "ok"}], "cleanup")

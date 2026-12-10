@@ -10,9 +10,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.core import controls  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import controls  # noqa: E402
+from vataga.settings import workflow  # noqa: E402
 
 
 class Set(unittest.TestCase):

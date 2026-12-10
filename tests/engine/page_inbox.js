@@ -1,4 +1,4 @@
-// Runs singlepane/web/screens/inbox.js against stub nodes and a stub SP (the English table), and prints what each case gives.
+// Runs vataga/web/screens/inbox.js against stub nodes and a stub SP (the English table), and prints what each case gives.
 // usage: node page_inbox.js <web directory>
 "use strict";
 const fs = require("fs");

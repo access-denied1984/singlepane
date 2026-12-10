@@ -2,8 +2,8 @@
 import json
 from dataclasses import replace
 
-from singlepane.engine import run
-from singlepane.engine.scheme import Scheme, parse
+from vataga.engine import run
+from vataga.engine.scheme import Scheme, parse
 
 # step names the registry holds under another action: the node `do`es the action with these args
 DOES = {"take task": ("set status", {"status": "taken"}), "task status: done": ("set status", {"status": "done"})}

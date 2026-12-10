@@ -1,13 +1,13 @@
-"""The interpreter of a scheme (singlepane/engine/interpret.py): the chain from the frontier, `per`, questions, rounds."""
+"""The interpreter of a scheme (vataga/engine/interpret.py): the chain from the frontier, `per`, questions, rounds."""
 import copy
 from dataclasses import replace
 
-from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.interpret import Env, Live, active_tokens, current_round, decide, replay
-from singlepane.engine.per import work_digest
-from singlepane.engine.ports import Facts, Task
-from singlepane.engine.scheme import parse
+from vataga.engine import journal_facts  # noqa: F401  (registers the facts)
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.interpret import Env, Live, active_tokens, current_round, decide, replay
+from vataga.engine.per import work_digest
+from vataga.engine.ports import Facts, Task
+from vataga.engine.scheme import parse
 
 
 class FakeLive:
@@ -236,7 +236,7 @@ def test_stale_sees_a_visit_the_path_has_since_cut_back():
 
 
 def test_touched_glob_double_star():
-    from singlepane.engine import cel
+    from vataga.engine import cel
     env = Env(facts(changed_paths=("a/b/c.py", "x.md")))
     assert cel.evaluate(cel.parse("touched('a/**')"), env) is True
     assert cel.evaluate(cel.parse("touched('b/**')"), env) is False
@@ -281,7 +281,7 @@ def test_a_stale_setup_does_not_take_back_an_open_question_and_runs_first_after_
 
 
 def test_work_the_snapshot_has_seen_is_not_new_and_work_it_has_not_is():
-    from singlepane.engine.per import new_work
+    from vataga.engine.per import new_work
     work = (("t1", "c1", "u1"), ("t2", "c2", "u2"))
     assert new_work(work, [{"started": "a", "snapshot": {"t1": {"c1": "u1"}}}]) == (("t2", "c2", "u2"),)
     assert new_work(work, []) == work

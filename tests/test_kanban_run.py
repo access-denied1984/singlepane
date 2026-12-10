@@ -16,9 +16,9 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import events, kanban_run  # noqa: E402
-from singlepane.settings import roles as role_data, workflow  # noqa: E402
-from singlepane.settings.config import Project  # noqa: E402
+from vataga.core import events, kanban_run  # noqa: E402
+from vataga.settings import roles as role_data, workflow  # noqa: E402
+from vataga.settings.config import Project  # noqa: E402
 
 ENV = {**os.environ, "TZ": "UTC"}
 ID = ("-c", "user.name=anon", "-c", "user.email=anon@localhost")
@@ -1135,7 +1135,7 @@ class KanbanRun(unittest.TestCase):
         self.assertIn(self.HEAD, body)
 
     def test_an_owner_reset_opens_one_owner_item_and_no_review_task(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         self.opened_run()
         self.condition(requires=[["reviewer:go"]], on_reset="owner")
         approved = [self.verdict("go", "01d123def456", 10)]
@@ -1166,7 +1166,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(len(self.delta_creates()), 1)
 
     def test_the_workflow_falls_back_to_the_old_keys_per_project(self):
-        from singlepane.core import merge_condition
+        from vataga.core import merge_condition
         run_review = replace(self.project, merge_approval="run_review")
         github = replace(self.project, merge_approval="github")
         self.assertEqual((merge_condition.effective(run_review, "auto").mode, merge_condition.effective(run_review).approver),
@@ -1191,7 +1191,7 @@ class KanbanRun(unittest.TestCase):
 
     def with_qa(self, **merge):
         """The project's roles get a `qa` after the reviewer; the workflow's merge settings are as given."""
-        from singlepane.settings import roles as role_data
+        from vataga.settings import roles as role_data
         graph = role_data.parse_graph("qa", {
             "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
                        "on": {"done": "reviewer"}},
@@ -1237,7 +1237,7 @@ class KanbanRun(unittest.TestCase):
 
     def test_a_reset_to_another_role_makes_one_attempt_of_that_role_and_merges_on_its_pass(self):
         from unittest import mock
-        from singlepane.core import local_delivery
+        from vataga.core import local_delivery
         self.opened_run()
         self.with_qa(requires=[["qa:pass"]], on_reset="qa:delta")
         self.qa_attempt("t_q1", [self.qa_run("pass", "01d123def456")])
@@ -1264,7 +1264,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual([(r["role"], r["verdict"], r["from_head"]) for r in kept], [("qa", "pass", "01d123def456")])
 
     def test_a_reset_to_a_role_the_roles_lack_goes_to_the_owner(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         self.opened_run()
         self.condition(requires=[["reviewer:go"]], on_reset="docs:full")
         self.condition_sweep([self.verdict("go", "01d123def456", 10)])
@@ -1423,7 +1423,7 @@ class KanbanRun(unittest.TestCase):
 
     def shipped_roles(self, **merge):
         """The project on the shipped `default` roles and its shipped `[merge]`, with a stand the test can watch."""
-        from singlepane.ports import stand as stand_port
+        from vataga.ports import stand as stand_port
         self.stand = FakeStand()
         stand_port.register("test-stand")(lambda options: self.stand)
         self.addCleanup(stand_port.FACTORIES.pop, "test-stand", None)
@@ -1718,7 +1718,7 @@ class KanbanRun(unittest.TestCase):
         self.assertEqual(self.stand.released, ["s-1", "s-2"])
 
     def test_a_retry_of_the_check_of_a_replaced_head_works_in_the_tree_on_that_head(self):
-        from singlepane.ports import stand as stand_port
+        from vataga.ports import stand as stand_port
         newer = self.push_during_check()
         self.assertEqual(self.condition_sweep(head=newer), [])
         kanban_run.accept_head(self.state_dir, "nt-7", newer)
@@ -2250,7 +2250,7 @@ class FixPr(KanbanRun):
         self.assertIn("exited with code 130", blocked["reason"])
 
     def test_fix_starts_for_conversation_item_without_legacy_threads(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='https://pr/9#77',
                                     thread=None, author='me', text='Please fix', created_at='2026-11-13')])
@@ -2265,7 +2265,7 @@ class FixPr(KanbanRun):
         self.assertNotEqual(s['id'], 'nt-pr9')
 
     def test_item_assessment_publishes_and_closes_conversation_item(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='https://pr/9#77',
                                     thread=None, author='me', text='Please fix', created_at='2026-11-13')])
@@ -2285,7 +2285,7 @@ class FixPr(KanbanRun):
         self.assertTrue(any('https://pr/9#77' in value for value in self.posted[0]))
 
     def test_fix_task_creation_recovers_after_interrupted_start(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='2026-11-13')])
@@ -2309,7 +2309,7 @@ class FixPr(KanbanRun):
         self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix:{git(s['worktree'], 'rev-parse', 'HEAD')}")
 
     def test_fix_assessment_requires_owner_decisions_of_its_run(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='2026-11-13')])
@@ -2324,7 +2324,7 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted, [])
 
     def test_changed_item_during_publish_approval_is_not_pushed(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         record = dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                       thread=None, author='me', text='fix', created_at='2026-11-13')
@@ -2345,7 +2345,7 @@ class FixPr(KanbanRun):
         self.assertEqual(git(self.dir / 'origin.git', 'show', 'feat/nt-7/x:x.py'), 'x = 5')
 
     def test_item_close_missing_reviewer_confirmation_returns_to_worker(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now')])
@@ -2364,7 +2364,7 @@ class FixPr(KanbanRun):
         self.assertEqual(call[call.index('--idempotency-key') + 1], f"harness:{s['id']}:fix:{git(s['worktree'], 'rev-parse', 'HEAD')}")
 
     def test_owner_verdict_in_item_assessment_can_be_listed(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:77', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now')])
@@ -2378,7 +2378,7 @@ class FixPr(KanbanRun):
         self.assertEqual(kanban_run.owner_threads(self.state_dir)[0]['threads'][0]['thread'], 'comment:77')
 
     def test_owner_item_decision_publishes_and_closes(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         for verdict in ('fixed', 'disagree'):
             with self.subTest(verdict=verdict):
                 store = Store(self.state_dir)
@@ -2402,7 +2402,7 @@ class FixPr(KanbanRun):
                 self.assertEqual(item['status'], 'done' if verdict == 'fixed' else 'not_doing')
 
     def test_a_fix_run_with_no_issue_number_still_loses_every_closing_link_on_update(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         closing = "Fixes https://github.com/o/r/issues/7"
         text = f"## What changed\n- X is cached now.\n\n## Checks\n- Tests passed.\n\n{closing}"
         for tracker in ("github", "forgejo"):
@@ -2440,7 +2440,7 @@ class FixPr(KanbanRun):
                     self.assertIn(closing, body)
 
     def test_owner_decision_cannot_change_reviewed_entries_or_publish_invalid_verdict(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id=f'comment:{n}', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now') for n in (1, 2)])
@@ -2465,7 +2465,7 @@ class FixPr(KanbanRun):
         self.assertEqual(self.posted, [])
 
     def test_non_object_item_assessment_returns_to_worker(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         store = Store(self.state_dir)
         store.collect('pr:9', [dict(id='comment:1', subject='pr:9', source='conversation', ref='url',
                                     thread=None, author='me', text='fix', created_at='now')])
@@ -3192,7 +3192,7 @@ class StoredStandRoute(unittest.TestCase):
 
     def test_kanban_show_clears_the_stored_stand_route_in_the_file(self):
         from types import SimpleNamespace
-        from singlepane import cli
+        from vataga import cli
         self.shipped_roles()
         self.stored(route_start={"role": "qa", "stage": "before", "source": "t_0", "findings": []})
         args = SimpleNamespace(command="kanban", action="show", run="nt-sync96", config=None)

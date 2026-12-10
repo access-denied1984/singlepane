@@ -5,9 +5,9 @@ from datetime import datetime
 
 import pytest
 
-from singlepane.engine import notify, settings
-from singlepane.engine.decisions import Wait
-from singlepane.engine.run import Outcome
+from vataga.engine import notify, settings
+from vataga.engine.decisions import Wait
+from vataga.engine.run import Outcome
 from tests.engine.test_daemon import REPOSITORY, Machine
 
 SET_UP = '[telegram]\nvia = "bot"\ntoken_file = "/nowhere/bot.token"\nowners = [42]\n[web]\napi_url = "https://box.ts.net:8443"\n'
@@ -44,7 +44,7 @@ class Recorder:
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     found = Machine(tmp_path, SET_UP)
     found.behaviour = lambda engine, number: Outcome(Wait("owner yes on merge"))
     found.tracker.add(5, status="backlog")
@@ -100,7 +100,7 @@ def test_inbox_change_triggers_send_without_waiting_for_poll(machine):
     found.watched([("demo#5", 0, {})])                     # the watcher saw the journal line
     found.tick()
     assert [q for q, _ in found.notifier.sends] == ["demo#5@0"]
-    assert found.notifier.sends[0][1].startswith("https://access-denied1984.github.io/singlepane/#api=")
+    assert found.notifier.sends[0][1].startswith("https://access-denied1984.github.io/vataga/#api=")
 
 
 def test_answered_question_closes_its_buttons(machine):
@@ -116,7 +116,7 @@ def test_answered_question_closes_its_buttons(machine):
 
 def test_open_url_shape(tmp_path):
     loaded = load(tmp_path, SET_UP)
-    page = "https://access-denied1984.github.io/singlepane/"
+    page = "https://access-denied1984.github.io/vataga/"
     assert notify.open_url(loaded, None, None) == page + "#api=https%3A%2F%2Fbox.ts.net%3A8443"
     assert notify.open_url(loaded, "acme/app#5", "acme/app#5@2") == (
         page + "#api=https%3A%2F%2Fbox.ts.net%3A8443&ref=acme%2Fapp%235&qid=acme%2Fapp%235%402")
@@ -163,7 +163,7 @@ def test_via_bot_without_token_is_not_set_up(tmp_path, machine):
 
 
 def test_none_adapter_logs_what_it_would_send(machine):
-    from singlepane.engine.adapters.notify_none import NoneNotify
+    from vataga.engine.adapters.notify_none import NoneNotify
     lines = []
     assert NoneNotify(lines.append).send(item(), "https://p/#api=x") == []
     assert "demo#5@1" in lines[0] and "https://p/#api=x" in lines[0]
@@ -243,7 +243,7 @@ def test_a_telegram_change_reconnects_with_the_old_taps_stopped_first(machine, m
 
 
 def test_no_connect_without_a_notifier_set_up(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     found = Machine(tmp_path, "").daemon()
     monkeypatch.setattr(notify, "connect", lambda *a, **k: pytest.fail("connected"))
     found.connect_notifier()

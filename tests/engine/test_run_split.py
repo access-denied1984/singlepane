@@ -1,9 +1,9 @@
-"""`split task` (singlepane/engine/run.py): the parts enter the queue in order and the work waiting on the task waits on its parts."""
+"""`split task` (vataga/engine/run.py): the parts enter the queue in order and the work waiting on the task waits on its parts."""
 from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import run
+from vataga.engine import run
 
 
 class Tracker:
@@ -117,8 +117,8 @@ def github_sandbox():
     or `not_planned`. That 422 body is the documented GitHub answer, NOT recorded: recording it needs a write to the
     sandbox repository, which this task does not do."""
     from tests.engine.test_github_adapter import REPO, Replay, url
-    from singlepane.adapters.github.issues_transport import Transport
-    from singlepane.engine.adapters import github
+    from vataga.adapters.github.issues_transport import Transport
+    from vataga.engine.adapters import github
 
     def patch(body):
         if body.get("state_reason") not in ("completed", "not_planned"):

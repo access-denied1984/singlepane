@@ -1,4 +1,4 @@
-// Runs singlepane/web/look.js against a stub page and a stub SP.
+// Runs vataga/web/look.js against a stub page and a stub SP.
 // usage: node look_apply.js <web directory>
 "use strict";
 const path = require("path");

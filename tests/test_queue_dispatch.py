@@ -5,7 +5,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from singlepane.core import queue_dispatch, queue_rule, queue_store
+from vataga.core import queue_dispatch, queue_rule, queue_store
 
 
 def settings(**own):

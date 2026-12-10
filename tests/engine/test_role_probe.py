@@ -1,8 +1,8 @@
-"""`singlepane engine role-probe` through the CLI, with the stand-in `hermes`."""
+"""`vataga engine role-probe` through the CLI, with the stand-in `hermes`."""
 import os
 from pathlib import Path
 
-from singlepane import cli
+from vataga import cli
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -12,7 +12,7 @@ def test_role_probe_prints_verdict_and_session(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "engine.toml").write_text('[agent]\nadapter = "hermes"\n')
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
-    monkeypatch.setattr("singlepane.engine.processes.STATE", tmp_path / "state")
+    monkeypatch.setattr("vataga.engine.processes.STATE", tmp_path / "state")
     folder = tmp_path / "f"
     folder.mkdir()
     code = cli.run(["--config", str(tmp_path / "none.toml"), "engine", "role-probe", "--role", "reviewer",
@@ -26,7 +26,7 @@ def probe_args(tmp_path, monkeypatch, *extra):
     monkeypatch.setenv("FAKE_RESULT", '{"verdict": "go", "data": {}}')
     monkeypatch.setenv("FAKE_LOG", str(tmp_path / "log"))
     (tmp_path / "engine.toml").write_text('[agent]\nadapter = "hermes"\n')
-    monkeypatch.setattr("singlepane.engine.processes.STATE", tmp_path / "state")
+    monkeypatch.setattr("vataga.engine.processes.STATE", tmp_path / "state")
     folder = tmp_path / "f"
     folder.mkdir()
     cli.run(["--config", str(tmp_path / "none.toml"), "engine", "role-probe", "--role", "reviewer",

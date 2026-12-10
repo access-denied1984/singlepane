@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.core import action_run, actions
-from singlepane.core.items import Store
+from vataga.core import action_run, actions
+from vataga.core.items import Store
 
 SUBJECT = 'run:nt-7'
 ITEM = 'decision:t_1:5'

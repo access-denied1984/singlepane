@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from singlepane.engine import settings, telegram_auth
+from vataga.engine import settings, telegram_auth
 
 TOKEN = "123:TEST"
 NOW = 1_800_000_000

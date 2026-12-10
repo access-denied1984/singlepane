@@ -2,7 +2,7 @@
 engine.toml is served by the engine, so the old queue, PR-fix queue and event inbox leave it alone."""
 import pytest
 
-from singlepane.core import events, handover, pr_fix_queue, queue_dispatch, queue_rule, queue_store
+from vataga.core import events, handover, pr_fix_queue, queue_dispatch, queue_rule, queue_store
 
 
 @pytest.fixture
@@ -10,7 +10,7 @@ def machine(tmp_path, monkeypatch):
     """A home whose machine folder holds an engine.toml handing `handed` over (and `kept` not)."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(handover, "tables", handover.read_tables)
-    folder = tmp_path / ".config" / "singlepane"
+    folder = tmp_path / ".config" / "vataga"
     folder.mkdir(parents=True)
     (folder / "engine.toml").write_text('[repositories.handed]\nengine = "new"\npath = "/work/handed"\n'
                                         '[repositories.kept]\ntracker = "github:a/kept"\n')
@@ -65,7 +65,7 @@ def test_the_event_inbox_leaves_the_events_of_a_handed_over_repository(machine, 
                                           observed_at="2026-12-02T10:00:00+00:00"))
     seen = []
     handlers = {kind: (lambda record: seen.append(record["project"])) for kind in events.KINDS}
-    limits = __import__("singlepane.settings.workflow", fromlist=["build"]).build().limits.events
+    limits = __import__("vataga.settings.workflow", fromlist=["build"]).build().limits.events
     events.dispatch([state], handlers, limits_of=lambda _: limits, now=lambda: 1_800_000_000.0)
     assert seen == ["kept"]
 
@@ -102,6 +102,6 @@ def test_the_old_queue_with_a_config_elsewhere_does_not_start_a_handed_over_repo
 
 
 def test_every_command_names_its_config_to_the_reader(elsewhere, capsys):
-    from singlepane import cli
+    from vataga import cli
     cli.run(["--config", str(elsewhere), "engine", "settings", "show", "handed"])
     assert handover.handed_over("handed")

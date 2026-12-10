@@ -1,4 +1,4 @@
-"""The runner on a scheme workflow: action nodes by the registry, the `on_end` action, `auto_yes` and `approves` (singlepane/engine/run.py).
+"""The runner on a scheme workflow: action nodes by the registry, the `on_end` action, `auto_yes` and `approves` (vataga/engine/run.py).
 
 The workflow is `probe` (tests/schemes/probe.toml), a machine-layer scheme, on the fakes of test_run.py.
 """
@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import inbox, run, scheme, settings
-from singlepane.engine.decisions import End, Wait
-from singlepane.engine.refs import Ref
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import inbox, run, scheme, settings
+from vataga.engine.decisions import End, Wait
+from vataga.engine.refs import Ref
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_run import REPOSITORY, Crash, build, label
 
 PROBE = (Path(__file__).parents[1] / "schemes" / "probe.toml").read_text()

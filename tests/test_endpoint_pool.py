@@ -16,12 +16,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO  # noqa: E402,F401
-from singlepane import cli  # noqa: E402
-from singlepane.accounts import assign, endpoint, usage  # noqa: E402
-from singlepane.accounts.governor import Limits  # noqa: E402
-from singlepane.accounts.usage import Window  # noqa: E402
-from singlepane.settings import config  # noqa: E402
-from singlepane.settings.config import Pool  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.accounts import assign, endpoint, usage  # noqa: E402
+from vataga.accounts.governor import Limits  # noqa: E402
+from vataga.accounts.usage import Window  # noqa: E402
+from vataga.settings import config  # noqa: E402
+from vataga.settings.config import Pool  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
@@ -297,7 +297,7 @@ class Occupancy(unittest.TestCase):
             self.assertEqual(self.held(path), ["c", "local-profile"], live)
 
     def test_qa_may_use_the_endpoint_after_its_run_task_is_done(self):
-        from singlepane.core import kanban_run, local_delivery
+        from vataga.core import kanban_run, local_delivery
         repo = self.dir / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         state = kanban_run.runs_dir(cli.state_dir_of(repo))
@@ -355,7 +355,7 @@ class Occupancy(unittest.TestCase):
         self.assertEqual(assign.pick_qa(pools, usage_of, NOW, LIMITS, taken=["c-profile"], busy=busy), "c-profile")
 
     def test_choose_qa_counts_the_runs_of_the_machine(self):
-        from singlepane.core import kanban_run, local_delivery
+        from vataga.core import kanban_run, local_delivery
         repo = self.dir / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         state = kanban_run.runs_dir(cli.state_dir_of(repo))
@@ -395,7 +395,7 @@ class Status(unittest.TestCase):
         path = self.dir / "machine.toml"
         path.write_text(f'[pools.local-qwen]\nprofile = "local-qwen"\nkind = "endpoint"\ncheck_url = "{server.url}"\n'
                         f'[limits]\nfive_hour_max = 85\nweekly_max = 95\nweekly_buffer = 10\n')
-        run = lambda *a: subprocess.run([sys.executable, "-m", "singlepane", "--config", str(path), "status", *a],
+        run = lambda *a: subprocess.run([sys.executable, "-m", "vataga", "--config", str(path), "status", *a],
                                         capture_output=True, text=True, timeout=60, cwd=ROOT)
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)

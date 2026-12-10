@@ -5,10 +5,10 @@ relations tests."""
 import json
 import unittest
 
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.adapters.forgejo.forgejo_plan import ForgejoPort
-from singlepane.ports import tracker
-from singlepane.settings import config
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.adapters.forgejo.forgejo_plan import ForgejoPort
+from vataga.ports import tracker
+from vataga.settings import config
 from test_forgejo_workflow import FLOW_RAW, FlowCase
 
 BODY = "Примечание: на стенде\n\n## Цель\nСделать.\n"
@@ -174,7 +174,7 @@ class Process(Cards):
         self.assertEqual(self.writes(), [])
 
     def test_the_whole_contract_in_one_call_goes_through_the_planning_pass(self):
-        from singlepane.core import planning
+        from vataga.core import planning
         settled, open_blocker = self.add("P-17", "done", state="closed"), self.add("P-18", "in-progress")
         self.server.add_label("triaged")
         client = self.built()
@@ -220,7 +220,7 @@ class Process(Cards):
 
     def test_a_rename_that_fails_after_the_body_was_written_says_so(self):
         from unittest import mock
-        from singlepane.adapters.forgejo import forgejo_workflow
+        from vataga.adapters.forgejo import forgejo_workflow
         number = self.add("P-22", "ready")
         refusal = tracker.TrackerError("server said no")
         with mock.patch.object(forgejo_workflow.Workflow, "rename", side_effect=refusal):

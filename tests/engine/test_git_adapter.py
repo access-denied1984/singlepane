@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 
 from tests.engine.numbered import Numbered
-from singlepane.engine import ports
-from singlepane.engine.adapters.git import GitAdapter
+from vataga.engine import ports
+from vataga.engine.adapters.git import GitAdapter
 
 TASK = ports.Task(number=161, title="Engine git adapter", state="open", status="ready")
 
@@ -151,14 +151,14 @@ def test_facts_carry_base_ahead_and_conflict(world):
 # ---- the adapter is built from the repository settings
 
 def load(tmp_path, monkeypatch, engine, machine=""):
-    from singlepane.engine import settings
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    from vataga.engine import settings
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(machine + engine.replace("[repositories.demo]\n", ""))   # the machine layer
     return settings.load("demo", tmp_path / "machine.toml")
 
 
 def test_connect_reads_path_base_root_templates_and_remote_from_settings(world, tmp_path, monkeypatch):
-    from singlepane.engine.adapters import git as git_module
+    from vataga.engine.adapters import git as git_module
     repo = world[0]
     loaded = load(tmp_path, monkeypatch,
                   '[repositories.demo]\nbase = "master"\nbranch = "work/{number}-{slug}"\nfolder = "t{number}"\n'
@@ -172,7 +172,7 @@ def test_connect_reads_path_base_root_templates_and_remote_from_settings(world, 
 
 
 def test_connect_defaults_are_the_shipped_values_and_a_base_is_not_asked_of_the_code_host(world, tmp_path, monkeypatch):
-    from singlepane.engine.adapters import git as git_module
+    from vataga.engine.adapters import git as git_module
     repo = world[0]
     loaded = load(tmp_path, monkeypatch, "", f'[repositories.demo]\npath = "{repo}"\n')
 
@@ -187,7 +187,7 @@ def test_connect_defaults_are_the_shipped_values_and_a_base_is_not_asked_of_the_
 
 def test_connect_without_a_base_has_none_and_asks_no_host(world, tmp_path, monkeypatch):
     """The target is resolved per task by `targets` and journalled; the adapter holds no guess of it."""
-    from singlepane.engine.adapters import git as git_module
+    from vataga.engine.adapters import git as git_module
     loaded = load(tmp_path, monkeypatch, "", f'[repositories.demo]\npath = "{world[0]}"\n')
     assert git_module.connect(loaded, "demo").base is None
 
@@ -196,25 +196,25 @@ def test_connect_without_a_base_has_none_and_asks_no_host(world, tmp_path, monke
     ("branch", "work/{slug}"), ("branch", "work/{number}-{id}"), ("branch", "work/{number"),
     ("folder", "shared"), ("folder", "t{number}-{slug}"), ("folder", "{id}-{number}")])
 def test_a_bad_template_is_a_settings_error_naming_the_key(tmp_path, monkeypatch, key, value):
-    from singlepane.engine import settings
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    from vataga.engine import settings
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[repositories.demo]\n{key} = "{value}"\n')
     with pytest.raises(settings.SettingsError, match=f"repositories.demo.{key}"):
         settings.load("demo", tmp_path / "machine.toml")
 
 
 def test_a_bad_shipped_style_template_is_refused_in_the_repository_defaults_too(tmp_path, monkeypatch):
-    from singlepane.engine import settings
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    from vataga.engine import settings
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text('[repository_defaults]\nfolder = "same"\n')
     with pytest.raises(settings.SettingsError, match="repository_defaults.folder"):
         settings.load("demo", tmp_path / "machine.toml")
 
 
 def test_the_shipped_settings_alone_give_the_shipped_rules(world, tmp_path, monkeypatch):
-    from singlepane.engine import settings
-    from singlepane.engine.adapters import github as github_module, git as git_module
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    from vataga.engine import settings
+    from vataga.engine.adapters import github as github_module, git as git_module
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[repositories.demo]\npath = "{world[0]}"\nbase = "master"\n'
                                           'tracker = "github:o/n"\n')
     loaded = settings.load("demo", tmp_path / "machine.toml")
@@ -227,7 +227,7 @@ def test_the_shipped_settings_alone_give_the_shipped_rules(world, tmp_path, monk
 
 
 def test_no_constant_of_the_shipped_rules_is_left_in_the_adapters():
-    from singlepane.engine.adapters import github as github_module, git as git_module
+    from vataga.engine.adapters import github as github_module, git as git_module
     for module, names in ((git_module, ("BRANCH", "FOLDER", "REMOTE")), (github_module, ("STATUS_PREFIX", "MERGE_METHOD"))):
         assert not [n for n in names if hasattr(module, n)]
 

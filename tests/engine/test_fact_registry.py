@@ -3,9 +3,9 @@ from dataclasses import replace
 
 import pytest
 
-from singlepane.engine import cel, interpret, per, ports, settings_view
-from singlepane.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
-from singlepane.engine.ports import Epic, Facts, Task
+from vataga.engine import cel, interpret, per, ports, settings_view
+from vataga.engine.fact_registry import FACTS, UNEXPOSED, Cost, Fact, PerKind, fact, register
+from vataga.engine.ports import Epic, Facts, Task
 
 SOURCES = ("tracker", "host", "git")
 PORTS = {"tracker": ports.Tracker, "host": ports.CodeHost, "git": ports.Git}

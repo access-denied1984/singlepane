@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import inbox, run
-from singlepane.engine.agent import RUNNING
-from singlepane.engine.decisions import Ask, End
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_check import check
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import inbox, run
+from vataga.engine.agent import RUNNING
+from vataga.engine.decisions import Ask, End
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_check import check
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine.test_daemon import Machine, machine, poll_again  # noqa: F401  (fixture)
 from tests.engine.test_run import NUMBER, REPOSITORY, TASK, build, journal
 

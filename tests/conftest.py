@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.settings import config  # noqa: E402
+from vataga.settings import config  # noqa: E402
 
 CONFIG_REPO = Path(__file__).resolve().parent / "fixtures" / "config_repo"
 FAKES = Path(__file__).resolve().parent / "fakes"
@@ -39,7 +39,7 @@ def fake_hermes_first_on_path(monkeypatch):
 def no_machine_handover(monkeypatch):
     """No test reads the engine.toml of the machine it runs on (the repositories handed over to the engine): none is handed over.
     tests/test_handover.py reads a temporary one."""
-    from singlepane.core import handover
+    from vataga.core import handover
     monkeypatch.setattr(handover, "tables", lambda machine_file=None: {})
     monkeypatch.setattr(handover, "current", None)      # a command run by a test names its config; it must not outlive the test
 
@@ -47,7 +47,7 @@ def no_machine_handover(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_machine_cron_jobs(monkeypatch, tmp_path):
     """No test reads the jobs file of the machine's Hermes (the state of the cron job `pr-review-colleagues`)."""
-    from singlepane import cli
+    from vataga import cli
     monkeypatch.setattr(cli, "CRON_JOBS_FILE", tmp_path / "no-cron-jobs.json")
 
 
@@ -55,7 +55,7 @@ def no_machine_cron_jobs(monkeypatch, tmp_path):
 def own_activity_lock(monkeypatch, tmp_path):
     """No test takes or waits for the machine's activity lock (the shared lock every tick and `events run` holds, which a
     switch of the installed version needs exclusively); a lock a test took is let go when it ends."""
-    from singlepane.core import versions
+    from vataga.core import versions
     monkeypatch.setattr(versions, "activity_lock_path", lambda: tmp_path / "activity.lock")
     yield
     versions.leave_activity()
@@ -65,7 +65,7 @@ def own_activity_lock(monkeypatch, tmp_path):
 def no_item_recollection(monkeypatch):
     """A gate re-reads the board and GitHub (`kanban_run.recollect`); tests of delivery do not, a test of a gate
     patches it with what arrives."""
-    from singlepane.core import kanban_run
+    from vataga.core import kanban_run
     monkeypatch.setattr(kanban_run, "recollect", lambda *args, **kwargs: None)
 
 

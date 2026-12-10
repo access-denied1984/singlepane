@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import api, events, machine_file, settings
+from vataga.engine import api, events, machine_file, settings
 
 
 def load(name, file):
@@ -38,7 +38,7 @@ schedule = []
 
 
 def machine_with(tmp_path, monkeypatch, queue=ENGINE):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = dfakes.Machine(tmp_path, "")
     machine.engine_file.write_text(machine.engine_file.read_text() + "\n" + queue)
     return machine
@@ -166,7 +166,7 @@ def test_bad_body_is_400(tmp_path, monkeypatch, change):
 import hashlib
 import tomllib
 
-from singlepane.engine.machine_file import Change, Stale, Unsupported, apply, transaction
+from vataga.engine.machine_file import Change, Stale, Unsupported, apply, transaction
 
 FIXTURE = '''# owner's file
 [providers.claude.limits]
@@ -342,7 +342,7 @@ def test_set_values_edits_dotted_and_inline_definitions_in_place(tmp_path, text)
 
 @pytest.mark.parametrize("text", ["queue.parallel = 3\n", "queue = { parallel = 3 }\n"])
 def test_put_queue_and_setup_edit_dotted_and_inline_definitions(tmp_path, monkeypatch, text):
-    from singlepane import cli
+    from vataga import cli
     machine = machine_with(tmp_path, monkeypatch, queue="")
     machine.engine_file.write_text(text)
     found = machine.daemon()
@@ -354,7 +354,7 @@ def test_put_queue_and_setup_edit_dotted_and_inline_definitions(tmp_path, monkey
 
 
 def test_put_queue_inside_array_of_tables_is_409(tmp_path, monkeypatch, capsys):
-    from singlepane import cli
+    from vataga import cli
     machine = machine_with(tmp_path, monkeypatch, queue="")
     found = machine.daemon()
     machine.engine_file.write_text("[[queue]]\nparallel = 1\n")

@@ -9,8 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fakes.acme_tracker import Acme  # noqa: E402
-from singlepane import cli  # noqa: E402
-from singlepane.settings import config  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.settings import config  # noqa: E402
 
 
 @pytest.mark.usefixtures("acme_tracker")

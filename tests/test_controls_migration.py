@@ -13,9 +13,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.core import controls_migration, queue_intents, queue_store  # noqa: E402
-from singlepane.settings import config  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import controls_migration, queue_intents, queue_store  # noqa: E402
+from vataga.settings import config  # noqa: E402
 
 LIVE = Path(__file__).resolve().parent / "fixtures" / "controls_live.json"   # a copy of the owner's real file, project renamed
 MACHINE = ('# the machine\n[pools.c]\nclient = "claude"\n[projects.alpha]\nrepo = "/a"\nkey = "A"\ndelivery = "push"\n'

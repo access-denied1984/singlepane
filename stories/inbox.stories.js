@@ -1,6 +1,6 @@
 // The Inbox screen and its question page in each state: the page's own code, answered by the fixtures of `states.json`.
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import * as frame from "../singlepane/web/frame.js";
+import * as frame from "../vataga/web/frame.js";
 import { ensureShared, render as screen } from "./harness.js";
 import { fixtureOf, handlerOf, handlersFor } from "./mocks/handlers.js";
 

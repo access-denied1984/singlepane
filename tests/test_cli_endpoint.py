@@ -1,14 +1,14 @@
-"""`singlepane engine endpoint --json`: where the local API is and which file holds its token, never the token."""
+"""`vataga engine endpoint --json`: where the local API is and which file holds its token, never the token."""
 import json
 
-from singlepane import cli
+from vataga import cli
 
 
 def write_config(tmp_path, monkeypatch, text):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".config" / "singlepane").mkdir(parents=True)
-    (tmp_path / ".config" / "singlepane" / "engine.toml").write_text(text)
+    (tmp_path / ".config" / "vataga").mkdir(parents=True)
+    (tmp_path / ".config" / "vataga" / "engine.toml").write_text(text)
 
 
 def test_endpoint_json_has_no_token(tmp_path, monkeypatch, capsys):

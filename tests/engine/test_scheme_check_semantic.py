@@ -1,10 +1,10 @@
-"""The scheme check, the semantic part (singlepane/engine/scheme_check.py): expressions, registries, branch rules."""
+"""The scheme check, the semantic part (vataga/engine/scheme_check.py): expressions, registries, branch rules."""
 import sys
 import types
 from dataclasses import replace
 
-from singlepane.engine.scheme import Edge, parse
-from singlepane.engine.scheme_check import check, facts_used, needs_host
+from vataga.engine.scheme import Edge, parse
+from vataga.engine.scheme_check import check, facts_used, needs_host
 
 
 class FakeLive:

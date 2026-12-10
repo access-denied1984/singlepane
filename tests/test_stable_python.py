@@ -4,8 +4,8 @@ import os
 import stat
 from pathlib import Path
 
-from singlepane.core import doctor, pathinstall
-from singlepane.engine import daemon, settings
+from vataga.core import doctor, pathinstall
+from vataga.engine import daemon, settings
 
 
 def fake_python(directory, venv=False):
@@ -34,14 +34,14 @@ def test_the_unit_runs_the_stable_interpreter_and_sets_pythonpath(tmp_path):
     venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
     stable = fake_python(tmp_path / "usr" / "bin")
     text = daemon.unit_text(Path("/home/x/machine.toml"), path=f"{venv.parent}{os.pathsep}{stable.parent}", clone=Path("/home/x/sp"))
-    assert f"ExecStart={stable} -m singlepane" in text and str(venv) not in text.split("ExecStart=")[1]
+    assert f"ExecStart={stable} -m vataga" in text and str(venv) not in text.split("ExecStart=")[1]
     assert "Environment=PYTHONPATH=/home/x/sp\n" in text
 
 
 def test_the_unit_uses_the_interpreter_named_in_settings(tmp_path):
     venv = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
     text = daemon.unit_text(Path("/m.toml"), python=str(venv), path="/usr/bin", clone=Path("/c"))
-    assert f"ExecStart={venv} -m singlepane" in text
+    assert f"ExecStart={venv} -m vataga" in text
 
 
 def test_the_setting_is_shipped_with_a_default_that_is_a_name():
@@ -49,10 +49,10 @@ def test_the_setting_is_shipped_with_a_default_that_is_a_name():
 
 
 def test_doctor_flags_a_launcher_and_a_unit_whose_interpreter_is_gone(tmp_path):
-    launcher = tmp_path / "bin" / "singlepane"
+    launcher = tmp_path / "bin" / "vataga"
     launcher.parent.mkdir()
     launcher.write_text(pathinstall.wrapper_text("/clone", "/gone/venv/bin/python3"))
-    unit = tmp_path / "singlepane-engine.service"
+    unit = tmp_path / "vataga-engine.service"
     unit.write_text(daemon.unit_text(Path("/m.toml"), python="/gone2/bin/python3", path="/usr/bin", clone=Path("/c")))
     ok, why = doctor.interpreters([launcher, unit])
     assert not ok
@@ -61,7 +61,7 @@ def test_doctor_flags_a_launcher_and_a_unit_whose_interpreter_is_gone(tmp_path):
 
 def test_doctor_passes_when_the_interpreters_exist(tmp_path):
     exe = fake_python(tmp_path / "usr" / "bin")
-    launcher = tmp_path / "singlepane"
+    launcher = tmp_path / "vataga"
     launcher.write_text(pathinstall.wrapper_text("/clone", str(exe)))
     assert doctor.interpreters([launcher, tmp_path / "absent"]) == (True, "")
 
@@ -69,7 +69,7 @@ def test_doctor_passes_when_the_interpreters_exist(tmp_path):
 def test_a_version_venv_is_built_from_the_stable_interpreter_not_the_installing_one(tmp_path, monkeypatch):
     import subprocess
     import sys
-    from singlepane.core import versions
+    from vataga.core import versions
     log = tmp_path / "builder.log"
     builder = tmp_path / "usr" / "bin" / "python3"
     builder.parent.mkdir(parents=True)
@@ -78,15 +78,15 @@ def test_a_version_venv_is_built_from_the_stable_interpreter_not_the_installing_
     installing = fake_python(tmp_path / "tool" / "venv" / "bin", venv=True)
     monkeypatch.setattr(pathinstall, "stable_python", lambda name="python3", path=None: str(builder))
     repo = Path(__file__).resolve().parents[1]
-    commit = versions.install(repo, tmp_path / "share", tmp_path / "bin", "singlepane", python=str(installing), sites=[])
+    commit = versions.install(repo, tmp_path / "share", tmp_path / "bin", "vataga", python=str(installing), sites=[])
     assert "-m venv" in log.read_text()
-    launcher = (tmp_path / "share" / "versions" / commit / "bin" / "singlepane").read_text()
+    launcher = (tmp_path / "share" / "versions" / commit / "bin" / "vataga").read_text()
     assert str(tmp_path / "share" / "versions" / commit / "venv" / "bin" / "python") in launcher
 
 
 def test_the_setting_reaches_the_version_venv_build(tmp_path):
     import sys
-    from singlepane.core import versions
+    from vataga.core import versions
     log = tmp_path / "chosen.log"
     chosen = tmp_path / "opt" / "py" / "bin" / "python3"
     chosen.parent.mkdir(parents=True)
@@ -95,17 +95,17 @@ def test_the_setting_reaches_the_version_venv_build(tmp_path):
     machine = tmp_path / "machine.toml"
     (tmp_path / "engine.toml").write_text(f'[daemon]\npython = "{chosen}"\n')
     repo = Path(__file__).resolve().parents[1]
-    versions.install(repo, tmp_path / "share", tmp_path / "bin", "singlepane", sites=[], config=machine)
+    versions.install(repo, tmp_path / "share", tmp_path / "bin", "vataga", sites=[], config=machine)
     assert "-m venv" in log.read_text()
 
 
 def test_the_unit_pythonpath_is_the_source_clone_not_the_running_version(tmp_path, monkeypatch):
     """Run through the installed launcher, `__file__` is `versions/<commit>/src`, which prune removes."""
     import json
-    from singlepane.core import versions
+    from vataga.core import versions
     root = tmp_path / "share"
     root.mkdir()
-    (root / "layout.json").write_text(json.dumps({"source": "/home/x/sp", "command": "singlepane", "bin_dir": "/b"}))
+    (root / "layout.json").write_text(json.dumps({"source": "/home/x/sp", "command": "vataga", "bin_dir": "/b"}))
     monkeypatch.setattr(versions, "default_root", lambda: root)
     text = daemon.unit_text(Path("/m.toml"), python="/usr/bin/python3", path="/usr/bin")
     assert "Environment=PYTHONPATH=/home/x/sp\n" in text

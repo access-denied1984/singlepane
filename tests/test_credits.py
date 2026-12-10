@@ -12,12 +12,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from singlepane import cli  # noqa: E402
-from singlepane.accounts import assign, usage  # noqa: E402
-from singlepane.accounts.governor import Limits, pool_verdict  # noqa: E402
-from singlepane.core import alarms  # noqa: E402
-from singlepane.settings import config  # noqa: E402
-from singlepane.settings.config import Pool  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.accounts import assign, usage  # noqa: E402
+from vataga.accounts.governor import Limits, pool_verdict  # noqa: E402
+from vataga.core import alarms  # noqa: E402
+from vataga.settings import config  # noqa: E402
+from vataga.settings.config import Pool  # noqa: E402
 from test_usage import LIVE_PAST_PLAN, CodexRateLimits  # noqa: E402
 
 NOW = datetime(2026, 12, 4, 6, 0, tzinfo=timezone.utc)

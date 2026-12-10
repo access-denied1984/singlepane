@@ -23,7 +23,7 @@ const effective = {a: {jobs: base.jobs, approvals: {...base.approvals, open_pr: 
 
 
 def run(body):
-    js = Path('plugins/singlepane/desktop/plugin.js').read_text()
+    js = Path('plugins/vataga/desktop/plugin.js').read_text()
     start = js.index('// whose controls the tabs show')
     end = js.index('// cards the harness never takes', start)
     result = subprocess.run([node_binary(), '-e', PRELUDE + js[start:end] + body], text=True, capture_output=True)

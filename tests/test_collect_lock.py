@@ -2,8 +2,8 @@
 import fcntl
 import time
 
-from singlepane.core import item_collection
-from singlepane.core.items import Store
+from vataga.core import item_collection
+from vataga.core.items import Store
 
 
 def test_a_held_collection_lock_is_skipped_without_waiting(tmp_path):

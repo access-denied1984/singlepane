@@ -1,7 +1,7 @@
-"""The condition language parser (singlepane/engine/cel.py): the grammar, the first bad offset, the limits."""
+"""The condition language parser (vataga/engine/cel.py): the grammar, the first bad offset, the limits."""
 import pytest
 
-from singlepane.engine.cel import And, Call, Cmp, CelError, ListLit, Lit, Name, Not, Or, parse
+from vataga.engine.cel import And, Call, Cmp, CelError, ListLit, Lit, Name, Not, Or, parse
 
 PARSES = [
     ("result == 'no_go'", Cmp("==", Name(("result",)), Lit("no_go"))),

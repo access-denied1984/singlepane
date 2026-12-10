@@ -1,8 +1,8 @@
-"""Tokens of a scheme: a fork makes one token per branch, a join gathers them (singlepane/engine/interpret.py, replay.py)."""
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.interpret import active_tokens, decide
-from singlepane.engine.replay import replay
-from singlepane.engine.scheme import parse
+"""Tokens of a scheme: a fork makes one token per branch, a join gathers them (vataga/engine/interpret.py, replay.py)."""
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.interpret import active_tokens, decide
+from vataga.engine.replay import replay
+from vataga.engine.scheme import parse
 
 from tests.engine.test_interpret_limits import LIVE, facts
 

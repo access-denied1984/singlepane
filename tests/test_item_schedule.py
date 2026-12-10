@@ -3,7 +3,7 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from singlepane.core import item_collection, items
+from vataga.core import item_collection, items
 
 
 def test_incomplete_fix_task_recovers_even_when_nothing_is_queued(tmp_path):

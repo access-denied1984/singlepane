@@ -11,7 +11,7 @@ Legend: **PASS** = observed on the real system in this probe. **READ** = establi
 
 | Component | Where | Revision |
 | --- | --- | --- |
-| Harness (`singlepane`), local | `~/.local/bin/singlepane` runs the checkout `~/projects/singlepane` | `1d70b7ccf6b99dc11b98146604468bb45beada07` (clean) |
+| Harness (`vataga`), local | `~/.local/bin/vataga` runs the checkout `~/projects/vataga` | `1d70b7ccf6b99dc11b98146604468bb45beada07` (clean) |
 | Harness before the rename (ran HAR.33), local | `~/projects/harness.pre-split` | `ab5a23b`; HAR.33 merge `a61f4bc2982da3089af65ec5e860f77ef0553976` is in it |
 | Harness, remote (`dev`) | `~/.local/bin/harness` runs `~/work/harness` | `42056c04e030e3c52641f4bf5bff377d8794db46` (pre-rename, command is still `harness`) |
 | Hermes, local | `~/.hermes/hermes-agent` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141`, v0.23.6; running Desktop is `apps/desktop/release/linux-unpacked/Hermes` |
@@ -72,12 +72,12 @@ The real launcher is the Hermes cron job `pr-review-colleagues` (id `8ef5cd60bde
 `harness review-draft --repo … --pr … --sha … --review … --author … --title … --summary …`.
 
 Findings (fixture `fixtures/review-draft-provenance.json`):
-1. **GATE: `review-draft` has no session argument.** `singlepane review-draft --help` lists exactly the seven
+1. **GATE: `review-draft` has no session argument.** `vataga review-draft --help` lists exactly the seven
    options above; `colleague_reviews.add` stores `repo, pr, sha, review_file, author, title, summary`
-   (`singlepane/adapters/github/colleague_reviews.py`, `add`). Nothing reads `HERMES_SESSION_ID` (grep of
-   `singlepane/cli.py` and the module: no match). So a recorded draft cannot name the reviewing session today.
+   (`vataga/adapters/github/colleague_reviews.py`, `add`). Nothing reads `HERMES_SESSION_ID` (grep of
+   `vataga/cli.py` and the module: no match). So a recorded draft cannot name the reviewing session today.
 2. **GATE: the launcher's command no longer exists.** The cron prompt still says `env -u PYTHONPATH harness
-   review-draft`; on this machine `harness` is not on PATH (only `singlepane`), so a run today would fail at the
+   review-draft`; on this machine `harness` is not on PATH (only `vataga`), so a run today would fail at the
    registration step. (The Dec 1 session ran when `harness` still existed: its transcript shows
    `~/.local/bin/harness` and the call with `--pr 531`.) Not repaired: production settings are out of scope.
 3. No pending draft to read: `~/.hermes/state/pr-review/pending.json` is `[]`. Existing draft files (e.g. PR 531,
@@ -114,10 +114,10 @@ until one live run per route exists.
 
 ## 5. Owner access to the proposed history endpoint
 
-- The singlepane plugin API is served by the Desktop dashboard process (`plugins/singlepane/dashboard/plugin_api.py`,
-  router on `/api/plugins/singlepane/…`). A history route does not exist yet, so there is nothing to call.
-- Observed (PASS): the dashboard on `127.0.0.1:46251` answers `/` with 200 and `/api/plugins/singlepane/mode` and
-  `/api/plugins/singlepane/history` with `401 {"detail":"Unauthorized"}` without credentials. The auth is the
+- The vataga plugin API is served by the Desktop dashboard process (`plugins/vataga/dashboard/plugin_api.py`,
+  router on `/api/plugins/vataga/…`). A history route does not exist yet, so there is nothing to call.
+- Observed (PASS): the dashboard on `127.0.0.1:46251` answers `/` with 200 and `/api/plugins/vataga/mode` and
+  `/api/plugins/vataga/history` with `401 {"detail":"Unauthorized"}` without credentials. The auth is the
   `X-Hermes-Session-Token` header or a Bearer token (`hermes_cli/web_server.py`, `_has_valid_session_token`).
 - **GATE: authenticated owner access is unverified.** The token was not found in the served page, and the probe
   did not read it from any store. No authenticated call was made, so it is not shown that the owner (Desktop) can

@@ -1,6 +1,6 @@
-"""The scheme check, the graph part (singlepane/engine/scheme_check.py): one failing scheme per check."""
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_check import Problem, check_graph
+"""The scheme check, the graph part (vataga/engine/scheme_check.py): one failing scheme per check."""
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_check import Problem, check_graph
 
 
 class FakeLive:

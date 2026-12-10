@@ -12,13 +12,13 @@ import unittest
 from pathlib import Path
 
 from conftest import CONFIG_REPO
-from singlepane.adapters.forgejo import client as forgejo_client
-from singlepane.settings import config
-from singlepane.ports import tracker
-from singlepane.adapters.forgejo import workflow_data
-from singlepane.adapters.forgejo.forgejo_issues import Refused
-from singlepane.adapters.forgejo.forgejo_relations import ClaimLost
-from singlepane.adapters.forgejo.forgejo_workflow import PartialTransition, Workflow
+from vataga.adapters.forgejo import client as forgejo_client
+from vataga.settings import config
+from vataga.ports import tracker
+from vataga.adapters.forgejo import workflow_data
+from vataga.adapters.forgejo.forgejo_issues import Refused
+from vataga.adapters.forgejo.forgejo_relations import ClaimLost
+from vataga.adapters.forgejo.forgejo_workflow import PartialTransition, Workflow
 from test_forgejo_issues import PREFIX
 from test_forgejo_relations import RelationsCase, RelationsServer
 

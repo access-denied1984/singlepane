@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from singlepane.core import group_delivery  # noqa: E402
+from vataga.core import group_delivery  # noqa: E402
 
 SHARED = ("BatchError", "Refused", "Foreign", "RefMoved", "Stale", "CheckerOpen", "NotReady", "Waiting",
           "common_dir", "ref_of", "env_of", "branch_worktrees", "clean", "in_batch", "is_ancestor", "in_order",
@@ -31,7 +31,7 @@ class Shared(unittest.TestCase):
             self.assertTrue(issubclass(getattr(gd, name), gd.Refused), name)
 
     def test_the_public_api_exports_the_group_module_only(self):
-        from singlepane import api
+        from vataga import api
         self.assertIs(api.group_delivery, group_delivery)
         self.assertIn("group_delivery", api.__all__)
         self.assertFalse(any("batch" in name for name in api.__all__))
@@ -43,11 +43,11 @@ class OldBatchPathIsGone(unittest.TestCase):
 
     def test_the_old_batch_module_cannot_be_imported(self):
         with self.assertRaises(ImportError):
-            importlib.import_module("singlepane.core.batch" + "_delivery")
+            importlib.import_module("vataga.core.batch" + "_delivery")
 
     def test_no_module_refers_to_the_old_batch_path(self):
         found = []
-        for path in [*ROOT.joinpath("singlepane").rglob("*.py"), *ROOT.joinpath("tests").rglob("*.py")]:
+        for path in [*ROOT.joinpath("vataga").rglob("*.py"), *ROOT.joinpath("tests").rglob("*.py")]:
             if path == Path(__file__):
                 continue
             text = path.read_text()

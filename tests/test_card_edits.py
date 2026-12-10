@@ -10,8 +10,8 @@ from pathlib import Path
 
 import test_kanban_run as base
 import test_review_limit as limit
-from singlepane.core import card_edits, controls, items, kanban_run, queue_intents, queue_place
-from singlepane.settings import card_edits as edit_data, config, roles as role_data, workflow as workflow_doc
+from vataga.core import card_edits, controls, items, kanban_run, queue_intents, queue_place
+from vataga.settings import card_edits as edit_data, config, roles as role_data, workflow as workflow_doc
 
 POOL = '[pools.c]\nclient = "claude"\n'
 
@@ -235,7 +235,7 @@ class Split(unittest.TestCase):
     def test_auto_writes_no_owner_item_and_no_corkboard_entry(self):
         self.start()
         pinned = []
-        from singlepane.core import approvals
+        from vataga.core import approvals
         gate = lambda project, action, subject, **question: approvals.gate(
             str(self.dir / "controls.json"), project, action, subject, pin=pinned.append, db=self.dir / "none.db", **question)
         self.board_set("t_1", "done", runs=[limit.completed("worker", "split", summary="Two.")])

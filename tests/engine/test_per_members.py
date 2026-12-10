@@ -1,10 +1,10 @@
 """The fact and `per` kind `members`: a result counts only for the set of the epic's members it was given for (works_on.py, per.py, run.py)."""
 from dataclasses import replace
 
-from singlepane.engine import interpret, settings, works_on
-from singlepane.engine.decisions import Step, Wait
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import interpret, settings, works_on
+from vataga.engine.decisions import Step, Wait
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine import test_run as base
 from tests.engine.test_epic_workflow import EpicHarness, WideTracker, remote  # noqa: F401  (fixture)
 from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)

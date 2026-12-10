@@ -1,4 +1,4 @@
-"""`merge locally` (singlepane/engine/run.py, C5): the checked head becomes a merge commit on the target, a compare-and-swap of the ref,
+"""`merge locally` (vataga/engine/run.py, C5): the checked head becomes a merge commit on the target, a compare-and-swap of the ref,
 on temporary git repositories (a clone with a bare `origin`); nothing leaves the temp directory. The code host raises on whatever the
 workflow must not ask it."""
 import subprocess
@@ -8,12 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import inbox, run, settings, works_on
-from singlepane.engine.adapters import git as git_module
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Facts, LockTimeout, Pr
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import inbox, run, settings, works_on
+from vataga.engine.adapters import git as git_module
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Facts, LockTimeout, Pr
+from vataga.engine.scheme_flow import SchemeFlow
 from tests.engine import schemes, test_run as base
 from tests.engine.test_git_adapter import commit, run as sh, world  # noqa: F401  (fixture)
 
@@ -51,7 +51,7 @@ def workflow():
 
 def build(tmp_path, monkeypatch, world, repository="", daemon=""):
     repo, origin, git = world
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(TEXT.format(repository=repository, daemon=daemon))
     loaded = settings.load("demo", tmp_path / "machine.toml")
     folder = Path(git.prepare(base.Task(7, "calc: add power", "open", "ready"), "master", "local", False))
@@ -376,7 +376,7 @@ def build_push(tmp_path, monkeypatch, world, repository="merge_via = \"push\"\n"
     repo, origin, git = world
     commit(repo, "b.txt")
     sh(repo, "push", "origin", "master")
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[skills]\nadapter = "none"\n[repositories.demo]\nbase = "master"\n{repository}')
     loaded = settings.load("demo", tmp_path / "machine.toml")
     folder = Path(git.prepare(base.Task(7, "calc: add power", "open", "ready"), "master", "remote", False))
@@ -469,7 +469,7 @@ def test_a_crash_before_the_push_runs_the_merge_again(tmp_path, monkeypatch, wor
 
 
 def test_a_merge_the_guard_refuses_is_not_pushed(tmp_path, monkeypatch, world):
-    from singlepane.engine import guard
+    from vataga.engine import guard
     repo, origin, git, host, engine = build_push(tmp_path, monkeypatch, world, 'merge_via = "push"\nmerge_message = "Merge quuxbert #{number}"\n')
     guard.protect(engine, lambda: ["quuxbert"])
     before = host.head("master")
@@ -497,7 +497,7 @@ def test_a_reviewer_of_a_local_workflow_is_told_the_local_base_and_its_diff_comm
 def test_a_begun_journal_of_a_disabled_workflow_is_listed_answerable_and_starts_nothing(tmp_path, monkeypatch):
     from tests.engine import test_daemon as d
     machine = d.Machine(tmp_path, '[repository_defaults]\nworkflows = ["task", "pr comments", "mention"]\n')
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     journal = Journal(d.REPOSITORY, "review-8", machine.state, first={"workflow": "pr review", "source": "engine"})
     journal.append({"step": "review checkout", "result": "ok", "head": "h1", "source": "engine"})
     journal.append({"asked": "owner yes on review", "options": {}, "head": "h1", "source": "engine"})
@@ -516,7 +516,7 @@ def test_a_begun_journal_of_a_disabled_workflow_is_listed_answerable_and_starts_
 
 
 def refs_of(engine, name):
-    from singlepane.engine import refs
+    from vataga.engine import refs
     return refs.of_name(engine.loaded, engine.repository, name)
 
 
@@ -572,9 +572,9 @@ SCRIPT = {"worker": [("done", {})] * 4, "reviewer": [("go", {})] * 4}
 
 
 def local(tmp_path, monkeypatch, world, repository='check = "true"', script=None, text=LOCAL):
-    from singlepane.engine.adapters.command_check import CommandCheck
+    from vataga.engine.adapters.command_check import CommandCheck
     repo, origin, git = world
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(text.format(repository=repository))
     loaded = settings.load("demo", tmp_path / "machine.toml")
     outside = base.World(tmp_path)
@@ -727,7 +727,7 @@ def runs(tmp_path):
 
 
 def marker(engine):
-    return Path(engine.git.folder(run.read(engine, refs_of(engine, "7")).task)) / ".singlepane" / "setup"
+    return Path(engine.git.folder(run.read(engine, refs_of(engine, "7")).task)) / ".vataga" / "setup"
 
 
 def named(seen):
@@ -777,7 +777,7 @@ def test_the_scheme_tries_a_failed_setup_again_and_starts_no_role(tmp_path, monk
 
 
 def test_the_scheme_settles_a_setup_found_running_without_a_second_run(tmp_path, monkeypatch, world):
-    from singlepane.engine.adapters.command_check import CommandCheck
+    from vataga.engine.adapters.command_check import CommandCheck
     repo, git, outside, engine = prepared(tmp_path, monkeypatch, world, command=f"sleep 1; echo x >> {tmp_path}/runs.txt")
     drive_until(engine, ("setup", "started"))
     engine.command = CommandCheck(state=tmp_path / "commands")     # a new daemon: nothing in memory
@@ -907,7 +907,7 @@ def test_a_remote_not_behind_the_local_target_is_a_diverged_question_and_nothing
 
 
 def test_a_commit_the_guard_refuses_is_not_pushed(tmp_path, monkeypatch, world):
-    from singlepane.engine import guard
+    from vataga.engine import guard
     repo, git, outside, engine = merged_and_asked(tmp_path, monkeypatch, world)
     yes(tmp_path, engine, "owner yes on push target")
     before = remote_master(world)
@@ -919,7 +919,7 @@ def test_a_commit_the_guard_refuses_is_not_pushed(tmp_path, monkeypatch, world):
 
 def test_what_the_owner_reads_and_answers_asks_no_code_host(tmp_path, monkeypatch, world):
     from types import SimpleNamespace
-    from singlepane.engine import api, daemon
+    from vataga.engine import api, daemon
     repo, git, outside, engine = local(tmp_path, monkeypatch, world, text=LOCAL.replace('"task local", "pr comments", "pr review", "mention"', '"task local"'))
     engine.tracker.queue_candidates = lambda: [engine.tracker.task(7)]
     to_the_yes(tmp_path, engine)

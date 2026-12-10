@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, daemon, inbox, notify, settings, telegram_auth
-from singlepane.engine.adapters import notify_hermes, telegram_bot
-from singlepane.engine.ports import NotifyError
+from vataga import cli
+from vataga.engine import api, daemon, inbox, notify, settings, telegram_auth
+from vataga.engine.adapters import notify_hermes, telegram_bot
+from vataga.engine.ports import NotifyError
 
 
 def load(name, file):
@@ -29,7 +29,7 @@ QID = bot_tests.QID
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "home" / ".hermes").mkdir(parents=True)
     (tmp_path / "home" / ".hermes" / ".env").write_text(f"OTHER=1\nTELEGRAM_BOT_TOKEN={SECRET}\n")
@@ -198,7 +198,7 @@ def read(path):
 
 
 def test_setup_sets_via_once_and_leaves_an_explicit_value(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = tmp_path / "machine.toml"
     file = tmp_path / "engine.toml"
     file.write_text("# mine\n[queue]\nmode = \"pause\"\n")
@@ -210,7 +210,7 @@ def test_setup_sets_via_once_and_leaves_an_explicit_value(tmp_path, monkeypatch)
 
 
 def test_install_calls_setup(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(cli, "install_version", lambda source, command, config=None: ("a" * 40, True, tmp_path / "root"))
     monkeypatch.setattr(cli, "link_plugins", lambda plugins: 0)

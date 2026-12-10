@@ -1,5 +1,5 @@
 """Item transitions for resolved and deleted comments."""
-from singlepane.core import items
+from vataga.core import items
 
 
 def record(ident="comment:1", text="Please fix"):

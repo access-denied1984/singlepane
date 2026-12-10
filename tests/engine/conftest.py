@@ -1,4 +1,4 @@
-"""Every reply an engine test receives from the HTTP API is checked against `singlepane/engine/api.schema.json` (C5), however
+"""Every reply an engine test receives from the HTTP API is checked against `vataga/engine/api.schema.json` (C5), however
 it is asked for: a handler through `api.ROUTES` or by its name in the module, `api.health`, `api.open_session`, and
 `api.public`, `api.dispatch` and `api.route` (with the listeners' own refusals). A route a test registers for itself, and
 the event stream, have no schema and are not checked."""
@@ -8,7 +8,7 @@ import json
 import jsonschema
 import pytest
 
-from singlepane.engine import api
+from vataga.engine import api
 
 SCHEMA_FILE = api.WEB.parent / "engine" / "api.schema.json"
 

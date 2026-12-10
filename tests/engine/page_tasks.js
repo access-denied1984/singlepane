@@ -1,4 +1,4 @@
-// Runs singlepane/web/screens/tasks.js against stub nodes and a stub SP, and prints what each case gives.
+// Runs vataga/web/screens/tasks.js against stub nodes and a stub SP, and prints what each case gives.
 // usage: node page_tasks.js <web directory>
 "use strict";
 const path = require("path");

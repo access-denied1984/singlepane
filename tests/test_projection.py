@@ -7,9 +7,9 @@ import json
 import pytest
 
 from fakes.github_server import Server, issue
-from singlepane.adapters.github import issues_client
-from singlepane.core import kanban_run, projection
-from singlepane.settings import config
+from vataga.adapters.github import issues_client
+from vataga.core import kanban_run, projection
+from vataga.settings import config
 
 EVENTS = {"started": "working", "fix": "working", "published": "review", "pr_open": "review", "merged": "done"}
 ISSUES = "/repos/o/r/issues"

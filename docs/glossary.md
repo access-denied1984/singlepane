@@ -1,6 +1,6 @@
 # Glossary
 
-The words singlepane's documents, settings and messages use. A word that is not here is not used; a new word is
+The words vataga's documents, settings and messages use. A word that is not here is not used; a new word is
 added here first.
 
 | Word | Meaning | Example |
@@ -21,14 +21,14 @@ added here first.
 | **push target** | an optional step after a local merge: the local target is published to the remote as the exact commit the owner's yes (`owner yes on push target`) approved, over the remote head just read with a lease, never forced; another local merge since the yes asks again, a remote that has commits the local target lacks is a question | `git push --force-with-lease=refs/heads/master:<remote head> origin <approved sha>:refs/heads/master` |
 | **head** | the latest commit of a PR; a review or a check counts only for the head it was made on | |
 | **inbox** | everything waiting for the owner: questions, yes/no requests, "gave up" reports; each inbox entry has action buttons | |
-| **port / adapter** | a port is what singlepane can do with one kind of system (tracker, git, agent); an adapter does it for one system (GitHub, Forgejo, Hermes) | |
-| **daemon** | the background program of singlepane: notices changes, keeps the queue, starts workflows | |
+| **port / adapter** | a port is what vataga can do with one kind of system (tracker, git, agent); an adapter does it for one system (GitHub, Forgejo, Hermes) | |
+| **daemon** | the background program of vataga: notices changes, keeps the queue, starts workflows | |
 | **journal** | the ordered record of everything that happened to one reference | |
 | **reference** | what a journal, an inbox entry or an event is about: `<repository>#<prefix><id>`, the prefix and the id pattern being settings of the workflow (`prefix`, `id_pattern`); journal `0` of a repository holds its notices and is no reference | `acme/app#12` (a task), `acme/app#pr-5` (a PR) |
 | **settings** | all behaviour that changes without code; three layers: shipped < settings repository < the machine's file | |
 | **spec / plan** | a spec says what is built and how it works; a plan is the tasks that build it and their order | |
-| **part** | a stage of building singlepane that ends with a working result | |
-| **repository handover** | a repository stops being served by the old singlepane code and starts being served by the new one | one repository at a time |
+| **part** | a stage of building vataga that ends with a working result | |
+| **repository handover** | a repository stops being served by the old vataga code and starts being served by the new one | one repository at a time |
 | **comment thread** | the comments of a PR that belong together: a review thread on a line of the diff, or `conversation`, the PR's general comments; oldest comment first; it needs work when someone else's comment in it is new or edited since the engine last handled it | `PRRT_kwDO…` with two comments |
 | **mention** | a comment on an issue, a PR or a PR diff that names `@<me>` as a whole name (not `@me-too`), written by someone else than me and not by a bot; its id is `issue-<comment id>` or `review-<comment id>`; the `mention` workflow makes one inbox entry of it (author, text, url) that ends when the owner answers `seen`, when the comment is deleted, and is not made again when the comment is edited | `issue-7439819334` |
 | **round** | one run of a workflow over a reference, from its first step until it ends (`{ended, again}` in the journal); a workflow with `again_when` starts another when the fact it names is not the value the last round worked on and `starts_when` holds | a `pr comments` round fixes the comments that were new when it began |

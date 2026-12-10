@@ -14,12 +14,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.adapters import allocation_server  # noqa: E402
-from singlepane.core import kanban_run, qa_role  # noqa: E402
-from singlepane.ports import stand  # noqa: E402
+from vataga.adapters import allocation_server  # noqa: E402
+from vataga.core import kanban_run, qa_role  # noqa: E402
+from vataga.ports import stand  # noqa: E402
 from fakes.allocation_api import (  # noqa: E402,F401
     ACTIONS, CREATE_KEYS, KINDS, POLICY, REQUEST_KEY, RESOURCES, SCOPE, SLUG, UUID, WORLD, Server, accepted, create_refusal)
-from singlepane.settings.config import Project  # noqa: E402
+from vataga.settings.config import Project  # noqa: E402
 
 HEAD, OTHER = "a" * 40, "b" * 40
 
@@ -502,7 +502,7 @@ class RoleOfTheStep(StepCase):
 
     def test_the_local_delivery_makes_its_step_with_the_role(self):
         from types import SimpleNamespace
-        from singlepane.core import local_delivery
+        from vataga.core import local_delivery
         tracker = SimpleNamespace(handoff_port=lambda project: None)       # the run is in no group: the port is not read
         step = local_delivery.step_of(self.project, self.state_dir, self.state, tracker, None, scenario=CARD)
         self.assertIsInstance(step, qa_role.RoleQa)
@@ -511,14 +511,14 @@ class RoleOfTheStep(StepCase):
     def test_nothing_imports_the_old_qa_step_module(self):
         import re
         root = Path(__file__).resolve().parent.parent
-        self.assertFalse((root / "singlepane" / "core" / "qa_step.py").exists())
-        found = [str(path.relative_to(root)) for folder in ("singlepane", "tests") for path in (root / folder).rglob("*.py")
+        self.assertFalse((root / "vataga" / "core" / "qa_step.py").exists())
+        found = [str(path.relative_to(root)) for folder in ("vataga", "tests") for path in (root / folder).rglob("*.py")
                  if re.search(r"\bqa_step\b", path.read_text()) and path != Path(__file__).resolve()]
         self.assertEqual(found, [])
 
     def test_a_project_whose_roles_have_no_qa_cannot_make_the_live_check(self):
         from types import SimpleNamespace
-        from singlepane.core import local_delivery
+        from vataga.core import local_delivery
         project = SimpleNamespace(name="p", roles=SimpleNamespace(roles={}))
         with self.assertRaisesRegex(qa_role.QaError, "no role `qa`"):
             local_delivery.qa_role_of(project)

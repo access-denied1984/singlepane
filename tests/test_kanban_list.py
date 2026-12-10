@@ -8,9 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from singlepane import cli
-from singlepane.settings import config
-from singlepane.core import kanban_run
+from vataga import cli
+from vataga.settings import config
+from vataga.core import kanban_run
 
 PROJECT = config.Project(name="p", repo="/p", key="P", delivery="local")
 

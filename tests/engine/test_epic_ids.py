@@ -7,11 +7,11 @@ from dataclasses import dataclass, field, replace
 
 import pytest
 
-from singlepane.engine import guard, ports, queue_tree, refs, run, works_on
-from singlepane.engine.decisions import Step
-from singlepane.engine.ports import Epic, QueueEntry, Task, subject_id
-from singlepane.engine.refs import Ref
-from singlepane.engine.settings import SettingsError
+from vataga.engine import guard, ports, queue_tree, refs, run, works_on
+from vataga.engine.decisions import Step
+from vataga.engine.ports import Epic, QueueEntry, Task, subject_id
+from vataga.engine.refs import Ref
+from vataga.engine.settings import SettingsError
 from tests.engine.numbered import read_queue
 from tests.engine import test_epic_branch as eb
 from tests.engine import test_github_adapter as gh

@@ -1,8 +1,8 @@
 """The helpers of tests/engine/schemes.py."""
 import pytest
 
-from singlepane.engine import scheme_check, settings
-from singlepane.engine.scheme import Scheme
+from vataga.engine import scheme_check, settings
+from vataga.engine.scheme import Scheme
 from tests.engine import schemes
 from tests.engine.test_run import LOADED, REPOSITORY
 

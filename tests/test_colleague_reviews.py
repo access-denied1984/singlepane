@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.adapters.github import colleague_reviews  # noqa: E402
-from singlepane.core import controls  # noqa: E402
+from vataga.adapters.github import colleague_reviews  # noqa: E402
+from vataga.core import controls  # noqa: E402
 
 REVIEW = {"event": "REQUEST_CHANGES", "body": "Two blockers.",
           "comments": [{"path": "a.ts", "line": 12, "body": "Null here."}]}
@@ -38,7 +38,7 @@ class Pending(unittest.TestCase):
                                      self.sent.append, projects={}, controls_path=self.controls)
 
     def test_unknown_repo_uses_default_controls(self):
-        from singlepane.core import approvals, controls
+        from vataga.core import approvals, controls
         self.add()
         path = self.state.with_name('controls.json')
         controls.update(path, project='other', approvals={'post_review': 'auto'})
@@ -51,7 +51,7 @@ class Pending(unittest.TestCase):
 
     def test_known_repo_uses_its_project_approval(self):
         from types import SimpleNamespace
-        from singlepane.core import approvals
+        from vataga.core import approvals
         self.add()
         controls.update(self.controls, project='a', approvals={'post_review': 'auto'})
         colleague_reviews.run(self.state, lambda project, *args, **kw: approvals.gate(
@@ -61,7 +61,7 @@ class Pending(unittest.TestCase):
         self.assertEqual(len(self.posted), 1)
 
     def test_a_draft_of_a_project_switched_off_waits_unasked_and_is_asked_when_it_is_on_again(self):
-        from singlepane.core import controls
+        from vataga.core import controls
         from types import SimpleNamespace
         self.add()
         path = self.state.with_name('controls.json')
@@ -290,13 +290,13 @@ class Payload(unittest.TestCase):
 
 
 class ReviewDraftCommand(unittest.TestCase):
-    """`singlepane review-draft` registers only a full 40-character SHA equal to the PR's current head."""
+    """`vataga review-draft` registers only a full 40-character SHA equal to the PR's current head."""
     FULL, OTHER = "a" * 40, "b" * 40
 
     def setUp(self):
         import shutil
         from unittest import mock
-        from singlepane import cli
+        from vataga import cli
         self.cli = cli
         self.dir = Path(tempfile.mkdtemp(prefix="review-draft-"))
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)

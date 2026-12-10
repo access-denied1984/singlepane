@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.core import kanban_run, language, modes, next_cards
-from singlepane.settings import config
-from singlepane.settings import workflow
+from vataga.core import kanban_run, language, modes, next_cards
+from vataga.settings import config
+from vataga.settings import workflow
 
 ALL_DIFFERENT = {"owner": "en", "tracker": "de", "code": "fr", "colleagues": "es"}
 
@@ -151,7 +151,7 @@ def test_every_russian_message_has_an_english_one_with_the_same_fields():
 
 
 def test_a_sweep_notifies_in_the_project_language(tmp_path):
-    from singlepane.adapters.github.git_tools import TargetError
+    from vataga.adapters.github.git_tools import TargetError
     project = SimpleNamespace(name="p", repo=str(tmp_path), delivery="pr", language={**language.DEFAULTS, "owner": "en"},
                               workflow=workflow.build())
     sent = []
@@ -174,7 +174,7 @@ def test_the_mode_line_follows_the_language():
 
 
 def test_the_machine_notifier_writes_owner_texts_in_the_machine_language(capsys):
-    from singlepane import cli
+    from vataga import cli
     machine = SimpleNamespace(owner_channel=None, language={**language.DEFAULTS, "owner": "en"})
     cli.notifier(machine)(language.say("sync_done", number=1, title="T", target="main"))
     assert "[info] ℹ️ PR #1 “T”: main pulled in, the conflict is resolved." in capsys.readouterr().out
@@ -183,8 +183,8 @@ def test_the_machine_notifier_writes_owner_texts_in_the_machine_language(capsys)
 
 
 def test_a_waiting_item_announcement_uses_the_project_owner_language(tmp_path, monkeypatch):
-    from singlepane import cli
-    from singlepane.core.items import Store
+    from vataga import cli
+    from vataga.core.items import Store
     store = Store(tmp_path)
     store.collect("pr:7", [dict(id="comment:1", subject="pr:7", source="conversation", ref="url", thread=None,
                                 author="me", text="fix", created_at="now")])
@@ -196,4 +196,4 @@ def test_a_waiting_item_announcement_uses_the_project_owner_language(tmp_path, m
     project = SimpleNamespace(repo="repo", items={"announce": "notify"}, language={**language.DEFAULTS, "owner": "en"})
     sent = []
     cli.notify_items(SimpleNamespace(projects={"x": project}), sent.append)
-    assert sent == ["waiting for you: pr:7 comment:1: Proceed? — answer: singlepane item answer …"]
+    assert sent == ["waiting for you: pr:7 comment:1: Proceed? — answer: vataga item answer …"]

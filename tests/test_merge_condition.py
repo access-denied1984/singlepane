@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import merge_condition as mc  # noqa: E402
+from vataga.core import merge_condition as mc  # noqa: E402
 
 KEEP = "keep_if_clean_base_merge"
 
@@ -210,12 +210,12 @@ class Unmet(unittest.TestCase):
 
 class Effective(unittest.TestCase):
     def project(self, roles, **merge):
-        from singlepane.settings import workflow
+        from vataga.settings import workflow
         document = workflow.build(project={"merge": merge} if merge else {}, project_name="p")
         return SimpleNamespace(workflow=document, roles=roles, merge_approval="github", name="p")
 
     def graph(self, text_roles):
-        from singlepane.settings import roles
+        from vataga.settings import roles
         return roles.parse_graph("g", text_roles)
 
     PLAIN = {

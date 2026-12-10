@@ -3,7 +3,7 @@ import json
 import shutil
 from pathlib import Path
 
-from singlepane.engine import store
+from vataga.engine import store
 
 FLAT = Path(__file__).with_name("fixtures") / "facts_v1.json"      # a real facts.json of the first engine, names replaced
 

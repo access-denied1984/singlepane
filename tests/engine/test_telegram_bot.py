@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import notify
-from singlepane.engine.adapters import telegram_bot
-from singlepane.engine.adapters.telegram_bot import BotNotify
-from singlepane.engine.ports import NotifyError
+from vataga.engine import notify
+from vataga.engine.adapters import telegram_bot
+from vataga.engine.adapters.telegram_bot import BotNotify
+from vataga.engine.ports import NotifyError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "telegram"
 OPEN = "https://page.example/#api=x"
@@ -272,13 +272,13 @@ def test_connect_builds_the_bot_from_settings(tmp_path):
 
 def test_daemon_answers_a_tap_through_the_qid_check(tmp_path, monkeypatch):
     from tests.engine import test_notify
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     machine = test_notify.Machine(tmp_path, test_notify.SET_UP)
     machine.tracker.add(5, status="backlog")
     test_notify.ask(machine)
     found = machine.daemon(notifier=test_notify.Recorder())
     answered = []
-    monkeypatch.setattr(telegram_bot.notify.inbox if hasattr(telegram_bot.notify, "inbox") else __import__("singlepane.engine.inbox", fromlist=["x"]),
+    monkeypatch.setattr(telegram_bot.notify.inbox if hasattr(telegram_bot.notify, "inbox") else __import__("vataga.engine.inbox", fromlist=["x"]),
                         "answer_qid", lambda engine, qid, option, text=None: answered.append((qid, option)))
     assert found.answer_tap("demo#5@0", "yes", 42) == "ok"
     assert answered == [("demo#5@0", "yes")]

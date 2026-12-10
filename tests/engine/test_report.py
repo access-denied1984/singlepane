@@ -1,12 +1,12 @@
-"""The journal's end events (`data.pr` on a merge, one `ended` per task) and the weekly report (singlepane/engine/report.py)."""
+"""The journal's end events (`data.pr` on a merge, one `ended` per task) and the weekly report (vataga/engine/report.py)."""
 from datetime import timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, providers, report, run, store
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Pr
+from vataga.engine import api, providers, report, run, store
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Pr
 
 from tests.engine.test_run import LOADED, NUMBER, SCRIPT, build, drive, engine_step, journal
 
@@ -447,7 +447,7 @@ def test_limits_providers_latest_reading(tmp_path):
 
 
 def test_titles_from_facts(tmp_path):
-    from singlepane.engine.ports import Facts
+    from vataga.engine.ports import Facts
     server = world(tmp_path, {"a/b#1": [merge(2)], "a/b#2": [merge(3)]}, facts={"a/b#1": store.Entry(SimpleNamespace(title="Fix it"), None, 1.0)})
     assert [(m["ref"], m["title"]) for m in get(server, week="2026-W49")["done"]["merged"]] == [("a/b#1", "Fix it"), ("a/b#2", "2")]
 
@@ -470,7 +470,7 @@ def test_by_task_row_has_title(tmp_path):
 def default_state(tmp_path, monkeypatch, **given):
     """`world` over the default state folder, as a served daemon is: nothing hands it a `state`."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    server = world(tmp_path / "singlepane", **given)
+    server = world(tmp_path / "vataga", **given)
     server.daemon.state = None
     return server
 

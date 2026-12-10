@@ -1,14 +1,14 @@
-# Machine configuration for the harness: copy to ~/.config/singlepane/machine.toml and adjust.
+# Machine configuration for the harness: copy to ~/.config/vataga/machine.toml and adjust.
 # Every pool is one subscription account; both machines list the same accounts, the provider counts usage.
 
 # Events of different cards handled at once (1-8, default 2); a fact of this machine, never set in a shared file.
 # event_workers = 2
 
-# Minutes between two reconciles of the timer: the Hermes cron job `harness-tick` (`singlepane timer` sets it), 1-1440,
-# default 15. After a gap over twice this, `singlepane watch` reconciles at once. A fact of this machine.
+# Minutes between two reconciles of the timer: the Hermes cron job `harness-tick` (`vataga timer` sets it), 1-1440,
+# default 15. After a gap over twice this, `vataga watch` reconciles at once. A fact of this machine.
 # reconcile_every = 15
 
-# The Hermes profile a discussion draft with an orchestrator opens on (`singlepane discussion`) when the project names no
+# The Hermes profile a discussion draft with an orchestrator opens on (`vataga discussion`) when the project names no
 # `discussion_profile` of its own (in its projects/<name>.toml or [projects.<name>]). No default: with neither, the draft says so.
 # discussion_profile = "orchestrator"
 
@@ -59,7 +59,7 @@ channel = "telegram:<chat id>"   # hermes send -t <channel>
 
 # The language of each audience's texts (docs/items.md §9); a project's own [language] (its file in the config
 # repository, or [projects.<name>.language] here) wins. The values shown are the defaults. `owner` needs a text
-# catalog in singlepane/core/language.py (ru, en); the other three only name a language in the briefs.
+# catalog in vataga/core/language.py (ru, en); the other three only name a language in the briefs.
 [language]
 owner = "ru"          # messages to the owner, summaries, board comments, item evidence, question.txt
 tracker = "en"        # cards and tracker comments
@@ -67,7 +67,7 @@ code = "en"           # code, comments in code, commits
 colleagues = "en"     # PR texts and replies
 
 # Roles as data (settings/roles.py). A preset is a table of roles; the shipped `default` is worker -> reviewer, with the
-# orchestrator on a route (`[roles.default]` of singlepane/defaults/workflow.toml). A table here, or in harness.toml,
+# orchestrator on a route (`[roles.default]` of vataga/defaults/workflow.toml). A table here, or in harness.toml,
 # replaces the preset of the same name or adds one; a project picks it with `role_preset = "<name>"` or holds its own
 # `[roles.<role>]` tables; with neither it runs `default`. `brief`: a path in the config repository, else the shipped
 # file of that name (defaults/roles/). A role finishes with a verdict and never blocks its board task.
@@ -82,9 +82,9 @@ colleagues = "en"     # PR texts and replies
 # # also: model, effort, enabled (false: skipped to the successor), after (the one chain role before it)
 
 # The workflow document (settings/workflow.py): the numbers that steer how work flows. Layers, lowest first: the shipped
-# preset (singlepane/defaults/workflow.toml), `[defaults.workflow]` here, then a project's `[workflow]` (in its file of
+# preset (vataga/defaults/workflow.toml), `[defaults.workflow]` here, then a project's `[workflow]` (in its file of
 # the config repository or in `[projects.<name>.workflow]` here). `preset = "<name>"` picks the shipped preset; an unknown
-# key or a value of the wrong type stops the load. `singlepane workflow show [<project>] [--json]` prints the effective
+# key or a value of the wrong type stops the load. `vataga workflow show [<project>] [--json]` prints the effective
 # values, each with its layer. The values shown are the defaults.
 # [defaults.workflow]
 # preset = "default"
@@ -133,7 +133,7 @@ colleagues = "en"     # PR texts and replies
 # mode = "ask"
 # after_merge = []                 # event roles that run, in order, on the merged target; a negative verdict follows the role's route
 
-# One table per project whose cards this machine runs (`singlepane kanban start <project> <number>`).
+# One table per project whose cards this machine runs (`vataga kanban start <project> <number>`).
 [projects.study-app]
 repo = "~/work/study-app"
 key = "EC"                       # card 7 is run EC-7

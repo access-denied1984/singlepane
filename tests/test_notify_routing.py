@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.core import alarms, approvals, controls, language
-from singlepane.core.language import say
+from vataga import cli
+from vataga.core import alarms, approvals, controls, language
+from vataga.core.language import say
 
 PACKAGE = pathlib.Path(cli.__file__).parent
 

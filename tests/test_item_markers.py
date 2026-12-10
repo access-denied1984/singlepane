@@ -1,5 +1,5 @@
-from singlepane.adapters.github import colleague_reviews
-from singlepane.core.items import MARKER
+from vataga.adapters.github import colleague_reviews
+from vataga.core.items import MARKER
 
 
 def test_review_body_and_each_inline_comment_are_marked():

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import workers  # noqa: E402
+from vataga.core import workers  # noqa: E402
 
 BOOT = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 STUBBORN = textwrap.dedent("""

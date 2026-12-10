@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import agents, processes, run, settings
-from singlepane.engine.agent import AgentError
+from vataga.engine import agents, processes, run, settings
+from vataga.engine.agent import AgentError
 from tests.engine import test_run as base
 from tests.engine.test_settings_api import engine_text, folder, put, server      # noqa: F401  (fixtures)
 

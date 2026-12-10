@@ -4,7 +4,7 @@ blockers (a card the next planning pass takes at once), edit of title and body, 
 import pytest
 
 from fakes.github_server import Server, issue
-from singlepane.adapters.github.issues_transport import GitHubError
+from vataga.adapters.github.issues_transport import GitHubError
 from test_github_writes import ISSUES, NATIVE, failure, make, posts
 
 
@@ -150,7 +150,7 @@ def test_a_group_is_a_bare_issue():
 
 
 def test_the_whole_contract_in_one_call_is_taken_by_the_next_planning_pass_and_waits_for_an_open_blocker():
-    from singlepane.core import planning
+    from vataga.core import planning
     server = server_with_labels("bug", me="Me").add(issue(3), issue(4, state="closed"))
     client = make(server)
     open_one = client.create("T", "B", labels=["bug"], assignee="Me", status="ready", blocked_by=[3])
@@ -261,7 +261,7 @@ def test_block_refuses_a_card_that_blocks_itself_and_a_missing_card():
 
 
 def test_block_is_no_longer_unsupported():
-    from singlepane.adapters.github import issues_client
+    from vataga.adapters.github import issues_client
     assert "block" not in issues_client.UNSUPPORTED
 
 

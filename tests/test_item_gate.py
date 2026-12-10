@@ -1,6 +1,6 @@
 """Closing and confirming the items of a run, and what blocks a gate (docs/items.md §4-5)."""
-from singlepane.core import item_gate
-from singlepane.core.items import Store
+from vataga.core import item_gate
+from vataga.core.items import Store
 
 
 def record(ident='decision:t_1:5', subject='run:nt-7', text='Owner decision: use X'):

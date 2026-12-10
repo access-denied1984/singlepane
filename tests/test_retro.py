@@ -39,7 +39,7 @@ repo_root = str(Path(__file__).resolve().parent.parent)
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from singlepane.retro import (  # noqa: E402
+from vataga.retro import (  # noqa: E402
     bind_store,
     resolve_store,
     dir_store,
@@ -222,7 +222,7 @@ class RegistryTests(unittest.TestCase):
             self.assertIs(resolved, impl)
 
     def test_machine_file_retro_configuration_binds_directory(self):
-        from singlepane.settings import config
+        from vataga.settings import config
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             machine_file = root / "machine.toml"
@@ -239,7 +239,7 @@ class RegistryTests(unittest.TestCase):
             _push_initial(work)
             machine = SimpleNamespace(retro={"type": "git", "path": str(work)}, owner_channel=None)
             notify = mock.Mock()
-            with mock.patch("singlepane.cli.notifier", return_value=notify) as factory:
+            with mock.patch("vataga.cli.notifier", return_value=notify) as factory:
                 impl = registry.make_store(machine)
             self.assertIs(resolve_store(), impl)
             factory.assert_called_once_with(machine)

@@ -3,7 +3,7 @@ name: preview
 on:
   pull_request:
     types: [opened, reopened, synchronize, closed]
-    paths: ["singlepane/web/**", "stories/**"]
+    paths: ["vataga/web/**", "stories/**"]
 permissions:
   contents: write
   pull-requests: write

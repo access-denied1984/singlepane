@@ -66,7 +66,7 @@ class PreviewWorkflowTest(unittest.TestCase):
         pull = self.trigger["pull_request"]
         # `closed` removes the preview
         self.assertEqual({"opened", "reopened", "synchronize", "closed"}, set(pull["types"]))
-        self.assertEqual({"singlepane/web/**", "stories/**"}, set(pull["paths"]))
+        self.assertEqual({"vataga/web/**", "stories/**"}, set(pull["paths"]))
         self.assertEqual({"contents": "write", "pull-requests": "write"}, self.flow["permissions"])
         self.assertIn("github.event.pull_request.number", self.flow["concurrency"]["group"])
         job = self.flow["jobs"]["preview"]
@@ -97,7 +97,7 @@ class PagesWorkflowTest(unittest.TestCase):
         self.assertIs(False, self.publish()["force"])
 
     def test_root_build_unchanged(self):
-        self.assertIn("python scripts/build_pages.py singlepane/web _site", commands(self.job))
+        self.assertIn("python scripts/build_pages.py vataga/web _site", commands(self.job))
 
     def test_the_stories_of_master_are_served_beside_the_page(self):
         run = "\n".join(commands(self.job))
@@ -111,7 +111,7 @@ class PagesWorkflowTest(unittest.TestCase):
         trigger = self.flow.get("on", self.flow.get(True))
         self.assertEqual(["master"], trigger["push"]["branches"])
         # the workflow itself is listed so that its merge fills the branch
-        self.assertEqual({"singlepane/web/**", "stories/**", ".github/workflows/pages.yml"},
+        self.assertEqual({"vataga/web/**", "stories/**", ".github/workflows/pages.yml"},
                          set(trigger["push"]["paths"]))
         # a manual run can pick any branch
         self.assertEqual("github.ref == 'refs/heads/master'", self.job.get("if"))

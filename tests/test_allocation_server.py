@@ -5,7 +5,7 @@ import tempfile
 import pytest
 from fakes.allocation_api import POLICY, RESOURCES, SCOPE, Server, accepted, create_refusal
 
-from singlepane.ports import stand
+from vataga.ports import stand
 
 
 OPTIONS = {"url": "https://stand.invalid", "policy": "policy", "scope": {"actions": []}}
@@ -212,7 +212,7 @@ class Local:
 
 def test_a_call_carries_the_token_and_the_body_and_a_refusal_is_a_status():
     import json
-    from singlepane.adapters import allocation_server
+    from vataga.adapters import allocation_server
     local = Local()
     try:
         assert allocation_server.http_json("POST", f"{local.url}/allocations", {"sha": "x"}, "tok") == (201, {"id": "a-7"})
@@ -225,7 +225,7 @@ def test_a_call_carries_the_token_and_the_body_and_a_refusal_is_a_status():
 
 
 def test_a_server_that_is_not_there_is_an_unreachable_error():
-    from singlepane.adapters import allocation_server
+    from vataga.adapters import allocation_server
     local = Local()
     url = local.url
     local.close()

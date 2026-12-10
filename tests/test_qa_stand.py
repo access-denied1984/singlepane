@@ -5,11 +5,11 @@ import unittest
 
 from test_qa_role import HEAD, OTHER, POLICY, RESOURCES, SCOPE, StepCase
 
-from singlepane.core import qa_role
-from singlepane.core.items import Store
-from singlepane.ports import stand
-from singlepane.settings import config
-from singlepane.settings.config import Project
+from vataga.core import qa_role
+from vataga.core.items import Store
+from vataga.ports import stand
+from vataga.settings import config
+from vataga.settings.config import Project
 
 
 def raising(error):

@@ -6,15 +6,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.accounts import endpoint
-from singlepane.accounts.usage import Window, Windows
-from singlepane.engine import api, providers, settings, settings_view
+from vataga.accounts import endpoint
+from vataga.accounts.usage import Window, Windows
+from vataga.engine import api, providers, settings, settings_view
 
 
 @pytest.fixture(autouse=True)
 def no_probe(monkeypatch):
     """Every reader records its call: a settings read that probes is a failure."""
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     calls = []
 
     def probe(*args):

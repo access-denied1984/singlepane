@@ -4,10 +4,10 @@ from typing import Protocol
 
 import pytest
 
-from singlepane.core import actions, deny_terms, public_guard
-from singlepane.ports import tracker
-from singlepane.ports.tracker import TrackerError
-from singlepane.settings import config
+from vataga.core import actions, deny_terms, public_guard
+from vataga.ports import tracker
+from vataga.ports.tracker import TrackerError
+from vataga.settings import config
 
 TERMS = ["acme-secret", "/home/someone"]
 
@@ -325,7 +325,7 @@ def test_pr_reply_on_a_private_project_is_unchecked(client, tmp_path, monkeypatc
 # ---- the shipped adapters behind the guard
 
 def test_forgejo_client_sends_no_request_for_a_blocked_write(listed, monkeypatch):
-    from singlepane.adapters.forgejo.client import Forgejo
+    from vataga.adapters.forgejo.client import Forgejo
     sent = []
     forgejo = Forgejo("https://forge.test/api/v1/repos/o/r", "t")
     monkeypatch.setattr(forgejo, "call", lambda *a, **k: sent.append(a) or {"number": 1})
@@ -337,7 +337,7 @@ def test_forgejo_client_sends_no_request_for_a_blocked_write(listed, monkeypatch
 
 
 def test_github_client_sends_no_request_for_a_blocked_write(listed):
-    from singlepane.adapters.github import issues_client
+    from vataga.adapters.github import issues_client
     requests = []
     github = issues_client.GitHubIssues(project(tracker="github", tracker_public=True), "o/r", lambda: "t",
                                         lambda *a: requests.append(a))

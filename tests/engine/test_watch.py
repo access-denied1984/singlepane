@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, events, settings, watch
-from singlepane.engine.journal import Journal
+from vataga.engine import api, events, settings, watch
+from vataga.engine.journal import Journal
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,7 +29,7 @@ def lines(state):
 
 def test_append_from_another_process_is_seen(tmp_path):
     watcher = watch.Watcher(tmp_path)
-    python("import sys; from singlepane.engine.journal import Journal; "
+    python("import sys; from vataga.engine.journal import Journal; "
            "Journal('acme/app', 7, sys.argv[1]).append({'step': 'worker', 'result': 'done'})", tmp_path)
     [(ref, index, entry)] = watcher.changes()
     assert (ref, index, entry["step"], entry["result"]) == ("acme/app#7", 0, "worker", "done")
@@ -137,7 +137,7 @@ def test_crash_mid_batch_larger_than_keep(tmp_path):
 
 
 def test_concurrent_appenders_distinct_seq(tmp_path):
-    code = ("import sys; from singlepane.engine.events import Log; log = Log(sys.argv[1], 100000)\n"
+    code = ("import sys; from vataga.engine.events import Log; log = Log(sys.argv[1], 100000)\n"
             "for n in range(60): log.append('queue', {'who': sys.argv[2], 'n': n})")
     first = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), "a"], cwd=ROOT, env={"PYTHONPATH": str(ROOT)})
     second = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), "b"], cwd=ROOT, env={"PYTHONPATH": str(ROOT)})
@@ -185,7 +185,7 @@ def test_stream_replays_from_last_event_id_and_resets_old_ids(tmp_path):
 
 
 def test_event_stream_over_http_shows_a_cli_write_within_two_seconds(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "api.token"}"\n')
     loaded = settings.load(None, machine_file=tmp_path / "machine.toml")
     state = tmp_path / "state"
@@ -200,7 +200,7 @@ def test_event_stream_over_http_shows_a_cli_write_within_two_seconds(tmp_path, m
         url = f"http://127.0.0.1:{server.local_port}/api/events?auth={api.token(loaded)}"
         with urllib.request.urlopen(url, timeout=5) as answer:
             assert answer.headers["Content-Type"] == "text/event-stream"
-            python("import sys; from singlepane.engine.journal import Journal; "
+            python("import sys; from vataga.engine.journal import Journal; "
                    "Journal('acme/app', 3, sys.argv[1]).append({'step': 'answer'})", state)
             frame = []
             while (line := answer.readline().decode()) != "\n":

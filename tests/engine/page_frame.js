@@ -1,4 +1,4 @@
-// Runs singlepane/web/app.js with its real screens against a stub page whose nodes persist and a stub SP whose reads can be
+// Runs vataga/web/app.js with its real screens against a stub page whose nodes persist and a stub SP whose reads can be
 // held or made to fail, and prints what each case leaves on the page. usage: node page_frame.js <web directory>
 "use strict";
 const fs = require("fs");

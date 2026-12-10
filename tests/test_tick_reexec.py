@@ -12,13 +12,13 @@ from unittest.mock import patch
 
 import pytest
 
-import singlepane
-from singlepane import cli
-from singlepane.core import controls, kanban_run, queue_intents
-from singlepane.settings import config
-from singlepane.settings import workflow
+import vataga
+from vataga import cli
+from vataga.core import controls, kanban_run, queue_intents
+from vataga.settings import config
+from vataga.settings import workflow
 
-PACKAGE = Path(singlepane.__file__).resolve()
+PACKAGE = Path(vataga.__file__).resolve()
 
 
 def runs_in(tmp_path, count):

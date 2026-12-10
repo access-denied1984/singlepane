@@ -26,10 +26,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from conftest import CONFIG_REPO
-from singlepane.core import qa_role, delivery, handoff, kanban_run, local_delivery, planning, run_steps  # noqa: E402
-from singlepane import cli  # noqa: E402
-from singlepane.settings import config  # noqa: E402
-from singlepane.settings.config import Project  # noqa: E402
+from vataga.core import qa_role, delivery, handoff, kanban_run, local_delivery, planning, run_steps  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.settings import config  # noqa: E402
+from vataga.settings.config import Project  # noqa: E402
 from test_qa_role import RESOURCES, SCOPE, POLICY, Board as QaBoard, Server as AllocationServer  # noqa: E402
 from test_kanban_run import FAKE_HERMES, ID, git, plain_graph  # noqa: E402
 
@@ -265,7 +265,7 @@ class Merge(LocalCase):
         self.assertEqual(self.merges(), [])
 
     def test_a_comment_that_arrives_before_the_local_merge_stops_it(self):
-        from singlepane.core.items import Store
+        from vataga.core.items import Store
         self.finish_work()
         reads = []
 
@@ -979,14 +979,14 @@ class Surroundings(unittest.TestCase):
         return config.Machine({}, {}, None, projects)
 
     def test_the_doctor_asks_for_the_github_login_only_for_a_pull_request_project(self):
-        from singlepane.core import doctor
+        from vataga.core import doctor
         projects = self.machine().projects
         names = lambda *keys: [check[0] for check in doctor.checks(config.Machine({}, {}, None, {k: projects[k] for k in keys}))]
         self.assertNotIn("GitHub login", names("loc"))
         self.assertIn("GitHub login", names("pr"))
 
     def test_the_watch_does_not_ask_github_about_a_local_project(self):
-        from singlepane.adapters.github import watch
+        from vataga.adapters.github import watch
         asked = []
         with mock.patch.object(watch, "repo_slug", side_effect=lambda repo: asked.append(repo) or "o/r"):
             watch.urls(self.machine())
@@ -1049,12 +1049,12 @@ class Tick(unittest.TestCase):
             return planning.Card(number, True, None, (), frozenset(), f"card {number}")
 
     def tick(self, dry_run):
-        from singlepane.core import controls
+        from vataga.core import controls
         work = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         controls_file, mode = work / "controls.json", work / "mode.json"
         (work / "state").mkdir()
-        from singlepane.core import queue_intents
+        from vataga.core import queue_intents
         queue_intents.save(queue_intents.of_machine(controls_file), [{"kind": "card", "project": "p", "number": n} for n in (1, 2)], now=0.0)
         controls.update(controls_file,
                         jobs={"comments_to_me": True, "stack_sync": True})
@@ -1134,15 +1134,15 @@ class ChooseQa(unittest.TestCase):
     """`choose_qa`: the pool for the role `qa` from this machine's pools and their limits."""
 
     def machine(self):
-        from singlepane.settings.config import Pool
-        from singlepane.accounts.governor import Limits
+        from vataga.settings.config import Pool
+        from vataga.accounts.governor import Limits
         return SimpleNamespace(
             pools={"a": Pool("a", "claude", "claude", profile="pa"), "b": Pool("b", "codex", "codex", profile="pb")},
             limits=Limits(five_hour_max=85, weekly_max=95, weekly_buffer=10), projects={})
 
     def read(self, now, week_a=10, week_b=20, fail=()):
-        from singlepane.accounts import usage
-        from singlepane.accounts.usage import Window
+        from vataga.accounts import usage
+        from vataga.accounts.usage import Window
 
         def read(pool, at):
             if pool.name in fail:
@@ -1172,13 +1172,13 @@ class ChooseQa(unittest.TestCase):
 
 
 class InstallAfterMerge(LocalCase):
-    """A local merge into the clone singlepane is installed from installs the next version beside the running one."""
+    """A local merge into the clone vataga is installed from installs the next version beside the running one."""
 
     def installed(self):
-        from singlepane.core import versions
+        from vataga.core import versions
         root = self.dir / "share"
-        commit = versions.install(self.repo, root, self.dir / "bin", "singlepane")
-        versions.switch(root, commit, self.dir / "bin", "singlepane")
+        commit = versions.install(self.repo, root, self.dir / "bin", "vataga")
+        versions.switch(root, commit, self.dir / "bin", "vataga")
         patch = mock.patch.object(versions, "default_root", lambda: root)
         patch.start()
         self.addCleanup(patch.stop)
@@ -1193,7 +1193,7 @@ class InstallAfterMerge(LocalCase):
         self.assertTrue(versions.version_dir(root, merge).is_dir())
 
     def test_a_project_that_is_not_the_installed_clone_installs_nothing(self):
-        from singlepane.core import versions
+        from vataga.core import versions
         patch = mock.patch.object(versions, "default_root", lambda: self.dir / "nothing-installed")
         patch.start()
         self.addCleanup(patch.stop)

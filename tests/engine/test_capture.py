@@ -1,4 +1,4 @@
-"""The output capture (`python -m singlepane.engine.capture`): an agent with live-check values runs under it; it redacts the values
+"""The output capture (`python -m vataga.engine.capture`): an agent with live-check values runs under it; it redacts the values
 out of out.jsonl and err.txt line by line, and the death of the capture is not the end of the agent."""
 import json
 import os
@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from singlepane.engine import processes
+from vataga.engine import processes
 
 SECRET = 'zq"7-secret'
 

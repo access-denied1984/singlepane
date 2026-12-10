@@ -1,5 +1,5 @@
-"""`singlepane install`: the clone's HEAD as an installed version (core/versions.py), with and without pip, and the .pth
-file that makes `import singlepane` work from anywhere."""
+"""`vataga install`: the clone's HEAD as an installed version (core/versions.py), with and without pip, and the .pth
+file that makes `import vataga` work from anywhere."""
 import argparse
 import io
 import os
@@ -12,8 +12,8 @@ from unittest import mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.core import pathinstall, versions  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import pathinstall, versions  # noqa: E402
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
 
@@ -30,9 +30,9 @@ class Home:
         self.clone, self.root, self.bin = tmp_path / "clone", tmp_path / "share", tmp_path / "bin"
         self.site, self.stale = tmp_path / "site", tmp_path / "stale"
         git(tmp_path, "init", "-q", "-b", "master", str(self.clone))
-        (self.clone / "singlepane").mkdir()
-        (self.clone / "singlepane" / "__init__.py").write_text("VERSION = 1\n")
-        (self.clone / "singlepane" / "__main__.py").write_text("from . import VERSION\nprint('version', VERSION)\n")
+        (self.clone / "vataga").mkdir()
+        (self.clone / "vataga" / "__init__.py").write_text("VERSION = 1\n")
+        (self.clone / "vataga" / "__main__.py").write_text("from . import VERSION\nprint('version', VERSION)\n")
         (self.clone / "plugins").mkdir()
         (self.clone / "gateway_hooks").mkdir()
         self.commit("one")
@@ -40,11 +40,11 @@ class Home:
         monkeypatch.setattr(versions, "default_root", lambda: self.root)
         monkeypatch.setattr(pathinstall, "user_bin", lambda: self.bin)
         monkeypatch.setattr(pathinstall, "site_dirs", lambda: (self.site, self.stale))
-        monkeypatch.setattr(cli.command_names, "invoked", lambda *a, **k: "singlepane")
+        monkeypatch.setattr(cli.command_names, "invoked", lambda *a, **k: "vataga")
 
     def commit(self, text):
-        (self.clone / "singlepane" / "__init__.py").write_text(f"VERSION = {len(text)}\n")
-        git(self.clone, "add", "singlepane")
+        (self.clone / "vataga" / "__init__.py").write_text(f"VERSION = {len(text)}\n")
+        git(self.clone, "add", "vataga")
         git(self.clone, "commit", "-q", "--allow-empty", "-m", text)
         return git(self.clone, "rev-parse", "HEAD")
 
@@ -81,9 +81,9 @@ def test_without_pip_the_first_install_makes_a_version_the_command_and_the_pth(h
     commit = git(home.clone, "rev-parse", "HEAD")
     assert code == 0 and "installed version" in out
     assert versions.current(home.root) == commit and versions.layout(home.root)["source"] == str(home.clone.resolve())
-    assert (home.bin / "singlepane").resolve().parent.parent == (home.root / "versions" / commit).resolve()
+    assert (home.bin / "vataga").resolve().parent.parent == (home.root / "versions" / commit).resolve()
     assert (home.site / pathinstall.PTH_NAME).read_text().strip() == str(home.root / "current" / "src")
-    done = subprocess.run([str(home.bin / "singlepane")], capture_output=True, text=True, cwd=home.tmp)
+    done = subprocess.run([str(home.bin / "vataga")], capture_output=True, text=True, cwd=home.tmp)
     assert done.stdout.strip() == "version 3", done.stderr
 
 
@@ -96,7 +96,7 @@ def test_with_pip_it_removes_what_would_shadow_the_version_and_installs_nothing_
         code, out = home.run()
     assert code == 0 and "installed version" in out
     assert calls == [["uninstall", "-y", pathinstall.OLD_DISTRIBUTION], ["uninstall", "-y", pathinstall.DISTRIBUTION]]
-    assert versions.current(home.root) and (home.bin / "singlepane").is_symlink()
+    assert versions.current(home.root) and (home.bin / "vataga").is_symlink()
     assert (home.site / pathinstall.PTH_NAME).read_text().strip() == str(home.root / "current" / "src")
 
 
@@ -137,7 +137,7 @@ def test_a_later_run_installs_the_next_version_and_leaves_the_command_alone(home
         later = home.commit("a later commit")
         code, out = home.run()
     assert code == 0 and versions.current(home.root) == first and versions.pending(home.root) == later
-    assert "until singlepane is idle" in out and (home.root / "versions" / later).is_dir()
+    assert "until vataga is idle" in out and (home.root / "versions" / later).is_dir()
 
 
 def test_the_plugins_and_hooks_are_linked_through_current(home):
@@ -172,7 +172,7 @@ def test_the_pth_makes_the_package_importable_outside_the_clone(home):
     site = home.root / "usersite"
     site.mkdir()
     (site / pathinstall.PTH_NAME).write_text((home.site / pathinstall.PTH_NAME).read_text())
-    done = subprocess.run([sys.executable, "-I", "-S", "-c", f"import site; site.addsitedir({str(site)!r}); import singlepane; print(singlepane.__file__)"],
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", f"import site; site.addsitedir({str(site)!r}); import vataga; print(vataga.__file__)"],
                           capture_output=True, text=True, cwd=home.tmp)
     assert done.returncode == 0, done.stderr
     assert Path(done.stdout.strip()).resolve().is_relative_to((home.root / "current" / "src").resolve()), done.stdout
@@ -188,9 +188,9 @@ def test_a_worktree_is_refused_without_the_flag(home, capsys):
 
 
 def test_have_pip_asks_the_python():
-    with mock.patch("singlepane.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
+    with mock.patch("vataga.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
         assert pathinstall.have_pip("python3") is False
-    with mock.patch("singlepane.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
+    with mock.patch("vataga.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
         assert pathinstall.have_pip("python3") is True
 
 

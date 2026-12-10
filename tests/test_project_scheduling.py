@@ -4,9 +4,9 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from singlepane import cli
-from singlepane.settings import config, workflow
-from singlepane.core import controls, queue_intents
+from vataga import cli
+from vataga.settings import config, workflow
+from vataga.core import controls, queue_intents
 
 
 def test_tick_keeps_pending_reviews_unasked_while_all_projects_are_off(tmp_path):

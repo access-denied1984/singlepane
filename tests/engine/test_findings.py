@@ -4,11 +4,11 @@ The fakes are those of test_run.py; a finding touches no tracker: the journal is
 """
 import pytest
 
-from singlepane import cli
-from singlepane.engine import findings, inbox, refs, run, settings
-from singlepane.engine.decisions import Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.works_on import SOURCES, WORKS_ON
+from vataga import cli
+from vataga.engine import findings, inbox, refs, run, settings
+from vataga.engine.decisions import Wait
+from vataga.engine.journal import Journal
+from vataga.engine.works_on import SOURCES, WORKS_ON
 from tests.engine import test_run as base
 from tests.engine.test_run import REPOSITORY
 
@@ -32,7 +32,7 @@ next = "done"
 kind = "end"
 reason = "done"
 """
-RECORD = dict(location="singlepane/engine/run.py:120", seen="the retry loop never stops", why="the counter is reset on every pass")
+RECORD = dict(location="vataga/engine/run.py:120", seen="the retry loop never stops", why="the counter is reset on every pass")
 
 
 def world_of(tmp_path, extra=SCHEME, workflows='"task", "finding test"'):
@@ -63,7 +63,7 @@ def test_a_finding_is_unverified_and_its_text_reads_back():
 
 def test_the_marker_ignores_spacing_and_follows_the_content():
     assert findings.marker(record()) == findings.marker(record(seen="the  retry loop\nnever stops "))
-    assert findings.marker(record()) != findings.marker(record(location="singlepane/engine/run.py:121"))
+    assert findings.marker(record()) != findings.marker(record(location="vataga/engine/run.py:121"))
     assert findings.marker(record()) != findings.marker(record(why="another reason"))
     assert len(findings.marker(record())) == 12
 
@@ -198,7 +198,7 @@ LIST = """# Findings of the sweep
 
 Some words that are no item.
 
-- singlepane/engine/run.py:120 | the retry loop never stops | the counter is reset on every pass
+- vataga/engine/run.py:120 | the retry loop never stops | the counter is reset on every pass
 * a.py:1-3 | a branch is dead | nothing sets the flag
 - not an item with a location
 """
@@ -306,10 +306,10 @@ def test_a_finding_without_a_workflow_is_said_not_lost_silently(tmp_path):
 import json
 from pathlib import Path
 
-from singlepane.engine import bridge, guard
-from singlepane.engine.adapters import github
-from singlepane.engine.trackers import ReadOnly, TrackerPluginError
-from singlepane.ports.tracker import TrackerError
+from vataga.engine import bridge, guard
+from vataga.engine.adapters import github
+from vataga.engine.trackers import ReadOnly, TrackerPluginError
+from vataga.ports.tracker import TrackerError
 
 LABEL_SCHEME = SCHEME.replace('[workflows."finding test"', "[workflows.labelled").replace('prefix = "finding-"', 'prefix = "labelled-"').replace('starts_from = "command"', 'starts_from = "tracker label"')
 LABELLED = json.loads((Path(__file__).parent / "fixtures" / "github" / "labelled.json").read_text())

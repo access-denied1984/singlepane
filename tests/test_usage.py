@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.accounts import usage  # noqa: E402
-from singlepane.settings.config import Pool  # noqa: E402
+from vataga.accounts import usage  # noqa: E402
+from vataga.settings.config import Pool  # noqa: E402
 
 NOW = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
 SUB = "You are currently using your subscription to power your Claude Code usage\n\n"

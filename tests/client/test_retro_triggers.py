@@ -25,7 +25,7 @@ from unittest import mock
 from conftest import SHARED_REPO
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-HARNESS = [sys.executable, "-m", "singlepane"]
+HARNESS = [sys.executable, "-m", "vataga"]
 GATEWAY_HANDLER = ROOT / "gateway_hooks" / "harness-outbox" / "handler.py"
 
 REVIEWED = {"task": {"id": "t_1", "title": "HAR-1 A card", "assignee": "claude-personal"},
@@ -46,9 +46,9 @@ class Base(unittest.TestCase):
         self.base = Path(tempfile.mkdtemp(prefix="retro-triggers-")).resolve()
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.home = self.base / "home"
-        (self.home / ".config" / "singlepane").mkdir(parents=True)
+        (self.home / ".config" / "vataga").mkdir(parents=True)
         self.data = self.base / "data"
-        self.machine_file = self.home / ".config" / "singlepane" / "machine.toml"
+        self.machine_file = self.home / ".config" / "vataga" / "machine.toml"
         self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(self.home),
                     "HARNESS_CONFIG": str(SHARED_REPO), "HERMES_HOME": str(self.base / "hermes"),
                     "HARNESS_SWEEP": "true", "HARNESS_SWEEP_LOCK": str(self.base / "sweep.lock"),
@@ -180,7 +180,7 @@ class UnavailableStore(Base):
         self.assertEqual([r["url"] for r in self.outbox()], ["board:t_1"])
 
     def test_a_store_that_cannot_be_read_still_takes_the_event_into_the_outbox(self):
-        from singlepane.client import owner_corrections
+        from vataga.client import owner_corrections
         store = mock.Mock()
         store.read.side_effect = OSError("mount gone")
         with mock.patch.object(owner_corrections, "resolve_store", return_value=store):
@@ -249,7 +249,7 @@ class CardStart(Base):
     """`harness kanban start` retries the outbox before it starts the card; a failing store never stops the start."""
 
     def run_start(self, machine, start):
-        from singlepane import cli
+        from vataga import cli
         args = SimpleNamespace(config=str(self.machine_file), action="start", project="acts", number=1, on=None,
                                on_pr="", worker="w", reviewer="r")
         run = {"id": "ACT-1", "phase": "RUNNING", "tasks": ["t"], "worktree": "w", "branch": "b"}
@@ -263,14 +263,14 @@ class CardStart(Base):
             return cli.run_kanban_command(args, machine), out.getvalue(), err.getvalue()
 
     def machine(self, **retro):
-        from singlepane.settings import config
+        from vataga.settings import config
         acting = config.Project(name="acts", repo="/acts", key="ACT", delivery="pr")
         return config.Machine({}, {}, None, {"acts": acting}, retro=retro) if retro else \
             config.Machine({}, {}, None, {"acts": acting})
 
     def test_the_start_of_a_card_delivers_the_stuck_event(self):
         self.stuck_event()
-        from singlepane.retro import registry
+        from vataga.retro import registry
         self.addCleanup(registry._store_registry.clear)
         code, out, err = self.run_start(self.machine(type="dir", path=str(self.data)), None)
         self.assertEqual(code, 0, err)
@@ -279,7 +279,7 @@ class CardStart(Base):
 
     def test_the_outbox_is_retried_before_the_card_starts(self):
         self.stuck_event()
-        from singlepane.retro import registry
+        from vataga.retro import registry
         self.addCleanup(registry._store_registry.clear)
         seen = []
         start = mock.Mock(side_effect=lambda *a, **k: seen.append(len(self.outbox())) or
@@ -289,7 +289,7 @@ class CardStart(Base):
 
     def test_a_machine_without_a_store_still_starts_the_card(self):
         self.stuck_event()
-        from singlepane.retro import registry
+        from vataga.retro import registry
         self.addCleanup(registry._store_registry.clear)
         code, out, err = self.run_start(self.machine(), None)
         self.assertEqual(code, 0, err)
@@ -297,9 +297,9 @@ class CardStart(Base):
 
     def test_a_store_that_fails_does_not_stop_the_card(self):
         self.stuck_event()
-        from singlepane.retro import registry
+        from vataga.retro import registry
         self.addCleanup(registry._store_registry.clear)
-        with mock.patch("singlepane.retro.events.flush", side_effect=OSError("store away")):
+        with mock.patch("vataga.retro.events.flush", side_effect=OSError("store away")):
             code, out, err = self.run_start(self.machine(type="dir", path=str(self.data)), None)
         self.assertEqual(code, 0, err)
         self.assertIn("store away", err)
@@ -307,7 +307,7 @@ class CardStart(Base):
 
 class GatewayHookInstall(unittest.TestCase):
     def test_install_links_the_gateway_hook_into_the_default_and_every_profile_hooks_dir(self):
-        from singlepane import cli
+        from vataga import cli
         base = Path(tempfile.mkdtemp(prefix="hook-link-")).resolve()
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         (base / "profiles" / "p1").mkdir(parents=True)

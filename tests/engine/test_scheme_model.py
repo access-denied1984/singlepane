@@ -1,9 +1,9 @@
-"""The scheme model (singlepane/engine/scheme.py): parse, shorthand, canonical form, digest."""
+"""The scheme model (vataga/engine/scheme.py): parse, shorthand, canonical form, digest."""
 import json
 
 import pytest
 
-from singlepane.engine.scheme import Edge, Interrupt, ResetOn, Scheme, SchemeError, body, canonical, digest, from_body, parse
+from vataga.engine.scheme import Edge, Interrupt, ResetOn, Scheme, SchemeError, body, canonical, digest, from_body, parse
 
 
 def table(**over):

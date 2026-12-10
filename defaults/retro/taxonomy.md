@@ -50,8 +50,8 @@ closest category and is raised at the next retro.
 ## Recording
 
 - Records are made at the retro, from the `retro_store`: the review rounds recorded as `review_round` events
-  (`core/review.md`, "Output") and the human comments `singlepane retro collect` fetched for the repositories in the
+  (`core/review.md`, "Output") and the human comments `vataga retro collect` fetched for the repositories in the
   `sources` ledger. A record carries the comment's `url` or the round's `url` in `run`; that is how
-  `singlepane retro status` tells what is still unassessed.
+  `vataga retro status` tells what is still unassessed.
 - Observations a reviewer listed as fine that a rule says are defects are recorded as `suppressed`.
 - Records are appended, never rewritten, except to fill `verdict`, `rule_existed` or `fix` later.

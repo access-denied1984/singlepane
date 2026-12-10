@@ -2,12 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.core import language
-from singlepane.settings import config
+from vataga.core import language
+from vataga.settings import config
 
 
 def test_item_question_is_a_catalog_message(monkeypatch, tmp_path):
-    from singlepane.core import item_gate, kanban_run
+    from vataga.core import item_gate, kanban_run
     monkeypatch.setattr(kanban_run, "save", lambda *args: None)
     sent = []
     state = {"ref": "S-1", "title": "Title"}
@@ -43,7 +43,7 @@ def test_render_and_localized_preserve_outer_identity_and_fields():
 
 @pytest.mark.parametrize("project_language,machine_language", [("en", "ru"), ("ru", "en")])
 def test_project_language_survives_owner_delivery(monkeypatch, project_language, machine_language):
-    from singlepane import cli
+    from vataga import cli
 
     commands = []
     monkeypatch.setattr(cli.subprocess, "run", lambda argv, **kwargs: commands.append(argv) or SimpleNamespace(returncode=0))

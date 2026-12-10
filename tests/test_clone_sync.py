@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from singlepane.core import clone_sync
+from vataga.core import clone_sync
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
 

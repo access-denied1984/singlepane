@@ -16,12 +16,12 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import group_delivery, local_delivery, qa_role, handoff, kanban_run  # noqa: E402
-from singlepane.settings import workflow  # noqa: E402
-from singlepane.settings.config import Project  # noqa: E402
+from vataga.core import group_delivery, local_delivery, qa_role, handoff, kanban_run  # noqa: E402
+from vataga.settings import workflow  # noqa: E402
+from vataga.settings.config import Project  # noqa: E402
 from test_kanban_run import ID, git  # noqa: E402
 from test_forgejo_workflow import FlowCase  # noqa: E402
-from singlepane.adapters.forgejo.forgejo_local import ForgejoBatch  # noqa: E402
+from vataga.adapters.forgejo.forgejo_local import ForgejoBatch  # noqa: E402
 from test_local_delivery import FakeHandoff, FakeTracker, LocalCase  # noqa: E402
 from test_qa_role import Board as QaBoard  # noqa: E402
 
@@ -1066,7 +1066,7 @@ class GroupHead(BatchCase):
         self.assertEqual(self.run_of(9)["phase"], "RUNNING")
 
     def test_a_negative_group_result_follows_the_route_of_its_role_with_the_group_evidence(self):
-        from singlepane.settings import roles as role_data
+        from vataga.settings import roles as role_data
         graph = role_data.parse_graph("qa", {
             "worker": {"brief": "roles/worker.md", "verdicts": [{"name": "done", "effect": "positive"}],
                        "on": {"done": "reviewer"}},

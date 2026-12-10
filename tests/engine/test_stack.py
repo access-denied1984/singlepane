@@ -1,16 +1,16 @@
-"""Stacked tasks, epics and splitting a task (singlepane/engine: ports.stacking, decide, run, daemon, the GitHub adapter).
+"""Stacked tasks, epics and splitting a task (vataga/engine: ports.stacking, decide, run, daemon, the GitHub adapter).
 
 Outside is fakes: one world holds several tasks, their branches and PRs; the journals are real ones in a temporary folder.
 """
 import pytest
 
 from tests.engine.numbered import read_queue
-from singlepane.engine import daemon, queue_tree, run, settings, works_on
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.refs import Ref
-from singlepane.engine.scheme_flow import SchemeFlow
-from singlepane.engine.ports import Facts, Task
+from vataga.engine import daemon, queue_tree, run, settings, works_on
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.refs import Ref
+from vataga.engine.scheme_flow import SchemeFlow
+from vataga.engine.ports import Facts, Task
 from tests.product import world as product_world
 from tests.product.world import LOADED, REF1, REPOSITORY, go
 
@@ -145,7 +145,7 @@ def test_decide_stacking_and_splitting(found, journal, expected):
 # ---- split
 
 def test_a_split_is_asked_and_on_yes_made_in_the_tracker_and_the_task_ends(tmp_path):
-    from singlepane.engine import inbox
+    from vataga.engine import inbox
     world, engine = build(tmp_path, {("worker", 1): ("split", {"tasks": ["old"]}), ("architect", 1): ("split", {"tasks": CUT})})
     seen = go(engine, 1, None)
     assert seen[-1] == "ask worker: split (options: yes, no)" and world.created == []

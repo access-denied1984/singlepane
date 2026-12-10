@@ -1,10 +1,10 @@
 """Role input blocks (`roles.<r>.inputs`): the registry, `open_cards`, and what a failed read does to a role start."""
 from types import SimpleNamespace
 
-from singlepane.engine import findings, inputs, run, settings
-from singlepane.engine.decisions import Step
-from singlepane.engine.ports import Task
-from singlepane.ports.tracker import TrackerError
+from vataga.engine import findings, inputs, run, settings
+from vataga.engine.decisions import Step
+from vataga.engine.ports import Task
+from vataga.ports.tracker import TrackerError
 from tests.engine.test_orchestrator import ANSWER, QUESTION, entries, orchestrated, roles, until
 from tests.engine.test_run import TASK
 import pytest
@@ -132,7 +132,7 @@ def finding_context(tracker, git=None, origin=7, text=FINDING, branch=("main", "
 
 @pytest.fixture
 def epic_pair(monkeypatch):
-    from singlepane.engine import epics
+    from vataga.engine import epics
     monkeypatch.setattr(epics, "pair", lambda engine, epic: ("main", "epic/e1"))
 
 

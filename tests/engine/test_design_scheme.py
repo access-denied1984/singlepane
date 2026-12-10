@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import run as engine_run
-from singlepane.engine.decisions import Ask, End
-from singlepane.engine.ports import Facts, Task
-from singlepane.engine.scheme import parse
-from singlepane.engine.scheme_check import check, needs_host
+from vataga.engine import run as engine_run
+from vataga.engine.decisions import Ask, End
+from vataga.engine.ports import Facts, Task
+from vataga.engine.scheme import parse
+from vataga.engine.scheme_check import check, needs_host
 from tests.engine import simulate
 
 TABLE = tomllib.loads((Path(__file__).parents[1] / "schemes" / "design.toml").read_text())

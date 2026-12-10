@@ -9,15 +9,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import findings, inbox, run, scheme_check, settings
-from singlepane.engine.decisions import Ask, End, Wait
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Epic
+from vataga.engine import findings, inbox, run, scheme_check, settings
+from vataga.engine.decisions import Ask, End, Wait
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Epic
 from tests.engine import test_run as base
 from tests.engine.test_run import REPOSITORY
 from tests.engine.test_run_add_tasks import Tracker as AddTracker
 
-RECORD = dict(location="singlepane/engine/run.py:120", seen="the retry loop never stops", why="the counter is reset on every pass")
+RECORD = dict(location="vataga/engine/run.py:120", seen="the retry loop never stops", why="the counter is reset on every pass")
 TRIAGE = {"cause": "run.py:120 resets the counter", "reproduction": "pytest tests/test_run.py::test_retry fails", "test": "test_retry_stops: it stops after 3",
           "reason": "the loop runs forever", "tasks": [{"title": "run: the retry loop stops", "body": "Cause and the failing test."}]}
 

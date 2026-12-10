@@ -1,10 +1,10 @@
-"""The interpreter's limits, return edges and interrupts (singlepane/engine/interpret.py, replay.py, journal_facts.py)."""
-from singlepane.engine import journal_facts  # noqa: F401  (registers the facts)
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.interpret import decide
-from singlepane.engine.ports import Facts, Task
-from singlepane.engine.replay import replay, retry_target
-from singlepane.engine.scheme import parse
+"""The interpreter's limits, return edges and interrupts (vataga/engine/interpret.py, replay.py, journal_facts.py)."""
+from vataga.engine import journal_facts  # noqa: F401  (registers the facts)
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.interpret import decide
+from vataga.engine.ports import Facts, Task
+from vataga.engine.replay import replay, retry_target
+from vataga.engine.scheme import parse
 
 
 class FakeLive:

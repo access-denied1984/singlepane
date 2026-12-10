@@ -12,9 +12,9 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
-from singlepane.engine import api, settings, store
-from singlepane.engine.journal import Journal
-from singlepane.engine.ports import Facts, Task
+from vataga.engine import api, settings, store
+from vataga.engine.journal import Journal
+from vataga.engine.ports import Facts, Task
 from tests.engine.test_daemon import REPOSITORY, Machine
 from tests.engine.test_settings_sections import machine_text, reading
 
@@ -74,12 +74,12 @@ def fixture(root):
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
-    before = os.environ.pop("SINGLEPANE_CONFIG", None)
+    before = os.environ.pop("VATAGA_CONFIG", None)
     try:
         yield fixture(tmp_path_factory.mktemp("budget"))
     finally:
         if before is not None:
-            os.environ["SINGLEPANE_CONFIG"] = before
+            os.environ["VATAGA_CONFIG"] = before
 
 
 def get(server, url):

@@ -1,13 +1,13 @@
 # Tracker plugins for the engine
 
-The engine reads and moves tasks through the `Tracker` port (`singlepane/engine/ports.py`). GitHub's adapter ships in the
+The engine reads and moves tasks through the `Tracker` port (`vataga/engine/ports.py`). GitHub's adapter ships in the
 core; any other tracker plugs in from its own package, without a change to the core.
 
 ## Register
 
-The package declares an entry point in the group `singlepane.engine.trackers`:
+The package declares an entry point in the group `vataga.engine.trackers`:
 
-    [project.entry-points."singlepane.engine.trackers"]
+    [project.entry-points."vataga.engine.trackers"]
     mytracker = "my_package.engine:connect"
 
 The entry-point name is the kind of tracker. A repository selects it by the `tracker` setting, the part before the colon:
@@ -15,14 +15,14 @@ The entry-point name is the kind of tracker. A repository selects it by the `tra
     [repositories.myproject]
     tracker = "mytracker:anything-the-plugin-reads"
 
-The core finds the plugin by that name (`singlepane/engine/trackers.py`). A name that is not registered, a plugin that
+The core finds the plugin by that name (`vataga/engine/trackers.py`). A name that is not registered, a plugin that
 does not import, two plugins with one name, or an object without the port's methods stops the command with a message
 naming the problem and the registered names. Without a colon-prefixed kind the tracker is GitHub's.
 
 ## The factory
 
 `connect(settings, repository)` returns the tracker of one repository. `settings` is the engine's loaded settings
-(`singlepane/engine/settings.py`): read the plugin's own keys through `settings.value("repositories.<name>.<key>")`
+(`vataga/engine/settings.py`): read the plugin's own keys through `settings.value("repositories.<name>.<key>")`
 and the statuses through `repositories.<name>.statuses.<event>`. Every rule of how work flows stays in the settings; the
 plugin holds none. The code host stays GitHub's, resolved from the repository's `path`.
 
@@ -78,7 +78,7 @@ branch from the code host, so the plugin holds nothing for it. A task whose open
 `wait_for_blockers`, shipped true); `blockers` raises when a blocker is not readable or is in another repository, and the task then
 waits with that reason.
 
-A failure is raised as a subclass of `singlepane.ports.tracker.TrackerError`, so the commands report it instead of
+A failure is raised as a subclass of `vataga.ports.tracker.TrackerError`, so the commands report it instead of
 failing with a traceback.
 
 ## Forgejo
@@ -94,18 +94,18 @@ its edge so that a call cut off at any point is completed by the next. A list re
 its inline comments by line (`new_position`), and since Forgejo has no reply call, a reply is a review of one comment on the same line of the same
 file, which Forgejo shows in the same conversation. Forgejo cannot resolve a comment (the API has no call for it), so `resolve` is not in the host's
 `supports()`, and a workflow with the step `resolve threads` cannot be enabled for a Forgejo repository; the shipped workflows do not use it.
-The webhook of a Forgejo repository is made by `singlepane engine webhook on` (see Webhooks).
+The webhook of a Forgejo repository is made by `vataga engine webhook on` (see Webhooks).
 
 ## Check a plugin without writing
 
-    singlepane engine tracker <repository>#<task>
+    vataga engine tracker <repository>#<task>
 
 prints the task list, the task and its blockers. The probe wraps the tracker so that `set_status` is refused before it
 reaches the plugin.
 
 ## The shipped workflows
 
-A workflow is a table `[workflows.<name>]` in the settings (shipped values: `singlepane/engine/defaults.toml`; every key:
+A workflow is a table `[workflows.<name>]` in the settings (shipped values: `vataga/engine/defaults.toml`; every key:
 `settings.schema.json`). The engine knows no workflow or step by name: the steps, their order and what happens after each result
 are settings. A repository changes one key with `[repositories.<r>.workflows.<name>]`; a list or table value (`steps`,
 `per.head`, `on."<key>"`) replaces the whole value, an empty list is a value. The workflows a repository runs are
@@ -298,8 +298,8 @@ removed only when the last reference that keeps it ends its round.
 | `daemon.idle_notice` | 900 | seconds a repository with a free slot and a startable task may start nothing before one inbox notice says the queue stands still (0 = off) |
 | `daemon.rate_reserve` | 500 | GitHub requests left under which the poll reads nothing until the reset time GitHub gave (one inbox notice names it); steps that write still run |
 | `daemon.webhook_poll_interval` | 1800 | a repository whose `webhooks.<provider>` (the provider of its `code_host`) is true is polled this often instead of `daemon.poll_interval`: the poll is the safety pass of the webhook, and the catch-up after the machine slept (the clock jumped more than twice this) |
-| `webhooks.github`, `webhooks.forgejo` (per repository) | false | the repository's webhook on its code host is on; set by `singlepane engine webhook on <repository>` |
-| `webhooks.secret_file` | `~/.local/state/singlepane/webhook.secret` | machine layer; the secret deliveries are signed with, created (0600) at first use |
+| `webhooks.github`, `webhooks.forgejo` (per repository) | false | the repository's webhook on its code host is on; set by `vataga engine webhook on <repository>` |
+| `webhooks.secret_file` | `~/.local/state/vataga/webhook.secret` | machine layer; the secret deliveries are signed with, created (0600) at first use |
 | `queue.workflow_order` | `pr comments`, `task`, `pr review` | the order woken references are stepped (machine-wide) |
 
 Each source reads one list per repository (issues by the queue label, open PRs, mentions); a reference whose entry in it did not change
@@ -309,7 +309,7 @@ A reference whose entry did change takes its task and open PR from those lists (
 
 ### Webhooks
 
-`singlepane engine webhook on|off|status <repository>` creates, removes or shows the repository's webhook on its code host (`github` or `forgejo`; the
+`vataga engine webhook on|off|status <repository>` creates, removes or shows the repository's webhook on its code host (`github` or `forgejo`; the
 owner's command, never run by the daemon): URL `web.api_url` + `/api/hooks/<provider>`, the secret of `webhooks.secret_file`, the events below; `on` twice
 changes nothing and also sets `repositories.<name>.webhooks.<provider>`. Deliveries come to the public listener, need no session and are accepted only
 with a valid signature (GitHub: `X-Hub-Signature-256`; Forgejo: `X-Forgejo-Signature`, the bare hex HMAC-SHA256; else 401, nothing done); the answer is

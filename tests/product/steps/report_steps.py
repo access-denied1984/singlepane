@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 from pytest_bdd import given, parsers, then, when
 
-from singlepane.engine import application, inbox
+from vataga.engine import application, inbox
 from tests.product.steps.workflow_steps import REFERENCE, journal, reach_the_ask, step_until_it_waits
 
 

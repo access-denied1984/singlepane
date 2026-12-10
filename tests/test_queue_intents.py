@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import pytest
 
-from singlepane import cli
-from singlepane.core import card_poll, controls, doctor, kanban_run, queue_intents, queue_rule, queue_store
+from vataga import cli
+from vataga.core import card_poll, controls, doctor, kanban_run, queue_intents, queue_rule, queue_store
 
 import test_queue_tick as ticks
 
@@ -192,7 +192,7 @@ def test_the_real_pass_hands_the_controls_file_to_the_checks(tmp_path):
 # review round: a queue migrated before the switch, the real planner, a write that stops half way
 
 def test_a_queue_migrated_before_the_switch_is_still_read_and_survives_the_sync(tmp_path):
-    from singlepane.core import controls_migration
+    from vataga.core import controls_migration
     where = tmp_path
     (where / "controls.json").write_text(json.dumps({"queue": LIVE}))          # the old migration left the file as it was
     ids = [f"{e['kind']}:{e['project']}:{queue_intents.ref_of(e)}" for e in LIVE]
@@ -209,7 +209,7 @@ def test_a_queue_migrated_before_the_switch_is_still_read_and_survives_the_sync(
 
 
 def test_the_owners_later_change_is_not_overwritten_by_the_upgrade_of_a_migrated_queue(tmp_path):
-    from singlepane.core import controls_migration
+    from vataga.core import controls_migration
     where = tmp_path
     (where / "controls.json").write_text("{}")
     ids = [f"{e['kind']}:{e['project']}:{queue_intents.ref_of(e)}" for e in LIVE]
@@ -224,7 +224,7 @@ def test_the_owners_later_change_is_not_overwritten_by_the_upgrade_of_a_migrated
 
 def test_a_card_behind_a_blocker_starts_when_the_blocker_merges_with_the_real_planner(tmp_path):
     from fakes.acme_tracker import AcmePort
-    from singlepane.core import planning
+    from vataga.core import planning
     fake, real = AcmePort(), planning.plan              # card 3 is blocked by card 2, both to-do
     tick = ticks.Tick(tmp_path, {"a": {"kinds": ["card"]}}, names=("a",))
     tick.plan = lambda port, entries, ways, **kw: real(

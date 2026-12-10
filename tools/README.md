@@ -24,7 +24,7 @@ The suites and rules are in `tools/test-affected.json`. The suites run `python3`
   `engine/test_extracted.py`, `test_deny_terms_module.py`, `test_test_affected_config.py`) is not rerun for every file
   it reads: `--all --rerun` checks them all.
 - A green `deny-terms` result is reused although the list of names on the machine, or
-  `SINGLEPANE_DENY_TERMS_REQUIRED`, changed since: use `--rerun` after such a change.
+  `VATAGA_DENY_TERMS_REQUIRED`, changed since: use `--rerun` after such a change.
 - The tool has no TypeScript parser here (`tools/coverage/units.mjs`): a change of a TypeScript source runs every test
   file of its suite, and the two tests of that map are skipped.
 - `--dry-run` prints limits for `tools/run-until`, which is not part of this repository.

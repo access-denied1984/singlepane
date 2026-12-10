@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from singlepane.core import items
+from vataga.core import items
 
 
 def comment(text="Please fix this", ident="comment:123"):

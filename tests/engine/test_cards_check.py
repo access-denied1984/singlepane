@@ -1,5 +1,5 @@
 """The result check `cards`: what makes the answer of the architect role invalid."""
-from singlepane.engine import cards_check, checks
+from vataga.engine import cards_check, checks
 
 
 def part(**more):

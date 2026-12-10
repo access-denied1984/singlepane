@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import test_gate  # noqa: E402
+from vataga.core import test_gate  # noqa: E402
 
 VERIFY = "/srv/app/.venv/bin/python -m pytest -q tests"
 NX = "corepack pnpm nx affected -t lint typecheck test"

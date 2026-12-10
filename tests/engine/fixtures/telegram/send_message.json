@@ -15,7 +15,7 @@
    "type": "private"
   },
   "date": 1796480604,
-  "text": "singlepane test (task 197): ignore",
+  "text": "vataga test (task 197): ignore",
   "reply_markup": {
    "inline_keyboard": [
     [
@@ -28,7 +28,7 @@
      {
       "text": "Open",
       "web_app": {
-       "url": "https://access-denied1984.github.io/singlepane/"
+       "url": "https://access-denied1984.github.io/vataga/"
       }
      }
     ]

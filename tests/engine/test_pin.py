@@ -1,9 +1,9 @@
-"""The pin: the copy of a scheme's structure a round keeps in its journal (singlepane/engine/pin.py)."""
+"""The pin: the copy of a scheme's structure a round keeps in its journal (vataga/engine/pin.py)."""
 import copy
 
-from singlepane.engine import pin
-from singlepane.engine.journal import Journal
-from singlepane.engine.scheme import body, parse
+from vataga.engine import pin
+from vataga.engine.journal import Journal
+from vataga.engine.scheme import body, parse
 
 
 def table(target="done"):

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import modes  # noqa: E402
+from vataga.core import modes  # noqa: E402
 
 TZ = timezone(timedelta(hours=1))
 

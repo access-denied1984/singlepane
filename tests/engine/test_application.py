@@ -1,4 +1,4 @@
-"""The application layer (singlepane/engine/application.py): each function answers what the API handler answers for the same input.
+"""The application layer (vataga/engine/application.py): each function answers what the API handler answers for the same input.
 
 A call that writes runs on two equal fake worlds, one through the handler and one through the function; their journals are compared.
 """
@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane import cli
-from singlepane.engine import api, application, daemon, inbox, run
-from singlepane.engine.journal import Journal
+from vataga import cli
+from vataga.engine import api, application, daemon, inbox, run
+from vataga.engine.journal import Journal
 from tests.product.world import REF1, REPOSITORY, build, go
 
 REFERENCE = f"{REPOSITORY}#1"

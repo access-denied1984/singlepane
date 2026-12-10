@@ -1,4 +1,4 @@
-"""The vendored Ionic (singlepane/web/vendor): its LOCK, the vendoring script's lock writer, and the Pages build copying it."""
+"""The vendored Ionic (vataga/web/vendor): its LOCK, the vendoring script's lock writer, and the Pages build copying it."""
 import hashlib
 import importlib.util
 import subprocess
@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-WEB = ROOT / "singlepane" / "web"
+WEB = ROOT / "vataga" / "web"
 VENDOR = WEB / "vendor"
 
 

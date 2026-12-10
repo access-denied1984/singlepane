@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 WORKTREE = Path(__file__).resolve().parent.parent
-HARNESS_MODULE = str(WORKTREE / "singlepane")
+HARNESS_MODULE = str(WORKTREE / "vataga")
 
 
 class BoardDoneHook(unittest.TestCase):
@@ -39,9 +39,9 @@ class BoardDoneHook(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         lock_path = tmp / "sweep.lock"
-        with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
-                mock.patch("singlepane.cli.subprocess.Popen"):
-            from singlepane.cli import run_board_done
+        with mock.patch("vataga.cli._sweep_lock_path", return_value=lock_path), \
+                mock.patch("vataga.cli.subprocess.Popen"):
+            from vataga.cli import run_board_done
             import io
             from contextlib import redirect_stdout
             buf = io.StringIO()
@@ -55,14 +55,14 @@ class BoardDoneHook(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="harness-hook-test-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         lock_path = tmp / "sweep.lock"
-        with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
-                mock.patch("singlepane.cli.subprocess.Popen") as Popen:
-            from singlepane.cli import run_board_done
+        with mock.patch("vataga.cli._sweep_lock_path", return_value=lock_path), \
+                mock.patch("vataga.cli.subprocess.Popen") as Popen:
+            from vataga.cli import run_board_done
             run_board_done()
             Popen.assert_called_once()
             argv = Popen.call_args.args[0]
             self.assertEqual(argv[:4],
-                             [sys.executable, "-m", "singlepane", "tick"][0:4])
+                             [sys.executable, "-m", "vataga", "tick"][0:4])
             # --lock-fd must be present and point to the fd number.
             self.assertIn("--lock-fd", argv)
             # pass_fds must contain the lock fd number.
@@ -72,25 +72,25 @@ class BoardDoneHook(unittest.TestCase):
             self.assertTrue(len(fds) >= 1, "pass_fds must contain the lock fd")
 
     def test_existing_unlocked_file_starts_sweep(self):
-        from singlepane.cli import run_board_done
+        from vataga.cli import run_board_done
 
         with tempfile.TemporaryDirectory(prefix="harness-hook-test-") as tmp:
             lock_path = Path(tmp) / "sweep.lock"
             lock_path.touch()
-            with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
-                    mock.patch("singlepane.cli.subprocess.Popen") as popen:
+            with mock.patch("vataga.cli._sweep_lock_path", return_value=lock_path), \
+                    mock.patch("vataga.cli.subprocess.Popen") as popen:
                 self.assertEqual(run_board_done(), 0)
                 popen.assert_called_once()
                 argv = popen.call_args.args[0]
                 fds = popen.call_args.kwargs["pass_fds"]
-                self.assertEqual(argv, [sys.executable, "-m", "singlepane", "tick",
+                self.assertEqual(argv, [sys.executable, "-m", "vataga", "tick",
                                         "--lock-fd", str(fds[0])])
                 self.assertEqual(len(fds), 1)
 
     def test_lock_path_is_fixed(self):
         """The lock is under ~/.local/state/harness/, not a temp dir."""
         # Import the real function directly (no patch).
-        from singlepane.cli import _sweep_lock_path
+        from vataga.cli import _sweep_lock_path
         lock = _sweep_lock_path()
         self.assertIn(".local", str(lock))
         self.assertIn("state", str(lock))
@@ -110,7 +110,7 @@ class BoardDoneLockContention(unittest.TestCase):
         os.environ.pop("HARNESS_SWEEP", None)
 
     def test_live_child_holds_lock_until_exit(self):
-        from singlepane.cli import run_board_done
+        from vataga.cli import run_board_done
 
         real_popen = subprocess.Popen
         with tempfile.TemporaryDirectory(prefix="harness-lock-test-") as tmp:
@@ -120,7 +120,7 @@ class BoardDoneLockContention(unittest.TestCase):
             def start_child(argv, **kwargs):
                 nonlocal child
                 fd, = kwargs["pass_fds"]
-                self.assertEqual(argv, [sys.executable, "-m", "singlepane", "tick",
+                self.assertEqual(argv, [sys.executable, "-m", "vataga", "tick",
                                         "--lock-fd", str(fd)])
                 script = ("import fcntl, sys; "
                           "fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB); "
@@ -131,8 +131,8 @@ class BoardDoneLockContention(unittest.TestCase):
                 return child
 
             try:
-                with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_path), \
-                        mock.patch("singlepane.cli.subprocess.Popen", side_effect=start_child) as popen:
+                with mock.patch("vataga.cli._sweep_lock_path", return_value=lock_path), \
+                        mock.patch("vataga.cli.subprocess.Popen", side_effect=start_child) as popen:
                     self.assertEqual(run_board_done(), 0)
                     self.assertEqual(child.stdout.readline().strip(), "ready")
                     self.assertEqual(run_board_done(), 0)
@@ -162,9 +162,9 @@ class BoardDoneLockContention(unittest.TestCase):
         fd = os.open(str(lock_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Second call (via run_board_done) should find the lock and return {}.
-        with mock.patch("singlepane.cli._sweep_lock_path", return_value=lock_file), \
-                mock.patch("singlepane.cli.subprocess.Popen") as Popen:
-            from singlepane.cli import run_board_done
+        with mock.patch("vataga.cli._sweep_lock_path", return_value=lock_file), \
+                mock.patch("vataga.cli.subprocess.Popen") as Popen:
+            from vataga.cli import run_board_done
             run_board_done()
             Popen.assert_not_called()
         os.close(fd)
@@ -180,7 +180,7 @@ class InstallCommand(unittest.TestCase):
         # Fake plugins dir
         self.plugins_dir = self.tmp / "plugins"
         self.plugins_dir.mkdir()
-        for name in ("singlepane", "extra-plugin"):
+        for name in ("vataga", "extra-plugin"):
             p = self.plugins_dir / name
             p.mkdir()
             (p / "plugin.yaml").write_text(f"name: {name}\n")
@@ -194,9 +194,9 @@ class InstallCommand(unittest.TestCase):
 
     def _with_mock(self, fn):
         """Apply the two patches and call fn()."""
-        from singlepane import cli
+        from vataga import cli
         ctx = mock.patch.multiple(
-            "singlepane.cli",
+            "vataga.cli",
             HERMES_PLUGINS=self.hermes_plugins,
             HERMES_PROFILES=self.hermes_profiles,
         )
@@ -210,13 +210,13 @@ class InstallCommand(unittest.TestCase):
         (self.hermes_profiles / "profile-b" / "plugins").mkdir(parents=True)
 
         def do_link():
-            from singlepane.cli import link_plugins
+            from vataga.cli import link_plugins
             return link_plugins(str(self.plugins_dir))
 
         result = self._with_mock(do_link)
         self.assertEqual(result, 0)
         # Global links point to plugin root (has plugin.yaml)
-        for name in ("singlepane", "extra-plugin"):
+        for name in ("vataga", "extra-plugin"):
             g = self.hermes_plugins / name
             self.assertTrue(g.is_symlink())
             self.assertIn(name, str(g.resolve()))
@@ -226,7 +226,7 @@ class InstallCommand(unittest.TestCase):
             self.assertTrue(pt.is_symlink())
 
     def test_link_plugins_skips_deleted_profile(self):
-        from singlepane.cli import link_plugins
+        from vataga.cli import link_plugins
 
         ordinary = self.hermes_profiles / "profile-a" / "plugins"
         deleted = self.hermes_profiles / ".deleted" / "plugins"
@@ -237,14 +237,14 @@ class InstallCommand(unittest.TestCase):
         marker = deleted.parent / "sentinel"
         marker.write_text("untouched")
         self.assertEqual(self._with_mock(lambda: link_plugins(str(self.plugins_dir))), 0)
-        for name in ("singlepane", "extra-plugin"):
+        for name in ("vataga", "extra-plugin"):
             self.assertTrue((ordinary / name).is_symlink())
             self.assertTrue((normal_b / name).is_symlink())
             self.assertEqual(marker.read_text(), "untouched")
             self.assertFalse((deleted / name).is_symlink(), f"unexpected archived profile link: {name}")
 
     def test_link_gateway_hooks_skips_deleted_profile(self):
-        from singlepane.cli import link_gateway_hooks
+        from vataga.cli import link_gateway_hooks
 
         profiles = self.hermes_profiles
         (profiles / '.deleted').mkdir()
@@ -255,7 +255,7 @@ class InstallCommand(unittest.TestCase):
         source = self.tmp / 'hooks-src'
         (source / 'sample-hook').mkdir(parents=True)
         global_hooks = self.tmp / 'global-hooks'
-        with mock.patch.multiple('singlepane.cli', HERMES_PROFILES=profiles, HERMES_HOOKS=global_hooks):
+        with mock.patch.multiple('vataga.cli', HERMES_PROFILES=profiles, HERMES_HOOKS=global_hooks):
             self.assertEqual(link_gateway_hooks(str(source)), 0)
         self.assertTrue((global_hooks / 'sample-hook').is_symlink())
         self.assertTrue((profiles / 'normal' / 'hooks' / 'sample-hook').is_symlink())
@@ -265,31 +265,31 @@ class InstallCommand(unittest.TestCase):
 
     def test_existing_real_dir_is_renamed(self):
         """A real directory at the link target is renamed to *.pre-split."""
-        existing = self.hermes_plugins / "singlepane"
+        existing = self.hermes_plugins / "vataga"
         existing.mkdir(parents=True)
         (existing / "old-content.txt").write_text("old")
 
         def do_link():
-            from singlepane.cli import link_plugins
+            from vataga.cli import link_plugins
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)
         # Original moved, new link created
-        renamed = self.hermes_plugins / "singlepane.pre-split"
+        renamed = self.hermes_plugins / "vataga.pre-split"
         self.assertTrue(renamed.is_dir())
         self.assertEqual((renamed / "old-content.txt").read_text(), "old")
-        link_target = self.hermes_plugins / "singlepane"
+        link_target = self.hermes_plugins / "vataga"
         self.assertTrue(link_target.is_symlink())
 
     def test_link_target_is_plugin_root_not_dashboard(self):
         """The link points to the plugin ROOT (has plugin.yaml), not dashboard/."""
 
         def do_link():
-            from singlepane.cli import link_plugins
+            from vataga.cli import link_plugins
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)
-        target = self.hermes_plugins / "singlepane"
+        target = self.hermes_plugins / "vataga"
         self.assertTrue(target.is_symlink())
         resolved = target.resolve()
         # The resolved path should contain plugin.yaml (plugin root), not just
@@ -298,40 +298,40 @@ class InstallCommand(unittest.TestCase):
 
     def test_no_plugins_skips_links(self):
         """--no-plugins only installs; link_plugins is not called."""
-        from singlepane.cli import run_install
+        from vataga.cli import run_install
         args = argparse.Namespace(no_plugins=True, plugins_dir=None, from_worktree=True)
-        with mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
-                mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
-                mock.patch("singlepane.cli.link_plugins") as link_mock:
+        with mock.patch("vataga.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
+                mock.patch("vataga.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("vataga.cli.link_plugins") as link_mock:
             result = run_install(args)
         self.assertEqual(result, 0)
         installed.assert_called_once()
         link_mock.assert_not_called()
 
-    def test_the_install_source_is_the_clone_that_holds_singlepane(self):
-        """The version is installed from the clone dir that holds ``singlepane/``."""
-        from singlepane.cli import run_install
+    def test_the_install_source_is_the_clone_that_holds_vataga(self):
+        """The version is installed from the clone dir that holds ``vataga/``."""
+        from vataga.cli import run_install
         args = argparse.Namespace(no_plugins=False, plugins_dir=None, from_worktree=True)
-        with mock.patch("singlepane.cli.pathinstall.have_pip", return_value=False), \
-                mock.patch("singlepane.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
-                mock.patch("singlepane.cli.link_plugins", return_value=0), \
-                mock.patch("singlepane.cli.run_engine_setup", return_value=0), \
-                mock.patch("singlepane.cli.link_gateway_hooks", return_value=0):
+        with mock.patch("vataga.cli.pathinstall.have_pip", return_value=False), \
+                mock.patch("vataga.cli.install_version", return_value=("a" * 40, True, self.tmp)) as installed, \
+                mock.patch("vataga.cli.link_plugins", return_value=0), \
+                mock.patch("vataga.cli.run_engine_setup", return_value=0), \
+                mock.patch("vataga.cli.link_gateway_hooks", return_value=0):
             run_install(args)
         source = Path(installed.call_args.args[0])
-        self.assertTrue((source / "singlepane").exists(), f"source {source} does not contain singlepane/")
+        self.assertTrue((source / "vataga").exists(), f"source {source} does not contain vataga/")
 
     def test_existing_symlink_is_relinked(self):
         """An existing symlink at the link target is replaced in-place."""
-        existing = self.hermes_plugins / "singlepane"
+        existing = self.hermes_plugins / "vataga"
         os.symlink("/old/target", str(existing))
 
         def do_link():
-            from singlepane.cli import link_plugins
+            from vataga.cli import link_plugins
             link_plugins(str(self.plugins_dir))
 
         self._with_mock(do_link)
         # Symlink replaced; now points to the plugin path, not /old/target
         self.assertTrue(existing.is_symlink())
         self.assertNotEqual(str(existing.resolve()), "/old/target")
-        self.assertIn("singlepane", str(existing.resolve()))
+        self.assertIn("vataga", str(existing.resolve()))

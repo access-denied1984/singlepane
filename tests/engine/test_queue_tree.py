@@ -1,9 +1,9 @@
 """The queue tree as pure functions (queue_tree.py, C4): build from rows, read counts, close, free, order without reads."""
 import pytest
 
-from singlepane.engine import queue_tree as qt
-from singlepane.engine.ports import Epic, QueueEntry, Task
-from singlepane.engine.store import Node, QueueTree
+from vataga.engine import queue_tree as qt
+from vataga.engine.ports import Epic, QueueEntry, Task
+from vataga.engine.store import Node, QueueTree
 
 
 def row(number, state="open", open_blockers=None, total=None):

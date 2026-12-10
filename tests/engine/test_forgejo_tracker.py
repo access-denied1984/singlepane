@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import ports, settings
-from singlepane.engine.adapters import forgejo
-from singlepane.ports.tracker import TrackerError
+from vataga.engine import ports, settings
+from vataga.engine.adapters import forgejo
+from vataga.ports.tracker import TrackerError
 
 RECORDED = json.loads((Path(__file__).parent / "fixtures" / "forgejo" / "recorded.json").read_text())
 N = RECORDED["numbers"]
@@ -356,7 +356,7 @@ def configured(tmp_path, extra=""):
 
 
 def test_the_registry_serves_a_forgejo_tracker_with_the_settings(tmp_path, monkeypatch):
-    from singlepane.engine import trackers
+    from vataga.engine import trackers
     seen = []
 
     def fetch(method, url, headers, body):
@@ -469,7 +469,7 @@ def test_all_pages_read():
 
 
 def test_failed_page_raises():
-    from singlepane.ports.tracker import TrackerError
+    from vataga.ports.tracker import TrackerError
     rows = LIST_CALL["body"]
     first_url = LIST_CALL["url"]
     nxt = first_url + "&page=2"

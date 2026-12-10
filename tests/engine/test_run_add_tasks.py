@@ -1,11 +1,11 @@
-"""`add tasks` (singlepane/engine/run.py): each finding of a role's last verdict becomes one queued sub-task of the subject."""
+"""`add tasks` (vataga/engine/run.py): each finding of a role's last verdict becomes one queued sub-task of the subject."""
 from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import guard, run, scheme
-from singlepane.engine.ports import Epic
-from singlepane.engine.scheme_flow import SchemeFlow
+from vataga.engine import guard, run, scheme
+from vataga.engine.ports import Epic
+from vataga.engine.scheme_flow import SchemeFlow
 
 FLOW = SchemeFlow(scheme.parse("w", {"start": "walk", "nodes": {
     "walk": {"kind": "role", "role": "walker"}, "file": {"kind": "action", "do": "add tasks", "args": {"from": "walker"}}}}), None, False)
@@ -103,7 +103,7 @@ def test_findings_become_subtasks_queued():
     assert tracker.parents == {100: 9, 101: 9}
     assert [(i["title"], i["status"]) for i in tracker.issues.values()] == [("a", "Queue"), ("b", "Queue")]
     body = tracker.issues[101]["body"]
-    assert body.startswith("<!-- singlepane add-tasks 9 0 1 -->") and "second" in body and "Then it opens" in body
+    assert body.startswith("<!-- vataga add-tasks 9 0 1 -->") and "second" in body and "Then it opens" in body
 
 
 def test_the_registry_runs_it_with_the_args_of_the_node():
@@ -148,7 +148,7 @@ def test_lost_create_answer_finds_marked():
 
 def test_found_unattached_is_attached():
     tracker = Tracker()
-    tracker.issues[55] = {"title": "t", "body": "<!-- singlepane add-tasks 9 0 0 -->", "status": None, "state": "open"}
+    tracker.issues[55] = {"title": "t", "body": "<!-- vataga add-tasks 9 0 0 -->", "status": None, "state": "open"}
     assert add(ctx_for(tracker, verdict(finding()))).data == {"tasks": [55]}
     assert tracker.parents == {55: 9} and list(tracker.issues) == [55]
 
@@ -296,7 +296,7 @@ def test_the_shipped_default_is_the_body_alone():
 
 @pytest.mark.parametrize("workflow", ["epic", "epic local", "epic close"])
 def test_the_qa_node_of_every_epic_workflow_lists_scenario_and_step(workflow):
-    from singlepane.engine import settings
+    from vataga.engine import settings
     node = settings.load(None, machine_text="").scheme(None, workflow).nodes["add tasks"]
     assert node.args["body_fields"] == ["body", "scenario", "step"]
 
@@ -323,7 +323,7 @@ def remainder_ctx(tracker, *entries, origin=7, **args):
 def test_without_a_subject_the_marker_is_the_reference_name():
     tracker = Tracker()
     assert add(remainder_ctx(tracker, verdict(finding()))).result == "ok"
-    assert "<!-- singlepane add-tasks remainder-abc 0 0 -->" in tracker.issues[100]["body"]
+    assert "<!-- vataga add-tasks remainder-abc 0 0 -->" in tracker.issues[100]["body"]
 
 
 def test_parent_subject_without_a_subject_aborts():

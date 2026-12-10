@@ -1,4 +1,4 @@
-// Runs singlepane/web/fields.js and screens/settings.js against stub nodes and a stub SP, and prints what each case gives.
+// Runs vataga/web/fields.js and screens/settings.js against stub nodes and a stub SP, and prints what each case gives.
 // usage: node page_settings.js <web directory>
 "use strict";
 const path = require("path");

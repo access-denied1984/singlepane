@@ -14,5 +14,5 @@ if os.environ.get("FAKE_ENV_LOG"):
         log.write(os.environ.get("CLAUDE_CONFIG_DIR", "") + "\n")
 sys.stdout.write((Path(__file__).parent / "claude_stream.jsonl").read_text())
 if "FAKE_RESULT" in os.environ:
-    Path(".singlepane").mkdir(exist_ok=True)
-    Path(".singlepane/result.json").write_text(os.environ["FAKE_RESULT"])
+    Path(".vataga").mkdir(exist_ok=True)
+    Path(".vataga/result.json").write_text(os.environ["FAKE_RESULT"])

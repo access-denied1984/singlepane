@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from singlepane.core import events, kanban_run, run_events, status_journal
-from singlepane.core.items import Store
-from singlepane.settings import config
+from vataga.core import events, kanban_run, run_events, status_journal
+from vataga.core.items import Store
+from vataga.settings import config
 
 EVENTS = {"started": "working", "fix": "working", "published": "review", "pr_open": "review", "merged": "done"}
 
@@ -113,7 +113,7 @@ def test_the_marker_is_stored_before_the_write_and_cleared_after_it(world):
     assert seen == {"pending_status": "working", "previous_status": "ready", "event": "started"}
     after = reload(state)
     assert after["last_written_status"] == "working" and after["status_write"] is None
-    assert history(state) == [("started", "ready", "working", "singlepane")]
+    assert history(state) == [("started", "ready", "working", "vataga")]
 
 
 def test_the_history_records_the_time_and_survives_a_restart(world):
@@ -149,8 +149,8 @@ def test_after_a_failed_write_that_landed_the_next_write_confirms_it(world):
         write(world, tracker, "started")
     assert write(world, tracker, "pr_open") == "written"
     assert tracker.writes == ["working", "review"]
-    assert history(world[1]) == [("started:confirmed", "ready", "working", "singlepane"),
-                                 ("pr_open", "working", "review", "singlepane")]
+    assert history(world[1]) == [("started:confirmed", "ready", "working", "vataga"),
+                                 ("pr_open", "working", "review", "vataga")]
     assert reload(world[1])["last_written_status"] == "review"
 
 
@@ -170,8 +170,8 @@ def test_after_a_failed_write_that_did_not_land_the_status_is_recomputed(world):
         write(world, tracker, "started")
     assert write(world, tracker, "pr_open") == "written"
     assert tracker.writes == ["review"]
-    assert history(world[1]) == [("started:lost", "ready", "ready", "singlepane"),
-                                 ("pr_open", "ready", "review", "singlepane")]
+    assert history(world[1]) == [("started:lost", "ready", "ready", "vataga"),
+                                 ("pr_open", "ready", "review", "vataga")]
     assert reload(world[1])["status_write"] is None
 
 
@@ -184,7 +184,7 @@ def test_after_a_failed_write_and_another_status_the_change_is_a_human_one(world
     assert write(world, tracker, "pr_open") == "written"
     assert tracker.writes == ["review"]
     assert history(world[1]) == [("started:human", "ready", "in qa", "human"),
-                                 ("pr_open", "in qa", "review", "singlepane")]
+                                 ("pr_open", "in qa", "review", "vataga")]
 
 
 def test_after_a_failed_write_and_a_human_move_to_the_intent_the_run_is_held(world):
@@ -206,7 +206,7 @@ def test_a_status_changed_by_a_human_to_another_execution_status_is_written_back
     assert write(world, tracker, "pr_open") == "written"
     assert tracker.cards[7]["status"] == "review"
     assert history(world[1])[1:] == [("pr_open:human", "working", "blocked", "human"),
-                                     ("pr_open", "blocked", "review", "singlepane")]
+                                     ("pr_open", "blocked", "review", "vataga")]
     assert items(world[1]) == []
 
 
@@ -263,7 +263,7 @@ def test_a_race_between_the_read_and_the_write_shows_in_the_history_as_unknown(w
     tracker = Tracker("ready")
     tracker.race = "blocked"            # the card changed between our read and our write (known limit K1)
     write(world, tracker, "started")
-    assert history(world[1]) == [("started", "ready", "working", "singlepane"),
+    assert history(world[1]) == [("started", "ready", "working", "vataga"),
                                  ("started:race", "working", "blocked", "unknown")]
 
 
@@ -286,7 +286,7 @@ def test_a_change_between_our_read_and_our_write_is_overwritten_and_not_seen_kno
     tracker.status = status
     write(world, tracker, "started")
     assert tracker.cards[7]["status"] == "working"
-    assert history(world[1]) == [("started", "ready", "working", "singlepane")]      # nothing shows the lost change
+    assert history(world[1]) == [("started", "ready", "working", "vataga")]      # nothing shows the lost change
 
 
 def test_a_change_landing_after_our_write_is_seen_by_the_read_back_not_by_a_blind_zone(world):
@@ -314,7 +314,7 @@ def test_a_tracker_with_no_status_read_is_written_without_a_journal_of_what_it_s
             self.moves.append(slug)
 
     assert write(world, Blind(), "started") == "written"
-    assert Blind.moves == ["working"] and history(world[1])[0][3] == "singlepane"
+    assert Blind.moves == ["working"] and history(world[1])[0][3] == "vataga"
 
 
 # ---- a card that cannot be read
@@ -340,22 +340,22 @@ def write_after_loss(world, how):
 def test_an_unreadable_card_keeps_a_pending_marker_and_the_restart_confirms_it(world):
     tracker = write_after_loss(world, "pending")
     assert write(world, tracker, "pr_open") == "written"
-    assert history(world[1]) == [("started:confirmed", "ready", "working", "singlepane"),
-                                 ("pr_open", "working", "review", "singlepane")]
+    assert history(world[1]) == [("started:confirmed", "ready", "working", "vataga"),
+                                 ("pr_open", "working", "review", "vataga")]
 
 
 def test_an_unreadable_card_keeps_a_previous_marker_and_the_restart_recomputes(world):
     tracker = write_after_loss(world, "previous")
     assert write(world, tracker, "pr_open") == "written"
-    assert history(world[1]) == [("started:lost", "ready", "ready", "singlepane"),
-                                 ("pr_open", "ready", "review", "singlepane")]
+    assert history(world[1]) == [("started:lost", "ready", "ready", "vataga"),
+                                 ("pr_open", "ready", "review", "vataga")]
 
 
 def test_an_unreadable_card_keeps_an_other_marker_and_the_restart_sees_a_human_change(world):
     tracker = write_after_loss(world, "other")
     assert write(world, tracker, "pr_open") == "written"
     assert history(world[1]) == [("started:human", "ready", "blocked", "human"),
-                                 ("pr_open", "blocked", "review", "singlepane")]
+                                 ("pr_open", "blocked", "review", "vataga")]
 
 
 def test_a_card_that_cannot_be_read_is_never_written_blind(world):
@@ -377,7 +377,7 @@ def test_a_run_that_ends_without_a_merge_puts_the_card_back_to_its_intent(world)
     claimed(world, tracker)
     assert status_journal.restore(world[0], world[1], tracker, reload(world[1])) == "written"
     assert tracker.cards[7]["status"] == "ready"
-    assert history(world[1])[-1] == ("restored", "working", "ready", "singlepane")
+    assert history(world[1])[-1] == ("restored", "working", "ready", "vataga")
     assert reload(world[1])["status_restored"] is True
 
 
@@ -421,7 +421,7 @@ def test_the_restore_finishes_a_failed_write_first(world):
         write(world, tracker, "started")
     status_journal.restore(world[0], world[1], tracker, reload(world[1]))
     assert tracker.cards[7]["status"] == "ready"
-    assert ("started:confirmed", "ready", "working", "singlepane") in history(world[1])
+    assert ("started:confirmed", "ready", "working", "vataga") in history(world[1])
 
 
 # ---- where it is wired
@@ -456,7 +456,7 @@ def test_a_merged_run_is_not_handed_back(world):
     assert tracker.cards[7]["status"] == "done"
 
 
-# ---- what `singlepane status` shows
+# ---- what `vataga status` shows
 
 def test_the_status_lines_list_human_and_unknown_changes_of_every_run(world):
     project, state, s = world
@@ -487,7 +487,7 @@ def test_the_summary_survives_a_corrupt_run_file(world):
 def test_the_status_command_prints_the_changes_of_each_project(world, monkeypatch):
     from types import SimpleNamespace
 
-    from singlepane import cli
+    from vataga import cli
     project, state, s = world
     tracker = Tracker("ready")
     write(world, tracker, "started")

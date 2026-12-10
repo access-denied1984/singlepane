@@ -2,12 +2,12 @@ import argparse
 import json
 from types import SimpleNamespace
 
-from singlepane import cli
-from singlepane.core.items import Store
+from vataga import cli
+from vataga.core.items import Store
 
 
 def test_recorded_pr_items_mark_and_reopen_through_cli(tmp_path, capsys, monkeypatch):
-    from singlepane.core import item_collection
+    from vataga.core import item_collection
     from test_item_collection import comment, connection
     store = Store(tmp_path)
     thread = {'id': 't1', 'isResolved': False, 'resolvedBy': None}
@@ -47,7 +47,7 @@ def test_notify_new_waiting_item_once(tmp_path, monkeypatch):
     cli.notify_items(machine, sent.append)
     assert len(sent) == 1
     assert 'pr:7 comment:1: Proceed?' in sent[0]
-    assert 'singlepane item answer' in sent[0]
+    assert 'vataga item answer' in sent[0]
 
 
 def test_list_mark_and_unknown(tmp_path, capsys, monkeypatch):

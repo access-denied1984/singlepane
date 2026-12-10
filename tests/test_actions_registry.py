@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.core import actions
-from singlepane.core.items import MARKER
-from singlepane.ports.tracker import TrackerError
-from singlepane.settings import config
+from vataga.core import actions
+from vataga.core.items import MARKER
+from vataga.ports.tracker import TrackerError
+from vataga.settings import config
 
 
 class FakeTracker:

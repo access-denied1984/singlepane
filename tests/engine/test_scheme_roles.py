@@ -1,10 +1,10 @@
-"""Role and ask nodes of a scheme in the runner and the inbox (singlepane/engine/run.py, inbox.py).
+"""Role and ask nodes of a scheme in the runner and the inbox (vataga/engine/run.py, inbox.py).
 
 The workflow is `probe` of test_scheme_run.py; `renamed` gives a role node an id that is not its role's name.
 """
 import pytest
 
-from singlepane.engine import inbox, providers, run
+from vataga.engine import inbox, providers, run
 from tests.engine.test_run import Crash
 from tests.engine.test_scheme_run import MERGE_ASK, PROBE, REF, journal, probe, steps, to_the_merge_ask
 

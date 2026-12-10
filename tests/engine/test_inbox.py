@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api_json, inbox, run, settings
-from singlepane.engine.decisions import Ask, End, Step, Wait
-from singlepane.engine.ports import read_facts
+from vataga.engine import api_json, inbox, run, settings
+from vataga.engine.decisions import Ask, End, Step, Wait
+from vataga.engine.ports import read_facts
 
 def shared_fakes():
     """The fakes of test_run.py, loaded by path: tests/engine is no package."""
@@ -210,13 +210,13 @@ def test_chat_without_an_agent_session_is_an_error(tmp_path):
 
 
 def test_the_commands_are_wired(tmp_path, monkeypatch, capsys):
-    from singlepane import cli
+    from vataga import cli
     world, agent, engine = at_round_limit(tmp_path)
     monkeypatch.setattr(run, "connect", lambda loaded, repository: engine)
-    monkeypatch.setattr(cli.settings if hasattr(cli, "settings") else __import__("singlepane.engine.settings", fromlist=["x"]),
+    monkeypatch.setattr(cli.settings if hasattr(cli, "settings") else __import__("vataga.engine.settings", fromlist=["x"]),
                         "load", lambda repository, config=None: LOADED)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr("singlepane.engine.journal.state_root", lambda: tmp_path / "state")
+    monkeypatch.setattr("vataga.engine.journal.state_root", lambda: tmp_path / "state")
     assert cli.main(["engine", "inbox"]) == 0
     assert "one more round, accept, stop, retry" in capsys.readouterr().out
     assert cli.main(["engine", "answer", f"{REPOSITORY}#{NUMBER}", "give up"]) == 2
@@ -226,8 +226,8 @@ def test_the_commands_are_wired(tmp_path, monkeypatch, capsys):
 
 
 def test_a_notice_of_journal_zero_is_listed_and_answered_seen_only(tmp_path):
-    from singlepane.engine import api_json
-    from singlepane.engine.journal import Journal
+    from vataga.engine import api_json
+    from vataga.engine.journal import Journal
     Journal(REPOSITORY, "0", tmp_path / "state").append({"asked": "not updated", "options": {}, "reason": "dirty", "source": "daemon"})
     found = inbox.listing(tmp_path / "state", lambda repository: None)
     assert [(i.reference, i.id, i.title, i.options, i.output) for i in found] == [(f"{REPOSITORY}#0", "0", "daemon", ["seen"], "dirty")]
@@ -413,22 +413,22 @@ def test_choice_after_new_head_refused(tmp_path):
 # ---- choices everywhere an answer starts (C4)
 
 def notice_state(tmp_path):
-    from singlepane.engine.journal import Journal
+    from vataga.engine.journal import Journal
     state = tmp_path / "state"
     Journal(REPOSITORY, "0", state).append({"asked": "daemon: cannot update", "options": {}, "reason": "dirty", "source": "daemon"})
     return state
 
 
 def test_notice_item(tmp_path):
-    from singlepane.engine import api_json
+    from vataga.engine import api_json
     (found,) = api_json.items(notice_state(tmp_path), lambda repository: None)
     assert (found["kind"], found["qid"], found["step"]) == ("notice", f"{REPOSITORY}#0@0", "daemon: cannot update")
     assert found["choices"] == [{"key": "e:seen", "label": "seen", "recommended": False}] and found["question"] is None
 
 
 def test_notice_seen_closes(tmp_path):
-    from singlepane.engine import api_json
-    from singlepane.engine.journal import Journal
+    from vataga.engine import api_json
+    from vataga.engine.journal import Journal
     state = notice_state(tmp_path)
     engine = SimpleNamespace(repository=REPOSITORY, state=state, loaded=LOADED)
     inbox.answer_qid(engine, f"{REPOSITORY}#0@0", "seen")
@@ -442,7 +442,7 @@ def test_notice_seen_closes(tmp_path):
 
 
 def test_parse_qid_notice():
-    from singlepane.engine import refs
+    from vataga.engine import refs
     assert inbox.parse_qid("a/b#0@3") == ("a/b", "0", 3)
     assert inbox.parse_qid("a/b#T5@12") == ("a/b", "T5", 12)
     with pytest.raises(ValueError):
@@ -460,7 +460,7 @@ def test_the_kind_of_an_item(tmp_path):
 
 
 def test_tap_agent_stop_is_not_stop(tmp_path):
-    from singlepane.engine import daemon
+    from vataga.engine import daemon
     stop = ask_data(options=[{"id": "stop", "label": "Nobody does it"}, {"id": "go", "label": "Carry on"}])
     world, agent, engine = at_worker_question(tmp_path, stop)
     fake = SimpleNamespace(engine=lambda repository: engine)
@@ -471,7 +471,7 @@ def test_tap_agent_stop_is_not_stop(tmp_path):
 
 
 def test_tap_engine_choice(tmp_path):
-    from singlepane.engine import daemon
+    from vataga.engine import daemon
     world, agent, engine = at_round_limit(tmp_path)
     fake = SimpleNamespace(engine=lambda repository: engine)
     assert daemon.Daemon.answer_tap(fake, inbox.qid_of(REF, journal(tmp_path).read()), "e:one more round", 42) == "ok"
@@ -541,7 +541,7 @@ CUSTOM = {"question": "Which?", "options": [{"id": "Fix Here", "label": "Fix it 
 
 
 def test_custom_option_sent_as_text_with_action(tmp_path):
-    from singlepane.engine import daemon
+    from vataga.engine import daemon
     world, agent, engine = at_worker_question(tmp_path, CUSTOM)
     sent = api_json.item(inbox.find(engine, TASK), "q")
     custom = [c for c in sent["choices"] if c["key"].startswith("c:")]

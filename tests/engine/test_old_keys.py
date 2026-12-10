@@ -2,7 +2,7 @@
 the validation of their references went with the old path (SP-376)."""
 import pytest
 
-from singlepane.engine import settings
+from vataga.engine import settings
 from tests.engine.test_settings import Home
 
 OLD = """
@@ -19,7 +19,7 @@ checks = ["passed"]
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     monkeypatch.delenv("HARNESS_CONFIG", raising=False)
     return Home(tmp_path)
 

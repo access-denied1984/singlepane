@@ -1,6 +1,6 @@
 # Settings in the UI
 
-The page's **Settings** tab shows every key of the engine's settings (`singlepane/engine/settings.py`, `SPEC`) and
+The page's **Settings** tab shows every key of the engine's settings (`vataga/engine/settings.py`, `SPEC`) and
 writes the ones the owner may change. It is a form over the same layers the engine reads; no key has code of its own
 except the providers and roles views.
 
@@ -59,14 +59,14 @@ so a key with one is quoted: `workflows.task.edges."reviewer: no_go".to = "@owne
 
 ## `daemon.python`
 
-The interpreter the engine's systemd unit (`singlepane engine install`) runs, and the one each installed version's virtual
+The interpreter the engine's systemd unit (`vataga engine install`) runs, and the one each installed version's virtual
 environment is built from (the launcher runs that environment's `python`, which stays with the version). Machine-only. The shipped default is the name `python3`: the first executable of that name on `PATH`
 whose directory is not a virtual environment's `bin` (a `pyvenv.cfg` beside it, or the active `VIRTUAL_ENV`), so removing the
 environment that ran the install does not break the unit or the hooks. A value with a `/` is a path and is used as given. The
 unit also sets `Environment=PYTHONPATH=<clone>`, which brings the engine's own code but not its dependencies. The QA scenario
-reader (`singlepane/engine/walk/scenarios.py`) needs the third-party package `gherkin-official` (version 43.1 or newer): install
+reader (`vataga/engine/walk/scenarios.py`) needs the third-party package `gherkin-official` (version 43.1 or newer): install
 it where the unit's interpreter, this one, can import it. An installed version does not install it either: its environment
-sees only the site directories of the Python that ran the install. `singlepane doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
+sees only the site directories of the Python that ran the install. `vataga doctor` (check `interpreters`) names a launcher or unit file whose interpreter does not exist.
 
 ## `queue.take`: which cards make the queue
 
@@ -82,7 +82,7 @@ sees only the site directories of the Python that ran the install. `singlepane d
 
 A run already under way finishes whatever the setting becomes; a change applies to the next pick. `GET /api/queue` has `take`
 (the value per repository), `not_in_order` (`ref`, `title`) and `unresolved` (`ref`, `reason`: `closed`, `unknown`,
-`no open task`); `singlepane engine queue` prints the same.
+`no open task`); `vataga engine queue` prints the same.
 
 Under `order` the queue screen's "add" and "remove" still change only a card's status: they move a card the order does not name
 into or out of "not in the order", and a named card stays in the queue; neither changes what is taken. A named epic's tasks are
@@ -190,7 +190,7 @@ holds one on this machine, and an edit of a role instruction. Nothing is written
 `ln -s ../../.venv .venv`. The step stands after `branch` in `task` and `task local`, after `epic branch` in `epic` and
 `epic local`; with no command it is skipped. It runs like the `check` command: a process of its own whose handle is
 journalled before it starts, found again after a daemon restart and never started twice. On exit 0 the engine writes
-`<worktree>/.singlepane/setup` with the sha256 of the command and records `setup: ok`; a recreated worktree or a changed
+`<worktree>/.vataga/setup` with the sha256 of the command and records `setup: ok`; a recreated worktree or a changed
 command makes that entry stale, and `setup` runs again before the next role (also before the worker a base conflict
 routes to; an open question is not taken back, and its answer is not refused for `setup` alone). Exit ≠ 0, a lost process
 or `daemon.setup_timeout` seconds (shipped 600; the process group is killed) record `failed` with the last
@@ -200,12 +200,12 @@ public listener shows `setup` and does not write it.
 
 ## Result checks and `walk`: what the QA role walks
 
-`roles.<r>.check` names the result check of a role: a key of the registry `CHECKS` (`singlepane/engine/checks.py`; shipped: `walk`, set on `qa`; the
+`roles.<r>.check` names the result check of a role: a key of the registry `CHECKS` (`vataga/engine/checks.py`; shipped: `walk`, set on `qa`; the
 other roles have none). The check gives the `{qa}` part of the prompt, reads the report and owns the words `no scenario` (the role is not started)
 and `invalid verdict` (the report fails the check); the role's `verdicts` list them. `roles.<r>.tail_lines` (`qa`: 40) is how many last lines of a
 check command's output the prompt shows. A name that is no key of `CHECKS` is refused.
 
-`roles.<r>.inputs` lists the input blocks the role is told at its start, after the description of the work, each as `## <name>` and its text: keys of the registry `INPUTS` (`singlepane/engine/inputs.py`), in list order; an unknown name stops loading with the key path. Shipped: `[]`, except the `orchestrator` with `["open_cards", "finding_overlap", "similar_tasks", "epic_labels"]`: `open_cards` is the open cards of the epic of the task it is about, `#<number> <title> (<status>)`, or `(the task is in no epic)`; the other three are about a finding and add nothing to the prompt of a task: `finding_overlap` says whether the finding's lines are among the lines the origin task's epic branch changes (`git diff -U0`, both numberings), `similar_tasks` lists up to five open tasks of the queue that name the finding's file or share three of its longer words, `epic_labels` names the labels of the origin task's epic. They are facts for the role, no condition reads them. The blocks are read once per role start; when a read fails the role is not started and the step is tried again.
+`roles.<r>.inputs` lists the input blocks the role is told at its start, after the description of the work, each as `## <name>` and its text: keys of the registry `INPUTS` (`vataga/engine/inputs.py`), in list order; an unknown name stops loading with the key path. Shipped: `[]`, except the `orchestrator` with `["open_cards", "finding_overlap", "similar_tasks", "epic_labels"]`: `open_cards` is the open cards of the epic of the task it is about, `#<number> <title> (<status>)`, or `(the task is in no epic)`; the other three are about a finding and add nothing to the prompt of a task: `finding_overlap` says whether the finding's lines are among the lines the origin task's epic branch changes (`git diff -U0`, both numberings), `similar_tasks` lists up to five open tasks of the queue that name the finding's file or share three of its longer words, `epic_labels` names the labels of the origin task's epic. They are facts for the role, no condition reads them. The blocks are read once per role start; when a read fails the role is not started and the step is tried again.
 
 `[walk]` is the table of the check `walk` (shipped values below; every layer may set any key, and `repositories.<r>.walk.<key>` wins for one repository):
 
@@ -243,7 +243,7 @@ A worker's `split` is a proposal. The node `architect` (role `architect`, shippe
   at once. Each part's body starts with the line `Result: <result>`. While the split is pending (and until the owner says `no`) the interrupts `setup`,
   `retarget`, `redo` and the conflict ones start nothing on the task.
 - `refuse` carries `data.reason` and returns to the worker, which names the reason in the PR `summary`.
-- An answer that does not keep to the shape (the check `cards`, `singlepane/engine/cards_check`) is `invalid result`: the architect runs again; over
+- An answer that does not keep to the shape (the check `cards`, `vataga/engine/cards_check`) is `invalid result`: the architect runs again; over
   `roles.architect.rounds` the owner is asked (`architect: round limit`).
 
 ## `findings`: how the findings of a repository are found and decided
@@ -364,7 +364,7 @@ environment of the agent process only (`Agent.start(..., env)`); the prompt, the
 adapter that cannot add variables raises `AgentError("env not supported")` and the step fails. The public listener shows these
 keys and does not write them.
 
-A process adapter starts a run that has such values under the output capture (`python -m singlepane.engine.capture`, singlepane/engine/capture.py):
+A process adapter starts a run that has such values under the output capture (`python -m vataga.engine.capture`, vataga/engine/capture.py):
 the values reach it over an inherited pipe, never the environment or a file, and the agent gets them in its environment. The
 capture writes `out.jsonl` and `err.txt` line by line, each complete line with the values (raw and JSON-escaped) replaced by
 `[redacted]` before it is written and flushed (a partial line waits in memory), and writes `exit`; it is the leader of the run,
@@ -375,7 +375,7 @@ daemon's start does the same on its first look), then the step fails with "the o
 
 ## Stopping a task: what the engine can see
 
-A Stop finds the processes of a run by a token, `SINGLEPANE_RUN=<run_token>`, that every launch puts in its environment and
+A Stop finds the processes of a run by a token, `VATAGA_RUN=<run_token>`, that every launch puts in its environment and
 every descendant inherits (also one that called `setsid`); a process is the run's when its `/proc/<pid>/environ` holds the
 token, and is signalled through a pidfd, never by number or group. Limits: a descendant that replaces its whole
 environment drops the token, which the engine cannot see without OS isolation; a process of the user whose environment
@@ -390,7 +390,7 @@ systemd) such a run stays `unknown` until the owner restarts the machine or stop
 
 A second daemon on a temporary machine folder, free ports and `telegram.via = "none"` (no repositories) answers the
 whole screen: `GET /api/settings` and its `?section=` reads, a `PUT` of `queue.parallel`, a new provider of kind `local` whose `url` answers
-`GET <url>/models`, `models.banned` and `roles.worker.models`; `singlepane --config <folder>/machine.toml engine
+`GET <url>/models`, `models.banned` and `roles.worker.models`; `vataga --config <folder>/machine.toml engine
 providers --role worker` probes that provider and prints its pick without storing the check, while `?section=roles`
 runs no probe and shows the `local` one as `not read yet`. On the public listener a session from
 `initData` signed with the test bot token in that folder writes `roles.worker.rounds` (200) and is refused

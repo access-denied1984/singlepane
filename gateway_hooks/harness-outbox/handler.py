@@ -1,6 +1,6 @@
-"""Gateway hook: the gateway started, so the retro events left in the outbox are delivered (`singlepane hook network-up`).
+"""Gateway hook: the gateway started, so the retro events left in the outbox are delivered (`vataga hook network-up`).
 
-Hermes imports this file at gateway start (`<profile>/hooks/harness-outbox/`, linked by `singlepane install`). The
+Hermes imports this file at gateway start (`<profile>/hooks/harness-outbox/`, linked by `vataga install`). The
 delivery runs in its own process, detached: a slow store never holds the gateway up, and a failure is the outbox's
 to keep for the next trigger.
 """
@@ -12,8 +12,8 @@ EVENT = "gateway:startup"
 
 
 def command():
-    found = shutil.which("singlepane")
-    return [found] if found else [sys.executable, "-m", "singlepane"]
+    found = shutil.which("vataga")
+    return [found] if found else [sys.executable, "-m", "vataga"]
 
 
 def handle(event_type, context):

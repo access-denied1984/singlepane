@@ -1,11 +1,11 @@
 # GitHub Issues as a tracker
 
 `tracker = "github"` reads a project's queue from the issues of its GitHub repository and hands it to the planner
-through `planning_port(project)`; `singlepane tracker epics|cards <project>` and `tick --dry-run` show it without
+through `planning_port(project)`; `vataga tracker epics|cards <project>` and `tick --dry-run` show it without
 starting work. Issue writes (create, edit, rename, close, assign, block, comment, existing labels, status) are listed under
 "Writes"; every other write method answers `unsupported` (`write=none`) before a request.
 
-Code: `singlepane/adapters/github/issues_client.py` (tracker client, factory), `issues_writes.py` (writes),
+Code: `vataga/adapters/github/issues_client.py` (tracker client, factory), `issues_writes.py` (writes),
 `issues_plan.py` (planning port), `issues_transport.py` (HTTP, Link pagination, error classes). The repository is the one `gh repo view` names in
 the project's `repo`; the token is the existing `gh auth token` login, read once and never stored or printed.
 `api` overrides the API host.
@@ -113,7 +113,7 @@ project does not use are not reported.
 | `tracker_public` | bool | `false` | `ports.tracker.build` wraps the client in `core/public_guard.Guarded`; `actions.perform_reply` |
 | `statuses.events` (for GitHub) | table `started`, `fix`, `published`, `pr_open`, `merged` -> semantic status | none: an event with no entry moves nothing | `core/projection.propose` |
 | `regenerate_on_conflict` | array of tables `{paths = [glob, ...], command = "..."}` | `[]` (every conflict goes to a worker) | `core/regenerate.resolve`, used by `core/stack_sync.RealGit.merge_and_check`, `kanban_run.pull_moved_branch` and the stacked merges of `kanban_run.start`; the machine file's `[projects.<name>]` key replaces the whole list |
-| `merge_approval` | `github` \| `run_review` | `github` | Deprecated (`singlepane doctor` reports it wherever it is set): `[workflow.merge] approver` (`github` \| `run`) replaces it and `mode` replaces `approvals.merge`; while the workflow sets none of them the old values decide (`merge_condition.effective`). `github` takes the reviewer's result from GitHub's reviews, `run_review` from the run's review task; what a PR needs to merge is `[workflow.merge] requires` either way (`kanban_run.pr_approved`); the machine file's `[projects.<name>]` key overrides the project file |
+| `merge_approval` | `github` \| `run_review` | `github` | Deprecated (`vataga doctor` reports it wherever it is set): `[workflow.merge] approver` (`github` \| `run`) replaces it and `mode` replaces `approvals.merge`; while the workflow sets none of them the old values decide (`merge_condition.effective`). `github` takes the reviewer's result from GitHub's reviews, `run_review` from the run's review task; what a PR needs to merge is `[workflow.merge] requires` either way (`kanban_run.pr_approved`); the machine file's `[projects.<name>]` key overrides the project file |
 | `approvals.tracker_move` (controls) | `ask` \| `auto` | `auto` | `core/projection.process` through `approvals.gate` |
 
 All are per-project keys of the machine file or `projects/<name>.toml`; the defaults above are the machine

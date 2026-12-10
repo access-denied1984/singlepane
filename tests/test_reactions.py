@@ -2,9 +2,9 @@
 evaluation order and the `default` preset."""
 import unittest
 
-from singlepane.core import events, kanban_run, reactions
-from singlepane.core.reactions import ACTIONS, PREDICATES, Call
-from singlepane.settings import workflow
+from vataga.core import events, kanban_run, reactions
+from vataga.core.reactions import ACTIONS, PREDICATES, Call
+from vataga.settings import workflow
 
 
 def table(event="pr.closed", **more):
@@ -160,7 +160,7 @@ class DefaultPreset(unittest.TestCase):
         self.assertEqual(ACTIONS["status"].args, ("op",))
 
     def test_a_workflow_file_loads_through_the_config(self):
-        from singlepane.settings import config
+        from vataga.settings import config
         with self.assertRaisesRegex(config.ConfigError, r"project a.*row 1.*unknown predicate"):
             import tempfile
             from pathlib import Path

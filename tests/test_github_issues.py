@@ -6,12 +6,12 @@ import json
 import pytest
 
 from fakes.github_server import API, Server, issue, item, pull
-from singlepane.adapters.github import issues_client
-from singlepane.adapters.github.issues_transport import GitHubError
-from singlepane.core import planning
-from singlepane.core.planning import Access, Blocker, Card, Member
-from singlepane.ports import tracker
-from singlepane.settings import config
+from vataga.adapters.github import issues_client
+from vataga.adapters.github.issues_transport import GitHubError
+from vataga.core import planning
+from vataga.core.planning import Access, Blocker, Card, Member
+from vataga.ports import tracker
+from vataga.settings import config
 
 READY = "status/ready"
 
@@ -33,7 +33,7 @@ def ready(number, **more):
 # ---- registration and settings
 
 def test_github_is_a_builtin_tracker(monkeypatch):
-    assert tracker.BUILTIN["github"] == "singlepane.adapters.github.issues_client"
+    assert tracker.BUILTIN["github"] == "vataga.adapters.github.issues_client"
     monkeypatch.setattr(issues_client, "gh_token", lambda repo: "test-token")
     monkeypatch.setattr(issues_client, "repo_slug", lambda repo: "o/r")
     built = tracker.build(project())

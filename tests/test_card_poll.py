@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from singlepane.core import card_poll, events
-from singlepane.ports.tracker import Found, NotFound, Unknown, card_record
+from vataga.core import card_poll, events
+from vataga.ports.tracker import Found, NotFound, Unknown, card_record
 
 
 def record(number=1, **more):
@@ -322,8 +322,8 @@ def test_a_poll_that_failed_is_due_again_at_once(tmp_path):
 
 def test_the_cli_poll_reads_each_project_and_reports_one_that_fails(tmp_path, monkeypatch):
     from types import SimpleNamespace as NS
-    from singlepane import cli
-    from singlepane.core import alarms
+    from vataga import cli
+    from vataga.core import alarms
     reads, reports = [], []
     good = NS(read_card=lambda n: reads.append(n) or NotFound(), planning_port=lambda project: NS(epic=lambda name: []))
     bad = NS(read_card=None, planning_port=lambda project: (_ for _ in ()).throw(cli.planning.PortError("down")))
@@ -343,8 +343,8 @@ def test_the_cli_poll_reads_each_project_and_reports_one_that_fails(tmp_path, mo
 
 def test_the_cli_poll_names_a_tracker_without_read_card_once_and_polls_the_others(tmp_path, monkeypatch):
     from types import SimpleNamespace as NS
-    from singlepane import cli
-    from singlepane.core import alarms
+    from vataga import cli
+    from vataga.core import alarms
     reports = []
     bare = NS(planning_port=lambda project: NS(epic=lambda name: []))          # no `read_card`
     fine = NS(read_card=lambda n: NotFound(), planning_port=lambda project: NS(epic=lambda name: []))
@@ -365,8 +365,8 @@ def test_the_cli_poll_names_a_tracker_without_read_card_once_and_polls_the_other
 def test_github_epic_member_deleted_before_the_run_is_card_deleted_through_the_real_listing(tmp_path):
     """The epic lists its sub-issues; a deleted issue leaves that list, and only a read of the old number says why."""
     from fakes.github_server import Server, issue
-    from singlepane.adapters.github import issues_client
-    from singlepane.settings import config
+    from vataga.adapters.github import issues_client
+    from vataga.settings import config
     server = Server().add(issue(10, "Epic"), issue(11, "A"), issue(12, "B"))
     server.subs[10] = [11, 12]
     project = config.Project(name="p", repo="/nowhere", key="SP", tracker="github", delivery="preview")

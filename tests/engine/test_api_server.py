@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from singlepane.engine import api, settings
+from vataga.engine import api, settings
 
 
 @pytest.fixture
 def loaded(tmp_path, monkeypatch):
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "engine.toml").write_text(f'[api]\ntoken_file = "{tmp_path / "state" / "api.token"}"\n')
     return settings.load(None, machine_file=tmp_path / "machine.toml")
 
@@ -116,8 +116,8 @@ ORIGIN = "https://page.example"
 
 @pytest.fixture
 def public(tmp_path, monkeypatch):
-    from singlepane.engine import events
-    monkeypatch.delenv("SINGLEPANE_CONFIG", raising=False)
+    from vataga.engine import events
+    monkeypatch.delenv("VATAGA_CONFIG", raising=False)
     (tmp_path / "bot.token").write_text("123:TEST\n")
     (tmp_path / "engine.toml").write_text(
         f'[api]\ntoken_file = "{tmp_path / "state" / "api.token"}"\nsession_ttl = 60\nkeepalive = 1\nwatch_interval = 1\n'

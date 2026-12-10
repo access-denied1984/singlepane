@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane.core import kanban_run  # noqa: E402
+from vataga.core import kanban_run  # noqa: E402
 import test_batch_strategy as strategy  # noqa: E402
 from test_kanban_run import git  # noqa: E402
 from test_local_delivery import FakeTracker  # noqa: E402

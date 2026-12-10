@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from singlepane.engine import refs
-from singlepane.engine.journal import Journal
-from singlepane.engine.refs import Ref
-from singlepane.engine.settings import Settings, SettingsError
+from vataga.engine import refs
+from vataga.engine.journal import Journal
+from vataga.engine.refs import Ref
+from vataga.engine.settings import Settings, SettingsError
 
 
 def loaded_with(*extra):

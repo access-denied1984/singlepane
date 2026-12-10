@@ -10,9 +10,9 @@ from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from singlepane import cli  # noqa: E402
-from singlepane.core import discussion, kanban_run  # noqa: E402
-from singlepane.settings import config  # noqa: E402
+from vataga import cli  # noqa: E402
+from vataga.core import discussion, kanban_run  # noqa: E402
+from vataga.settings import config  # noqa: E402
 from test_history_view import Case, Reviews  # noqa: E402
 from test_task_history import Board, admitted, card_run, event, run, shown  # noqa: E402
 
