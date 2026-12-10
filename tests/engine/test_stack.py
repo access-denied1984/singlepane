@@ -119,6 +119,8 @@ def e(step, result, head=None, source="role", **extra):
 EARLY = [e("take task", "ok"), e("branch", "ok"), e("merge base", "ok"), e("worker", "done", "h1"), e("push", "ok", "h1")]
 CHECKED = EARLY + [e("reviewer", "go", "h1"), e("checks", "passed", "h1"), e("open PR", "ok", "h1")]
 SPLIT = e("worker", "split", "h1", data={"tasks": ["a", "b"]})
+CUT = [{"title": "part one", "body": "b1", "result": "one works"}, {"title": "part two", "body": "b2", "result": "two works"}]
+ARCH = e("architect", "split", "h1", data={"tasks": CUT})
 
 
 @pytest.mark.parametrize("found, journal, expected", [
@@ -129,10 +131,11 @@ SPLIT = e("worker", "split", "h1", data={"tasks": ["a", "b"]})
     (facts(pr=7, base="feat/x", wanted="main"), CHECKED + [e("owner yes on merge", "yes", "h1", "owner"), e("merge", "ok", "h1")],
      Step("task status: done")),                                                          # merged: no retarget any more
     (facts(pr=7, base="main", wanted="main"), CHECKED, Wait("owner yes on merge")),
-    (facts(), EARLY[:3] + [SPLIT], Ask("worker: split", {"yes": "", "no": ""})),
-    (facts(), EARLY[:3] + [SPLIT, {**e("worker", "split", "h1", "owner"), "answer": "yes"}], Step("split task")),
-    (facts(), EARLY[:3] + [SPLIT, {**e("worker", "split", "h1", "owner"), "answer": "no"}], Step("worker")),
-    (facts(), EARLY[:3] + [SPLIT, {**e("worker", "split", "h1", "owner"), "answer": "yes"}, e("split task", "ok", "h1", "engine")],
+    (facts(), EARLY[:3] + [SPLIT], Step("architect")),
+    (facts(), EARLY[:3] + [SPLIT, ARCH], Ask("worker: split", {"yes": "", "no": ""})),
+    (facts(), EARLY[:3] + [SPLIT, ARCH, {**e("worker", "split", "h1", "owner"), "answer": "yes"}], Step("split task")),
+    (facts(), EARLY[:3] + [SPLIT, ARCH, {**e("worker", "split", "h1", "owner"), "answer": "no"}], Step("worker")),
+    (facts(), EARLY[:3] + [SPLIT, ARCH, {**e("worker", "split", "h1", "owner"), "answer": "yes"}, e("split task", "ok", "h1", "engine")],
      End("split into sub-tasks")),
 ])
 def test_decide_stacking_and_splitting(found, journal, expected):
@@ -143,8 +146,7 @@ def test_decide_stacking_and_splitting(found, journal, expected):
 
 def test_a_split_is_asked_and_on_yes_made_in_the_tracker_and_the_task_ends(tmp_path):
     from singlepane.engine import inbox
-    parts = [{"title": "part one", "body": "b1"}, "part two"]
-    world, engine = build(tmp_path, {("worker", 1): ("split", {"tasks": parts})})
+    world, engine = build(tmp_path, {("worker", 1): ("split", {"tasks": ["old"]}), ("architect", 1): ("split", {"tasks": CUT})})
     seen = go(engine, 1, None)
     assert seen[-1] == "ask worker: split (options: yes, no)" and world.created == []
     item = inbox.find(engine, REF1)
@@ -156,12 +158,10 @@ def test_a_split_is_asked_and_on_yes_made_in_the_tracker_and_the_task_ends(tmp_p
     assert run.step(engine, Ref(engine.repository, 'task', str(1), '')).decision == End("split into sub-tasks")
 
 
-def test_a_split_without_tasks_is_refused_and_creates_nothing(tmp_path):
-    world, engine = build(tmp_path, {("worker", 1): ("split", {})})
-    go(engine, 1, None)
-    from singlepane.engine import inbox
-    outcome = inbox.answer(engine, REF1, "yes")
-    assert outcome.result is None and "no tasks" in outcome.note and world.created == []
+def test_a_split_without_tasks_is_invalid_for_the_architect_and_creates_nothing(tmp_path):
+    world, engine = build(tmp_path, {("worker", 1): ("split", {}), ("architect", 1): ("split", {})})
+    seen = go(engine, 1, None)
+    assert seen[-1] == "ask architect: round limit (options: one more round, stop)" and world.created == []
 
 
 def test_the_worker_is_told_the_shape_of_a_split(tmp_path):
