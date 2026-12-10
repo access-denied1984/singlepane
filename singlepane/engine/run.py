@@ -326,6 +326,23 @@ def role_findings(ctx, role, field="findings"):
     return None, []
 
 
+def role_data(ctx, role):
+    """The data of the last verdict of `role` (a dict, empty when it gave none)."""
+    for entry in reversed(ctx.entries):
+        if entries_module.is_role_source(entry) and ctx.flow.role_of_node(entry.get("step")) == role:
+            return entry.get("data") if isinstance(entry.get("data"), dict) else {}
+    return {}
+
+
+def placed_note(ctx, role):
+    """The line of a created task's text that says where a role placed it and why (`outcome`, `reason` of its last verdict); "" when it said neither."""
+    data = role_data(ctx, role)
+    outcome, reason = str(data.get("outcome") or "").strip(), str(data.get("reason") or "").strip()
+    if not (outcome or reason):
+        return ""
+    return f"Placed by {role}: {outcome or 'no outcome named'}" + (f". Why: {reason}" if reason else "")
+
+
 def finding_task(finding, number, body_fields=("body",)):
     """`(title, body)` of the task of one finding. One without a title is not dropped: its first line of text names it. The body is the field `body`
     as it is and each other field of `body_fields` as a line `Name: value`, in the order of the list."""
@@ -351,7 +368,8 @@ def run_add_tasks(ctx, node):
     `args.status`; the subject stays open. `args.parent`: `subject` (default; a sub-task of the subject), `none` (standing alone) or `epic` (a sub-task of the
     epic of the origin task, standing alone when it is in none or its epic is closed). `args.blocked_by`: `none` (default), `source` (the origin task blocks the
     new one) or `epic` (the origin task's epic does); a blocker already closed counts as written. The origin is the task of the reference, else `facts.origin`.
-    `args.body_fields` (default `["body"]`) names the fields of an item that make the body; `args.labels` (default none) go on the new task.
+    `args.body_fields` (default `["body"]`) names the fields of an item that make the body; `args.labels` (default none) go on the new task;
+    `args.placed_by` names a role whose `outcome` and `reason` end the body, so the owner can overrule the placement.
     The task of an item is found by its marker before it is created, so a retry after a lost answer makes no second one (nor a second blocker edge);
     a new verdict has new markers. A reference without a subject is marked by its own name. Attachment, blocker and status are read back; what failed
     makes the result `partial`. A retry sets no status on a task that is closed, taken or done."""
@@ -378,6 +396,7 @@ def run_add_tasks(ctx, node):
         if not isinstance(value, list) or not all(isinstance(one, str) for one in value):
             return Aborted(f"add tasks: `{name}` must be a list of strings")
     labels, body_fields = tuple(labels), tuple(body_fields)
+    placed = placed_note(ctx, ctx.args["placed_by"]) if ctx.args.get("placed_by") else ""
     subject = subject_id(ctx.subject) if ctx.subject is not None else ctx.ref.name()
     parent = tracker_id(subject) if parent_of == "subject" else None      # an adapter takes the epic's id as the tracker names it
     blocker, blocker_written = None, False
@@ -403,6 +422,7 @@ def run_add_tasks(ctx, node):
     for index, finding in enumerate(findings):
         marker = ADD_MARKER.format(subject=subject, generation=generation, index=index)
         title, body = finding_task(finding, index + 1, body_fields)
+        body = "\n\n".join(part for part in (body, placed) if part)
         what = f"finding {index + 1}"
         try:
             found = ctx.tracker.find_marked(marker)
@@ -435,6 +455,52 @@ def run_add_tasks(ctx, node):
 def run_close(ctx, node):      # a task the code host closed with the merge is left as it is
     ctx.works.close(ctx.engine, ctx.facts, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
     return Done("ok")
+
+
+def linked_tasks(entries):
+    """The numbers of the tasks the last entry of the engine that made or named some holds (`tasks` of its data)."""
+    for entry in reversed(entries):
+        found = (entry.get("data") or {}).get("tasks") if entry.get("source") == "engine" and isinstance(entry.get("data"), dict) else None
+        if isinstance(found, list) and found:
+            return found
+    return []
+
+
+def run_comment_task(ctx, node):
+    """Comments on the open task that the verdict of the role `args.from` names (`task` of its data) with the finding, what the role `args.facts_from`
+    found out (`cause`, `reproduction`, `test`) and where and why the first one placed it. A verdict that names no task, or one not open, comments nowhere: the result is `no task` and the scheme routes it (shipped: the owner)."""
+    role = ctx.args.get("from")
+    if not role:
+        return Aborted("comment on task: the node's args name no role in `from`")
+    number = role_data(ctx, role).get("task")
+    if isinstance(number, str) and number.lstrip("#").isdigit():
+        number = int(number.lstrip("#"))
+    if not isinstance(number, int) or isinstance(number, bool):
+        return Done("no task", {"reason": f"the verdict of {role} names no task in `task`"})
+    if ctx.tracker.task(number).state != "open":
+        return Done("no task", {"reason": f"#{number} is not open", "task": number})
+    found = role_data(ctx, ctx.args["facts_from"]) if ctx.args.get("facts_from") else {}
+    lines = [f"A finding is about the same as this task. ({ctx.ref.name()})", "", getattr(ctx.facts, "finding", "")]
+    lines += [f"{name.title()}: {found[name]}" for name in ("cause", "reproduction", "test") if found.get(name)]
+    lines += ["", placed_note(ctx, role)]
+    comment = ctx.tracker.comment(number, "\n".join(lines).strip())
+    return Done("ok", {"tasks": [number], "comment": comment})
+
+
+def run_close_finding(ctx, node):
+    """Closes the finding with the `reason` of the verdict of the role `args.from` and the tasks it ended in (the last `tasks` the engine recorded).
+    A finding that came as a tracker issue gets a comment with them and is closed; the journal holds them for every other source."""
+    role = ctx.args.get("from")
+    if not role:
+        return Aborted("close finding: the node's args name no role in `from`")
+    reason = str(role_data(ctx, role).get("reason") or "").strip() or f"{role} gave no reason"
+    tasks = linked_tasks(ctx.entries)
+    issue = findings_module.issue_of(ctx.entries)
+    data = {"reason": reason, **({"tasks": tasks} if tasks else {}), **({"issue": issue} if issue is not None else {})}
+    if issue is not None and ctx.tracker.task(issue).state == "open":
+        ctx.tracker.comment(issue, "\n".join([reason, *(f"Task: #{number}" for number in tasks)]))
+        ctx.tracker.close(issue, ctx.loaded.repository_value(ctx.engine.repository, "close_reason"))
+    return Done("ok", data)
 
 
 def run_set_status(ctx, node):
@@ -1582,6 +1648,8 @@ ACTIONS = {      # the actions a node's `do` names
     SETUP: action("command", setup_run, "ok", "failed", recover=setup_recover),
     "members": action("tracker", run_members, "ok", "partial"),
     "add tasks": action("tracker", run_add_tasks, "ok", "partial", "none"),
+    "comment on task": action("tracker", run_comment_task, "ok", "no task"),
+    "close finding": action("tracker", run_close_finding, "ok"),
     "branch": action("git", git_branch, "ok", "no target"),
     "pr branch": action("git", git_pr_branch, "ok", "no target"),
     "checkout target": action("git", git_checkout_target, "ok", "no target"),

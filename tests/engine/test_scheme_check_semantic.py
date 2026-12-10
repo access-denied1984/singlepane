@@ -420,3 +420,16 @@ def test_touched_needs_one_string_arg():
 def test_live_fact_without_args_still_refuses_call():
     assert at(_when("checks('passed') == 'x'"), EDGE, "when")
     assert at(_when("closed()"), EDGE, "when")
+
+
+def test_a_list_setting_is_a_list_of_strings_for_in():
+    class Lists(FakeLive):
+        def setting(self, key):
+            return ["a", "b"] if key == "known" else "text"
+
+    t = table()
+    t["edges"]["review: go"]["when"] = "data('review', 'k') in setting('known')"
+    assert not [p for p in run(t, Lists()) if "list" in p.message or "`in`" in p.message]
+    t["edges"]["review: go"]["when"] = "data('review', 'k') in setting('known') && result == 'go'"
+    assert not [p for p in run(t, Lists()) if "`in`" in p.message]
+    assert [p for p in run(t, FakeLive(settings=("known",))) if "`in`" in p.message]      # a setting that is no list stays a string

@@ -1,12 +1,13 @@
 """Role input blocks (`roles.<r>.inputs`): the registry, `open_cards`, and what a failed read does to a role start."""
 from types import SimpleNamespace
 
-from singlepane.engine import inputs, run, settings
+from singlepane.engine import findings, inputs, run, settings
 from singlepane.engine.decisions import Step
 from singlepane.engine.ports import Task
 from singlepane.ports.tracker import TrackerError
 from tests.engine.test_orchestrator import ANSWER, QUESTION, entries, orchestrated, roles, until
 from tests.engine.test_run import TASK
+import pytest
 
 LOADED = settings.load(None, machine_file="/nonexistent/machine.toml")
 CARDS = [Task(3, "Add CSV", "open", "Queue"), Task(4, "Old", "closed", None)]
@@ -84,3 +85,111 @@ def test_the_blocks_cost_one_read_set_per_start(tmp_path):
     until(engine, tmp_path, lambda d: isinstance(d, Step) and d.name == "reviewer")
     assert roles(agent).count("orchestrator") == 2
     assert [c[0] for c in tracker.calls].count("epic_of") == 2 and [c[0] for c in tracker.calls].count("epic_members") == 2
+
+
+# ---- the facts about a finding
+
+FINDING = findings.text(findings.make("a/b.py:10-12", "the retry loop never stops forever", "the counter is reset on every pass"))
+
+
+class FindingTracker(Tracker):
+    def __init__(self, labels=("refactoring",), queued=(), **more):
+        super().__init__(**more)
+        self.labels, self.queued, self.in_epic = labels, list(queued), self.epic
+        del self.epic      # the instance attribute of the base would hide the method `epic`
+
+    def epic_of(self, number):
+        self.calls.append(("epic_of", number))
+        if self.fails:
+            raise TrackerError("down")
+        return self.in_epic
+
+    def epic(self, id):
+        self.calls.append(("epic", id))
+        return SimpleNamespace(id=id, labels=self.labels)
+
+    def queue(self):
+        self.calls.append(("queue", None))
+        return [SimpleNamespace(kind="task", task=task) for task in self.queued]
+
+
+class FindingGit:
+    def __init__(self, lines):
+        self.lines, self.calls = lines, []
+
+    def changed_lines(self, base, head, path):
+        self.calls.append((base, head, path))
+        if isinstance(self.lines, Exception):
+            raise self.lines
+        return self.lines
+
+
+def finding_context(tracker, git=None, origin=7, text=FINDING, branch=("main", "epic/e1"), inputs_=("finding_overlap", "similar_tasks", "epic_labels")):
+    loaded = SimpleNamespace(value=lambda key, default=None: list(inputs_) if key.endswith(".inputs") else default, repository_value=lambda repository, key: "origin")
+    return SimpleNamespace(tracker=tracker, git=git, loaded=loaded, engine=SimpleNamespace(repository="o/r"), source=lambda: ("remote", True),
+                           facts=SimpleNamespace(task=None, origin=origin, finding=text, origin_epic=None), branch=branch)
+
+
+@pytest.fixture
+def epic_pair(monkeypatch):
+    from singlepane.engine import epics
+    monkeypatch.setattr(epics, "pair", lambda engine, epic: ("main", "epic/e1"))
+
+
+def test_the_blocks_about_a_finding_say_nothing_for_a_task():
+    ctx = context(Tracker(), task=Task(7, "x", "open", None), inputs=("finding_overlap", "similar_tasks", "epic_labels"))
+    ctx.facts.finding, ctx.tracker.calls = "", []
+    assert inputs.blocks(ctx, "orchestrator") == "" and ctx.tracker.calls == []
+
+
+def test_the_blocks_about_a_finding_are_in_the_registry_with_their_cost():
+    for name in ("finding_overlap", "similar_tasks", "epic_labels"):
+        assert inputs.INPUTS[name].cost.rate == "per_decision" and inputs.INPUTS[name].cost.calls >= 1
+    assert LOADED.value("roles.orchestrator.inputs") == ["open_cards", "finding_overlap", "similar_tasks", "epic_labels"]
+
+
+def test_the_overlap_says_yes_when_the_epic_branch_changes_the_findings_lines(epic_pair):
+    git = FindingGit([(8, 11), (30, 31)])
+    text = inputs.finding_overlap(finding_context(FindingTracker(), git))
+    assert text.startswith("yes:") and "8-11, 30-31" in text and "a/b.py" in text
+    assert git.calls == [("origin/main", "origin/epic/e1", "a/b.py")]
+
+
+def test_the_overlap_says_no_for_other_lines_and_for_an_unchanged_file(epic_pair):
+    assert inputs.finding_overlap(finding_context(FindingTracker(), FindingGit([(1, 9), (13, 20)]))).startswith("no:")
+    assert "does not change a/b.py" in inputs.finding_overlap(finding_context(FindingTracker(), FindingGit([])))
+
+
+def test_the_overlap_of_a_finding_without_an_origin_or_an_epic_says_so(epic_pair):
+    assert "no origin task" in inputs.finding_overlap(finding_context(FindingTracker(), FindingGit([]), origin=None))
+    assert "no epic" in inputs.finding_overlap(finding_context(FindingTracker(epic=None), FindingGit([])))
+
+
+def test_a_git_failure_leaves_the_role_unstarted(epic_pair):
+    with pytest.raises(inputs.InputUnavailable, match="cannot be read"):
+        inputs.finding_overlap(finding_context(FindingTracker(), FindingGit(RuntimeError("bad ref"))))
+
+
+def test_the_labels_of_the_epic_are_listed():
+    assert inputs.epic_labels(finding_context(FindingTracker(labels=("refactoring", "tech debt")))) == "epic E1: refactoring, tech debt"
+    assert "no labels" in inputs.epic_labels(finding_context(FindingTracker(labels=())))
+    assert "no epic" in inputs.epic_labels(finding_context(FindingTracker(epic=None)))
+    with pytest.raises(inputs.InputUnavailable):
+        inputs.epic_labels(finding_context(FindingTracker(fails=True)))
+
+
+def test_similar_tasks_are_the_open_ones_that_name_the_file_or_share_words():
+    queued = [Task(3, "Fix the retry loop", "open", "Queue", body="the retry loop never stops forever, the counter is reset"),
+              Task(4, "Rename things", "open", "Queue", body="touches a/b.py"),
+              Task(5, "Unrelated", "open", "Queue", body="nothing alike"),
+              Task(6, "Closed retry loop", "closed", None, body="the retry loop never stops forever, counter")]
+    text = inputs.similar_tasks(finding_context(FindingTracker(queued=queued)))
+    assert text.splitlines() == ["#3 Fix the retry loop (Queue)", "#4 Rename things (Queue)"]
+    assert "no open task" in inputs.similar_tasks(finding_context(FindingTracker()))
+
+
+def test_the_facts_are_read_once_per_role_start_not_per_use(epic_pair):
+    tracker = FindingTracker()
+    ctx = finding_context(tracker, FindingGit([(8, 9)]))
+    inputs.blocks(ctx, "orchestrator")
+    assert [c[0] for c in tracker.calls].count("queue") == 1 and [c[0] for c in tracker.calls].count("epic") == 1

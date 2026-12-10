@@ -440,7 +440,7 @@ def test_the_findings_settings_are_shipped(home):
     assert loaded.value("repository_defaults.findings.queue_at_once") is False
     assert loaded.value("repository_defaults.findings.role")
     assert loaded.value("repository_defaults.findings.outcomes.needs_owner") == ["attach to epic"]
-    assert "attach to epic" in loaded.value("repository_defaults.findings.outcomes.allowed")
+    assert loaded.value("repository_defaults.findings.outcomes.allowed") == ["standalone", "standalone after epic", "attach to epic", "comment on task", "ask owner"]
     assert loaded.repository_value("o/r", "findings.sources") == ["command"]
 
 

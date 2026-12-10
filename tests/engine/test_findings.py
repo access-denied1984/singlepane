@@ -13,7 +13,7 @@ from tests.engine import test_run as base
 from tests.engine.test_run import REPOSITORY
 
 SCHEME = """
-[workflows.finding]
+[workflows."finding test"]
 prefix = "finding-"
 id_pattern = "[0-9a-f]{12}"
 works_on = "finding"
@@ -22,20 +22,20 @@ takes_slot = false
 start = "triage"
 on_end = "cleanup"
 
-[workflows.finding.nodes.triage]
+[workflows."finding test".nodes.triage]
 kind = "ask"
 options = ["seen"]
 passes = ["seen"]
 next = "done"
 
-[workflows.finding.nodes.done]
+[workflows."finding test".nodes.done]
 kind = "end"
 reason = "done"
 """
 RECORD = dict(location="singlepane/engine/run.py:120", seen="the retry loop never stops", why="the counter is reset on every pass")
 
 
-def world_of(tmp_path, extra=SCHEME, workflows='"task", "finding"'):
+def world_of(tmp_path, extra=SCHEME, workflows='"task", "finding test"'):
     folder = tmp_path / "machine"
     folder.mkdir()
     (folder / "engine.toml").write_text(f'[repository_defaults]\nworkflows = [{workflows}]\n[skills]\nadapter = "none"\n{extra}')
@@ -49,6 +49,8 @@ def world_of(tmp_path, extra=SCHEME, workflows='"task", "finding"'):
 def record(**changes):
     return findings.make(**{**RECORD, **changes})
 
+
+# The workflow of these tests is `finding test`: the name `finding` is the shipped workflow (defaults.toml), which a table of that name here would merge into.
 
 # ---- the record, its text and its marker
 
@@ -90,7 +92,7 @@ def test_the_command_enters_a_finding_once_and_a_retry_does_not_enter_it_again(t
     ref, entered = findings.enter(engine, record())
     assert entered and ref.text() == f"{REPOSITORY}#finding-{findings.marker(record())}"
     before = Journal(REPOSITORY, ref.name(), engine.state).read()
-    assert [e.get("workflow") for e in before[:1]] == ["finding"]
+    assert [e.get("workflow") for e in before[:1]] == ["finding test"]
     assert before[1]["finding"] == {**RECORD, "status": "unverified"} and before[1]["marker"] == findings.marker(record())
     again, entered = findings.enter(engine, record())
     assert (again, entered) == (ref, False)
@@ -108,19 +110,19 @@ def test_a_different_finding_has_a_journal_of_its_own(tmp_path):
 def test_the_entry_starts_the_scheme(tmp_path):
     engine = world_of(tmp_path)
     ref, _ = findings.enter(engine, record())
-    [(found, _)] = SOURCES["command"].find(engine, "finding", None)
+    [(found, _)] = SOURCES["command"].find(engine, "finding test", None)
     assert found == ref
     assert run.step(engine, found).decision == Wait("triage")
     [item] = inbox.listing(engine.state, lambda repository: engine)
-    assert (item.reference, item.step, item.workflow) == (ref.text(), "triage", "finding")
+    assert (item.reference, item.step, item.workflow) == (ref.text(), "triage", "finding test")
 
 
 def test_the_source_finds_only_the_journals_of_its_workflow(tmp_path):
     engine = world_of(tmp_path)
     Journal(REPOSITORY, "7", engine.state, first={"workflow": "task"}).append({"note": "a task"})
-    assert SOURCES["command"].find(engine, "finding", None) == []
+    assert SOURCES["command"].find(engine, "finding test", None) == []
     ref, _ = findings.enter(engine, record())
-    assert [r for r, _ in SOURCES["command"].find(engine, "finding", None)] == [ref]
+    assert [r for r, _ in SOURCES["command"].find(engine, "finding test", None)] == [ref]
     assert SOURCES["command"].yields == "finding"
 
 
@@ -132,9 +134,9 @@ def test_no_workflow_for_findings_is_said(tmp_path):
 
 
 def test_the_settings_allow_one_workflow_to_take_findings_from_the_command(tmp_path):
-    other = SCHEME.replace("finding", "finding2").replace('works_on = "finding2"', 'works_on = "finding"').replace("finding2-", "other-")
+    other = SCHEME.replace('"finding test"', '"finding2"').replace('prefix = "finding-"', 'prefix = "other-"')
     with pytest.raises(settings.SettingsError, match="same references"):
-        world_of(tmp_path, extra=SCHEME + other, workflows='"task", "finding", "finding2"')
+        world_of(tmp_path, extra=SCHEME + other, workflows='"task", "finding test", "finding2"')
 
 
 # ---- what the workflow works on
@@ -156,7 +158,7 @@ def test_facts_of_a_journal_without_a_record_are_refused(tmp_path):
     engine = world_of(tmp_path)
     ref = refs.parse(engine.loaded, f"{REPOSITORY}#finding-{'a' * 12}")
     with pytest.raises(ValueError, match="no finding"):
-        WORKS_ON["finding"].facts(engine, ref, [{"workflow": "finding"}])
+        WORKS_ON["finding"].facts(engine, ref, [{"workflow": "finding test"}])
 
 
 def test_a_source_that_yields_another_kind_is_refused_by_the_settings(tmp_path):
@@ -191,7 +193,7 @@ def test_the_cli_refuses_a_location_without_a_line(tmp_path, monkeypatch, capsys
 
 # ---- the source `file` (a Markdown list)
 
-FILE_SCHEME = SCHEME.replace("[workflows.finding", "[workflows.filed").replace('prefix = "finding-"', 'prefix = "filed-"').replace('starts_from = "command"', 'starts_from = "file"')
+FILE_SCHEME = SCHEME.replace('[workflows."finding test"', "[workflows.filed").replace('prefix = "finding-"', 'prefix = "filed-"').replace('starts_from = "command"', 'starts_from = "file"')
 LIST = """# Findings of the sweep
 
 Some words that are no item.
@@ -243,7 +245,7 @@ def test_no_file_or_a_missing_file_finds_nothing(tmp_path):
 
 # ---- a role's result carrying `findings`
 
-def role_world(tmp_path, reviews, extra=SCHEME, workflows='"task", "finding"'):
+def role_world(tmp_path, reviews, extra=SCHEME, workflows='"task", "finding test"'):
     """The shipped `task` scheme with a reviewer that answers from `reviews`, and the `finding` workflow beside it."""
     folder = tmp_path / "machine"
     folder.mkdir()
@@ -309,7 +311,7 @@ from singlepane.engine.adapters import github
 from singlepane.engine.trackers import ReadOnly, TrackerPluginError
 from singlepane.ports.tracker import TrackerError
 
-LABEL_SCHEME = SCHEME.replace("[workflows.finding", "[workflows.labelled").replace('prefix = "finding-"', 'prefix = "labelled-"').replace('starts_from = "command"', 'starts_from = "tracker label"')
+LABEL_SCHEME = SCHEME.replace('[workflows."finding test"', "[workflows.labelled").replace('prefix = "finding-"', 'prefix = "labelled-"').replace('starts_from = "command"', 'starts_from = "tracker label"')
 LABELLED = json.loads((Path(__file__).parent / "fixtures" / "github" / "labelled.json").read_text())
 ISSUE = next(call for call in LABELLED["calls"] if call["name"] == "open_labelled")["body"][0]      # the row GitHub answered for the labelled issue
 
