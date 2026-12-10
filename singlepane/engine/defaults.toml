@@ -260,6 +260,20 @@ tail_lines = 40                                 # lines of a failed check comman
 passes = ["pass"]
 rounds = 3
 
+# Cuts one card that holds several independent mechanisms into parts, or refuses when the card fits one cycle (`[workflows.task]` sends a worker's `split` here;
+# `cards.confirm` says whether the owner confirms the parts). Writes nothing: `split` carries the parts (`data.tasks`), `refuse` the reason (`data.reason`).
+[roles.architect]
+instruction = "roles/architect.md"
+models = ["claude:sonnet", "codex:terra"]
+effort = "medium"
+writes_code = false
+verdicts = ["split", "refuse", "invalid result"]   # the last is the check's: an answer that does not keep to the shape of the parts
+skills = []
+inputs = ["open_cards"]
+check = "cards"                                  # the result check (checks.py)
+passes = ["split", "refuse"]
+rounds = 3                                       # answers a card takes before the owner is asked
+
 [roles."pr reviewer"]
 instruction = "roles/pr-reviewer.md"
 models = ["claude:sonnet", "codex:terra"]
@@ -333,6 +347,12 @@ per = ["head"]
 tags = ["pr_review"]
 on_limit = "reviewer: round limit"
 next = "checks gate"
+
+# A worker's `split` is a proposal: the architect decides. `split` goes to `split task` (after the owner's yes when `cards.confirm` is `owner`), `refuse` back to the worker.
+[workflows."task".nodes.architect]
+kind = "role"
+role = "architect"
+on_limit = "architect: round limit"
 
 # Entered by the routes `worker: ask orchestrator`, `reviewer: escalate orchestrator` and `reviewer: limit orchestrator` alone (`questions.answered_by = "orchestrator"`).
 [workflows."task".nodes.orchestrator]
@@ -470,6 +490,7 @@ next = "stopped"
 [workflows."task".nodes."worker: split"]
 kind = "ask"
 options = ["yes", "no"]
+shows = "tasks"                  # the parts the architect proposed, one line each
 max_visits = 2
 on_limit = "worker: round limit"
 
@@ -488,6 +509,10 @@ kind = "ask"
 options = ["one more round", "stop"]
 recommended = "one more round"
 resets = ["conflict"]
+
+[workflows."task".nodes."architect: round limit"]
+kind = "ask"
+options = ["one more round", "stop"]
 
 [workflows."task".nodes."split task: round limit"]
 kind = "ask"
@@ -627,9 +652,34 @@ order = 2
 
 [workflows."task".edges."worker: split"]
 from = "worker"
-to = "worker: split"
+to = "architect"
 when = "result == 'split'"
 order = 1
+
+[workflows."task".edges."architect: split: owner"]
+from = "architect"
+to = "worker: split"
+when = "result == 'split' && setting('cards.confirm') == 'owner'"
+order = 0
+
+[workflows."task".edges."architect: split"]
+from = "architect"
+to = "split task"
+when = "result == 'split'"
+order = 1
+
+[workflows."task".edges."architect: refuse"]
+from = "architect"
+to = "worker"
+when = "result == 'refuse'"
+order = 2
+return = true
+
+# An answer that is not valid: the architect once more, over its rounds the owner.
+[workflows."task".edges."architect: again"]
+from = "architect"
+to = "architect"
+return = true
 
 [workflows."task".edges."worker: split: yes"]
 from = "worker: split"
@@ -700,6 +750,22 @@ to = "@owner"
 
 [workflows."task".edges."base conflict: round limit: owner"]
 from = "base conflict: round limit"
+to = "@owner"
+
+[workflows."task".edges."architect: round limit: one more round"]
+from = "architect: round limit"
+to = "architect"
+when = "result == 'one more round'"
+order = 1
+
+[workflows."task".edges."architect: round limit: stop"]
+from = "architect: round limit"
+to = "stop"
+when = "result == 'stop'"
+order = 2
+
+[workflows."task".edges."architect: round limit: owner"]
+from = "architect: round limit"
 to = "@owner"
 
 [workflows."task".edges."split task: again"]
@@ -849,7 +915,7 @@ order = 0
 # worker of a conflict), and again after a failure, until the daemon gives up.
 [workflows."task".interrupts.setup]
 phase = "before"
-when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
+when = "!no_setup && setup == '' && passed('branch') && !passed_any('delivers') && visits('split task') == 0 && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "setup"
 order = 0
 return = true
@@ -857,7 +923,7 @@ return = true
 # A pull request on another base than wanted (the blocker merged) is retargeted until the work is delivered.
 [workflows."task".interrupts.retarget]
 phase = "before"
-when = "pr != null && wanted != '' && base != wanted && (!visited('final') || result('merge') == 'behind' || result('merge') == 'changed') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
+when = "pr != null && wanted != '' && base != wanted && (!visited('final') || result('merge') == 'behind' || result('merge') == 'changed') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "retarget"
 order = 0
 return = true
@@ -865,7 +931,7 @@ via = "retarget"
 
 [workflows."task".interrupts.redo]
 phase = "before"
-when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && !conflict"
+when = "base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && !conflict && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "merge base"
 order = 4
 return = true
@@ -873,19 +939,19 @@ via = "redo"
 
 [workflows."task".interrupts."conflict: limit"]
 phase = "after"
-when = "conflict && fired('conflict') >= 5 && result('worker: split') != 'yes'"
+when = "conflict && fired('conflict') >= 5 && result('worker: split') != 'yes' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "base conflict: round limit"
 order = 1
 
 [workflows."task".interrupts."conflict: worker limit"]
 phase = "after"
-when = "conflict && visits('worker') >= 3 && result('worker: split') != 'yes'"
+when = "conflict && visits('worker') >= 3 && result('worker: split') != 'yes' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "worker: round limit"
 order = 2
 
 [workflows."task".interrupts.conflict]
 phase = "after"
-when = "conflict && result('worker: split') != 'yes'"
+when = "conflict && result('worker: split') != 'yes' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "worker"
 order = 3
 return = true
@@ -896,19 +962,19 @@ reset_on = { node = "merge base", result = "ok", clean = true }
 # A conflict goes to the worker before the merge of the base is redone, even while a gate holds the run.
 [workflows."task".interrupts."conflict: redo limit"]
 phase = "before"
-when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
+when = "conflict && fired('conflict') >= 5 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "base conflict: round limit"
 order = 1
 
 [workflows."task".interrupts."conflict: redo worker limit"]
 phase = "before"
-when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
+when = "conflict && visits('worker') >= 3 && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "worker: round limit"
 order = 2
 
 [workflows."task".interrupts."conflict: redo worker"]
 phase = "before"
-when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop'"
+when = "conflict && base_ahead > 0 && visits('merge base') > 0 && !passed_any('delivers') && result('worker: split') != 'yes' && result('owner yes on merge') != 'stop' && result('worker: round limit') != 'stop' && result('reviewer: round limit') != 'stop' && result('base conflict: round limit') != 'stop' && result('qa: round limit') != 'stop' && result('qa: no scenario') != 'stop' && result('qa: invalid verdict') != 'stop' && (result('architect') != 'split' || result('worker: split') == 'no')"
 to = "worker"
 order = 3
 return = true

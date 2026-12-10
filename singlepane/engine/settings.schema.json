@@ -1489,6 +1489,11 @@
         }
       }
     },
+    "cards": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
     "repository_defaults": {
       "type": "object",
       "additionalProperties": false,
@@ -2054,6 +2059,21 @@
               }
             }
           },
+          "cards": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "confirm": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "owner",
+                  "none"
+                ],
+                "description": "`owner`: the owner confirms the cards a role proposes before they are filed. `none`: they are filed without asking. Schemes read it as `setting('cards.confirm')`."
+              }
+            }
+          },
           "findings": {
             "type": "object",
             "additionalProperties": false,
@@ -2106,21 +2126,6 @@
               "queue_at_once": {
                 "type": "boolean",
                 "description": "true: a finding that is entered is queued at once; false: it waits for the owner."
-              }
-            }
-          },
-          "cards": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "confirm": {
-                "type": "string",
-                "minLength": 1,
-                "enum": [
-                  "owner",
-                  "none"
-                ],
-                "description": "`owner`: the owner confirms the cards a role proposes before they are filed. `none`: they are filed without asking. Schemes read it as `setting('cards.confirm')`."
               }
             }
           },

@@ -30,6 +30,8 @@ class World:
 
 
 class Tracker(Numbered):
+    def epic_of(self, number): return None
+
     def __init__(self, w): self.w = w
 
     def task(self, number):

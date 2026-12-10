@@ -233,6 +233,19 @@ result and non-empty evidence, each `fail` or `not run` one has a finding, and a
 - `confirm` (shipped `owner`): `owner` means the owner confirms the cards a role proposes before they are filed; `none` means they are filed
   without asking. Any other value stops the load, naming the key. A scheme reads it as `setting('cards.confirm')`.
 
+### The role `architect` in the scheme `task`
+
+A worker's `split` is a proposal. The node `architect` (role `architect`, shipped `roles.architect`: instruction `roles/architect.md`, verdicts
+`split`, `refuse` and the check's `invalid result`, `rounds = 3`, `inputs = ["open_cards"]`, `check = "cards"`) decides it:
+
+- `split` carries `data.tasks`, at least two parts `{title, body, result, needs}` (`needs`: 0-based indices of the parts it waits for, no self, no cycle).
+  With `cards.confirm = "owner"` the owner is asked at `worker: split` and sees one line `- <title> — <result>` per part; with `none` the step `split task` runs
+  at once. Each part's body starts with the line `Result: <result>`. While the split is pending (and until the owner says `no`) the interrupts `setup`,
+  `retarget`, `redo` and the conflict ones start nothing on the task.
+- `refuse` carries `data.reason` and returns to the worker, which names the reason in the PR `summary`.
+- An answer that does not keep to the shape (the check `cards`, `singlepane/engine/cards_check`) is `invalid result`: the architect runs again; over
+  `roles.architect.rounds` the owner is asked (`architect: round limit`).
+
 ## `findings`: how the findings of a repository are found and decided
 
 `repositories.<r>.findings` (also a table of `repository_defaults`):

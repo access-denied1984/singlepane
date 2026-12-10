@@ -510,3 +510,120 @@ def test_the_conflict_runs_of_a_moved_base_count_up_to_the_conflict_limit(name):
         journal += [BEGIN, e("worker", "done", "h1", via=step.via)]
     decision = interpret.decide(loaded._schemes(name), found, journal, loaded.live)[0]
     assert plain(decision) == plain(Ask("base conflict: round limit", CONFLICT_LIMIT))
+
+
+# ---- the architect role decides a worker's split (the shipped scheme, through the engine)
+
+from singlepane.engine import run
+from singlepane.engine.journal import Journal
+from tests.engine import test_qa_prompt as prompt
+from tests.engine import test_run as base
+
+PARTS = [{"title": "Parse the file", "body": "Read it.", "result": "a file gives records"},
+         {"title": "Show the records", "body": "List them.", "result": "the list shows every record", "needs": [0]}]
+WORKER_SPLIT = ("split", {"summary": "two mechanisms", "tasks": [{"title": "old", "body": ""}]})
+
+
+class SplitStop(base.Crash):
+    """Raised by the fake tracker when `split task` reaches the tracker: the test has seen what it came for."""
+
+
+class SplitTracker(base.Tracker):
+    def split(self, number, tasks):
+        self.w.split_calls = getattr(self.w, "split_calls", []) + [[t["title"] for t in tasks]]
+        raise SplitStop()
+
+
+def architect_engine(tmp_path, script, confirm="owner"):
+    loaded = prompt.load(tmp_path, f'[repository_defaults.cards]\nconfirm = "{confirm}"\n')
+    world = base.World(tmp_path)
+    agent = base.Agent(world, script)
+    engine = run.Engine(loaded, base.REPOSITORY, SplitTracker(world), base.Host(world), base.Git(world), agent,
+                        state=tmp_path / "state", choose=base.PICK)
+    return world, agent, engine
+
+
+def drive_until(engine, stop, limit=40):
+    """The outcomes of the steps until `stop(outcome)` holds (the outcome that held is the last)."""
+    seen = []
+    for _ in range(limit):
+        seen.append(base.engine_step(engine))
+        if stop(seen[-1]):
+            return seen
+    raise AssertionError([base.label(o) for o in seen])
+
+
+def asked(name):
+    return lambda outcome: isinstance(outcome.decision, Ask) and outcome.decision.step == name
+
+
+def stepped(name):
+    return lambda outcome: getattr(outcome.decision, "name", None) == name and outcome.result != "started"
+
+
+def test_a_worker_split_goes_to_the_architect(tmp_path):
+    world, agent, engine = architect_engine(tmp_path, {"worker": [WORKER_SPLIT], "architect": [("refuse", {"reason": "one mechanism"})]})
+    seen = [base.label(o) for o in drive_until(engine, lambda o: base.label(o) == ("architect", "refuse"))]
+    assert seen[-3:] == [("worker", "split"), ("architect", "started"), ("architect", "refuse")]
+
+
+def test_after_a_refuse_the_workers_summary_reaches_the_pr_body(tmp_path):
+    script = {"worker": [WORKER_SPLIT, ("done", {"summary": "Kept whole: the architect found one mechanism."})],
+              "architect": [("refuse", {"reason": "one mechanism"})], "reviewer": [("go", {})]}
+    world, agent, engine = architect_engine(tmp_path, script)
+    drive_until(engine, lambda o: base.label(o) == ("open PR", "ok"))
+    assert "Kept whole: the architect found one mechanism." in world.opened[1]
+
+
+def test_architect_refuse_returns_to_the_worker_with_the_reason_in_its_prompt(tmp_path):
+    script = {"worker": [WORKER_SPLIT, ("done", {})], "architect": [("refuse", {"reason": "the card fits one cycle"})]}
+    world, agent, engine = architect_engine(tmp_path, script)
+    drive_until(engine, lambda o: base.label(o) == ("worker", "done") and len(agent.started) == 3)
+    assert [m["role"] for m in agent.started] == ["worker", "architect", "worker"]
+    assert "the card fits one cycle" in agent.started[2]["prompt"]
+
+
+def test_architect_split_with_confirm_owner_asks_with_the_parts_shown(tmp_path):
+    world, agent, engine = architect_engine(tmp_path, {"worker": [WORKER_SPLIT], "architect": [("split", {"tasks": PARTS})]})
+    drive_until(engine, asked("worker: split"))
+    question = [e for e in base.journal(tmp_path).read() if "asked" in e][-1]
+    assert question["asked"] == "worker: split"
+    assert question["shows"] == "- Parse the file — a file gives records\n- Show the records — the list shows every record"
+
+
+def test_architect_split_with_confirm_none_runs_split_task(tmp_path):
+    world, agent, engine = architect_engine(tmp_path, {"worker": [WORKER_SPLIT], "architect": [("split", {"tasks": PARTS})]}, confirm="none")
+    with pytest.raises(SplitStop):
+        drive_until(engine, lambda o: False)
+    assert world.split_calls == [["Parse the file", "Show the records"]]       # the parts of the architect, not the worker's `old`
+    assert not any("asked" in e for e in base.journal(tmp_path).read())
+
+
+def test_an_invalid_result_runs_the_architect_again_then_asks_the_owner_after_its_rounds(tmp_path):
+    one_part = ("split", {"tasks": PARTS[:1]})
+    world, agent, engine = architect_engine(tmp_path, {"worker": [WORKER_SPLIT], "architect": [one_part] * 3})
+    seen = drive_until(engine, asked("architect: round limit"))
+    assert [base.label(o) for o in seen if o.result == "invalid result"] == [("architect", "invalid result")] * 3
+    assert [m["role"] for m in agent.started] == ["worker", "architect", "architect", "architect"]
+
+
+@pytest.mark.parametrize("confirm", ["owner", "none"])
+def test_a_conflict_while_split_task_is_next_starts_nothing_else(tmp_path, confirm):
+    world, agent, engine = architect_engine(tmp_path, {"worker": [WORKER_SPLIT, ("done", {})], "architect": [("split", {"tasks": PARTS})]}, confirm=confirm)
+    drive_until(engine, lambda o: base.label(o) == ("architect", "split"))
+    world.conflict = True
+    if confirm == "owner":
+        drive_until(engine, asked("worker: split"))
+        base.journal(tmp_path).append({"step": "worker: split", "result": "yes", "head": None, "source": "owner"})
+    with pytest.raises(SplitStop):
+        drive_until(engine, lambda o: False)
+    steps = [e["step"] for e in base.journal(tmp_path).read() if "step" in e]
+    assert steps.count("worker") == 1 and steps.count("merge base") == 1 and "setup" not in steps
+    assert [m["role"] for m in agent.started] == ["worker", "architect"]
+
+
+def test_split_task_takes_the_architects_parts_not_an_older_worker_split(tmp_path):
+    entries = [{"step": "worker", "result": "split", "source": "role", "data": {"tasks": ["old one", "old two"]}},
+               {"step": "architect", "result": "split", "source": "role", "data": {"tasks": PARTS}}]
+    assert [t["title"] for t in run.split_tasks(entries)] == ["Parse the file", "Show the records"]
+    assert run.split_tasks(entries)[1]["needs"] == [0]

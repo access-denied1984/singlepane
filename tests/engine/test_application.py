@@ -15,7 +15,8 @@ from tests.product.world import REF1, REPOSITORY, build, go
 REFERENCE = f"{REPOSITORY}#1"
 QUESTION = {"question": "who?", "options": [{"id": "retry", "label": "Retry it by hand"}, {"id": "other", "label": "Another way"}]}
 ASKING = {("worker", 1): ("ask_owner", QUESTION)}
-SPLITTING = {("worker", 1): ("split", {"tasks": ["part"]})}
+SPLITTING = {("worker", 1): ("split", {"tasks": ["part"]}),
+             ("architect", 1): ("split", {"tasks": [{"title": "part", "body": "b", "result": "r"}, {"title": "part 2", "body": "b", "result": "r"}]})}
 
 
 def serve(folder, verdicts=None, until=None, started=True):

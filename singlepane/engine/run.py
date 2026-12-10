@@ -229,13 +229,19 @@ def needs_of(item):
     return [n for n in found if isinstance(n, int) and not isinstance(n, bool)] if isinstance(found, list) else []
 
 
+def part_body(item):
+    """The body of a part: its `result` (what is true when it is done) as the first line `Result: …`, then its `body`."""
+    body, result = item.get("body") or "", item.get("result")
+    return "\n\n".join(p for p in (f"Result: {result.strip()}" if isinstance(result, str) and result.strip() else "", body) if p)
+
+
 def split_tasks(entries):
     """The tasks the last `split` verdict listed: `[{title, body}]` (a plain string is a title); [] when it listed none."""
     for entry in reversed(entries):
         found = (entry.get("data") or {}).get("tasks") if entry.get("result") == "split" else None
         if isinstance(found, list):
             tasks = [{"title": item, "body": "", "needs": []} if isinstance(item, str) else
-                     {"title": item.get("title"), "body": item.get("body") or "", "needs": needs_of(item)} for item in found
+                     {"title": item.get("title"), "body": part_body(item), "needs": needs_of(item)} for item in found
                      if isinstance(item, str) or isinstance(item, dict)]
             return [task for task in tasks if isinstance(task["title"], str) and task["title"].strip()]
     return []
@@ -1216,9 +1222,11 @@ def question(ctx, step, options, source="engine", **more):
 
 
 def shown(ctx, step):
-    """What the owner is shown with the question of `step`: the draft it approves (its event, body and number of comments)."""
+    """What the owner is shown with the question of `step`: the draft it approves (its event, body and number of comments), or the parts of a split."""
     field = ctx.flow.consumes(step)
     draft = consumed(ctx, field) if field else None
+    if isinstance(draft, list):       # the parts of a card cut in several: one line each
+        return {"shows": "\n".join(f"- {t['title']} — {t.get('result', '')}" for t in draft if isinstance(t, dict))}
     if not isinstance(draft, dict):
         return {}
     count = len(draft.get("comments") or ())
