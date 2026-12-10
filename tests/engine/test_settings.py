@@ -731,3 +731,23 @@ def test_the_shipped_directory_comes_from_the_caller(home, tmp_path):
     assert loaded.value("roles.worker.rounds") == original + 7
     path = settings.instruction_path(loaded.value("roles.worker.instruction"), home.repo, shipped=copy)
     assert path.is_relative_to(copy) and path.read_text() == "changed worker"
+
+
+@pytest.mark.parametrize("method", ["squash", "rebase"])
+def test_stack_in_epic_with_a_squash_merge_method_is_refused_naming_both_keys(home, method):
+    file = home.machine_layer(f'[repositories.vataga]\nstack_in_epic = true\nmerge_method = "{method}"\n')
+    with pytest.raises(settings.SettingsError) as error:
+        home.load()
+    message = str(error.value)
+    assert "repositories.vataga.stack_in_epic" in message and "merge_method" in message and str(file) in message
+
+
+def test_stack_in_epic_with_merge_is_accepted(home):
+    home.machine_layer('[repositories.vataga]\nstack_in_epic = true\nmerge_method = "merge"\n')
+    assert home.load().repository_value("vataga", "stack_in_epic") is True
+
+
+@pytest.mark.parametrize("method", ["merge", "squash", "rebase"])
+def test_stack_in_epic_off_accepts_any_merge_method(home, method):
+    home.machine_layer(f'[repositories.vataga]\nstack_in_epic = false\nmerge_method = "{method}"\n')
+    assert home.load().repository_value("vataga", "stack_in_epic") is False
