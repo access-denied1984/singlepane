@@ -333,7 +333,7 @@ def stacking(tracker, host, git, number, default, stack=True, wait=True, epic=No
                     held.append(blocker)
     except Exception as error:      # an unreadable blocker (another repository, a failed read) is not "no blocker"
         return default, ((f"blockers unreadable: {error}",) if wait else ())
-    if members and len(offered) > len(members):     # a stacked member lacks the code of another blocker: it waits for the member too
+    if members and (len(offered) > len(members) or held):     # a stacked member lacks the code of another blocker (offered or held): it waits for the member too
         held.extend(members)
         offered = {b: branch for b, branch in offered.items() if b not in members}
     return (offered[min(offered)] if offered and stack else default), (tuple(sorted(held)) if wait else ())

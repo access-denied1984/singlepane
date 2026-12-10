@@ -403,6 +403,13 @@ def test_a_member_not_yet_on_the_epic_branch_does_not_merge():
     assert shipped_flow("task").decisions(facts(epic="10", epic_branch_ready=True, in_epic_branch=False), journal)[0] == Wait("merge gate")
 
 
+def test_a_member_stacked_on_its_blockers_branch_does_not_merge_whatever_its_blocker_state():
+    journal, facts = _ready("task")
+    stacked = dict(epic="10", epic_branch_ready=True, in_epic_branch=False, wanted=BRANCH_11, base=BRANCH_11)
+    assert shipped_flow("task").decisions(facts(earlier_members_pending=False, **stacked), journal)[0] == Wait("merge gate")
+    assert shipped_flow("task").decisions(facts(earlier_members_pending=True, **stacked), journal)[0] == Wait("merge gate")
+
+
 def test_a_task_outside_an_epic_route_passes_the_merge_gate():
     journal, facts = _ready("task")
     assert shipped_flow("task").decisions(facts(epic=None, in_epic_branch=False), journal)[0] == Step("merge")
@@ -552,3 +559,10 @@ def test_stack_in_epic_needs_the_merge_method_merge(tmp_path, monkeypatch):
     with pytest.raises(settings.SettingsError) as error:
         settings.load("demo", tmp_path / "machine.toml", shipped=shipped_dir.DIR)
     assert "stack_in_epic" in str(error.value) and "merge_method" in str(error.value)
+
+
+def test_with_stack_in_epic_a_member_blocker_and_an_outside_blocker_without_a_pr_wait_together(stacked):
+    h = stacked(blockers={11: [], 12: [11, 20], 13: []})
+    h.deliver(11, ("open PR", "ok"))
+    found = works_on.task_facts(h.engine, h.ref(12), h.journal(12).read())
+    assert found.blocked == (11, 20) and found.wanted == EPIC_BRANCH, found
