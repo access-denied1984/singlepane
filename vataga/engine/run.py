@@ -1437,7 +1437,10 @@ def enter_remainder(ctx, role, data):
     """The `remainder` text of a role's result (work left over, outside the task) is entered once as a reference of the workflow that works on remainders;
     with none enabled, or the entry refused, the journal holds one note and the answer goes on."""
     text = data.get("remainder") if isinstance(data, dict) else None
-    if not (isinstance(text, str) and text.strip()) or ctx.task is None:
+    if not (isinstance(text, str) and text.strip()):
+        return
+    if ctx.task is None:
+        ctx.journal.append({"note": f"a remainder of {role} was not entered: the run has no task", "source": "engine"})
         return
     number = ctx.task.number
     try:

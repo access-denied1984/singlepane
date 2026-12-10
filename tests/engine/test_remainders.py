@@ -120,6 +120,12 @@ def test_a_source_task_without_an_epic_gets_a_standalone_card(tmp_path):
     assert list(engine.tracker.issues) == [100] and engine.tracker.parents == {} and engine.tracker.edges == {100: [7]}
 
 
+def test_a_source_task_in_a_closed_epic_gets_a_standalone_card(tmp_path):
+    engine, agent, ref = world_of(tmp_path, [("remainder", CARDS)], confirm='[repository_defaults.cards]\nconfirm = "none"\n', state_epic_closed=True)
+    assert settle(engine, ref) == End("done")
+    assert list(engine.tracker.issues) == [100] and engine.tracker.parents == {} and engine.tracker.edges == {100: [7]}
+
+
 def test_refuse_and_the_owners_no_end_refused_with_the_reason_in_the_journal(tmp_path):
     engine, agent, ref = world_of(tmp_path, [("refuse", {"reason": "an open card covers it"})])
     assert settle(engine, ref) == End("refused")

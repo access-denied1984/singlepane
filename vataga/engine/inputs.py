@@ -3,7 +3,6 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
-from . import remainders
 from .fact_registry import Cost
 from ..ports.tracker import TrackerError
 
@@ -25,6 +24,7 @@ def origin_number(ctx):
 
 
 def open_cards(ctx):
+    from . import remainders    # late: remainders -> refs -> settings, which imports this registry
     number = origin_number(ctx)
     try:
         epic = ctx.tracker.epic_of(number) if number is not None else None
