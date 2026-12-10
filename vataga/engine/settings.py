@@ -853,7 +853,7 @@ class Settings:
     def check_stack_in_epic(self):
         """`stack_in_epic` needs `merge_method = "merge"`: squash and rebase rewrite the blocker's commits."""
         for repository in self.names("repositories"):
-            if self.repository_value(repository, "stack_in_epic") and self.repository_value(repository, "merge_method") != "merge":
+            if self.repository_value(repository, "stack_in_epic") and self.repository_value(repository, "merge_method") != MERGE_METHODS[0]:   # "merge", the first of the ways
                 self.fail(f"repositories.{repository}.stack_in_epic", "is true, which needs merge_method = \"merge\" (squash and rebase rewrite the blocker's commits, "
                           "so a stacked pull request conflicts after the blocker merges)", repository)
 
