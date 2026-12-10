@@ -116,7 +116,7 @@ def test_scope_refuses_names_outside_the_scope(tmp_path):
     loaded = load(tmp_path)
     scope = choice_facts.ChoiceScope(loaded)
     for text in ("checks == 'pass'", "used('nope', 'week') > 1", "used('claude-personal', 'month') > 1",
-                 "used('claude-personal') > 1", "used(claude, 'week') > 1", "started('claude', 1) > 1"):
+                 "used('claude-personal') > 1", "used(claude, 'week') > 1", "started('nope', 1) > 1"):
         with pytest.raises(cel.CelError):
             cel.check(cel.parse(text), scope)
     assert cel.check(cel.parse("hour >= 9 && weekday == 'mon'"), scope).type == "bool"

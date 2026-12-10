@@ -339,8 +339,12 @@ SPEC = Table({
     "model_rules": Each(Table({
         "when": _text(),                                # a condition of the `choice` scope (bool); unset: `true`
         "roles": Leaf("list", description="The roles the rule edits, or [\"*\"] for every role."),
-        "action": _text(enum=("replace", "prepend", "append", "remove")),
+        "action": _text(enum=("replace", "prepend", "append", "remove", "order", "share")),
         "models": Leaf("list", description="The `provider:model` entries the action works on."),
+        "by": _text(),                                  # order: a choice fact of one provider returning an int
+        "direction": _text(enum=("asc", "desc")),       # order: unset `asc`
+        "weights": Each(Leaf("int", minimum=1)),        # share: provider -> its weight
+        "window_hours": Leaf("int", minimum=1),         # share: the span of started runs counted; unset 24
         "order": Leaf("int"),                           # evaluation order; ties by rule name
     })),
     "inbox": Table({"actions": Leaf("list", empty=True), "answer_wait": Leaf("int", minimum=1),         # what the owner may do with every inbox entry
