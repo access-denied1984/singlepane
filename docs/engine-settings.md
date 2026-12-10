@@ -405,7 +405,7 @@ cannot be read leaves the ownership `unknown` (nothing is signalled, the task sh
 
 A run started before this version has no token. It is not signalled: the Stop waits for its leader to end, then keeps it
 `unknown` until the service cgroup (`/sys/fs/cgroup/<ControlGroup>/cgroup.procs`, the daemon runs as a systemd user service
-with `KillMode=process`) holds only the daemon and processes carrying a token. Without a readable service cgroup (not under
+with `KillMode=process`) holds only the daemon, the orphan watcher (marked `VATAGA_WATCHER`) and processes carrying a token. Without a readable service cgroup (not under
 systemd) such a run stays `unknown` until the owner restarts the machine or stops its processes by hand.
 
 ## A daemon stopped for good leaves nothing running

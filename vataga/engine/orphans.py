@@ -127,7 +127,7 @@ def watch(machine_file, state=None, interval=10):
 def spawn(machine_file, state=None):
     """Start the watcher apart from the daemon (a new session, no inherited descriptors): `KillMode=process` leaves it running."""
     command = [sys.executable, "-m", "vataga.engine.orphans", str(machine_file)] + ([str(state)] if state else [])
-    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    subprocess.Popen(command, env={**os.environ, processes.WATCHER_ENV: "1"}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
 
 

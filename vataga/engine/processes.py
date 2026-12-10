@@ -30,6 +30,7 @@ from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentError, 
 SELF_CGROUP, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
 LOG = logging.getLogger("vataga.processes")
 STATE = legacy.folder(Path.home() / ".local" / "state" / "vataga") / "agents"
+WATCHER_ENV = "VATAGA_WATCHER"  # marks the orphan watcher: a process of the service cgroup that is neither the daemon nor a run
 TOKEN_ENV = "VATAGA_RUN"        # the environment key that marks every process of one launch (`run_token`)
 LAUNCH_WAIT, LAUNCH_GRACE, STOP_GRACE = 30, 5, 10      # shipped `daemon.launch_wait`, `daemon.launch_grace` and `daemon.stop_grace`
 VALUES_MAX = 60000                  # bytes of live-check values the capture's pipe takes before it is read (a pipe holds 64 KiB)
@@ -279,7 +280,8 @@ def old_processes_alive():
         if pid == os.getpid() or process_start(pid) is None:
             continue
         try:
-            if has_token(environ_of(pid)):
+            environ = environ_of(pid)
+            if has_token(environ) or has_token(environ, "1", WATCHER_ENV):
                 continue
         except OSError:
             if process_start(pid) is None:
