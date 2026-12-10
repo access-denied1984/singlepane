@@ -493,9 +493,7 @@ def run_close_finding(ctx, node):
     role = ctx.args.get("from")
     if not role:
         return Aborted("close finding: the node's args name no role in `from`")
-    reason = str(role_data(ctx, role).get("reason") or "").strip()
-    if not reason:
-        return Aborted(f"close finding: the verdict of {role} gives no reason")
+    reason = str(role_data(ctx, role).get("reason") or "").strip() or f"{role} gave no reason"
     tasks = linked_tasks(ctx.entries)
     issue = findings_module.issue_of(ctx.entries)
     data = {"reason": reason, **({"tasks": tasks} if tasks else {}), **({"issue": issue} if issue is not None else {})}

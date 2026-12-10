@@ -232,6 +232,24 @@ def test_disproved_makes_nothing_and_closes_the_finding_with_the_reason(tmp_path
     assert closing(engine, ref) == {"reason": "run.py:38 already stops it"}
 
 
+def test_a_drop_without_a_reason_still_closes_the_finding(tmp_path):
+    engine, ref, last = run_with(tmp_path, ("drop", {}))
+    assert last == End("done") and engine.tracker.issues == {}
+    assert closing(engine, ref)["reason"]
+
+
+def test_a_confirmed_without_a_reason_makes_the_tasks_and_still_closes_the_finding(tmp_path):
+    triage = {key: value for key, value in TRIAGE.items() if key != "reason"}
+    engine, ref, last = run_with(tmp_path, investigate("standalone"), [("confirmed", triage)])
+    assert last == End("done") and list(engine.tracker.issues) == [100]
+    assert closing(engine, ref)["reason"] and closing(engine, ref)["tasks"] == [100]
+
+
+def test_an_investigate_without_an_outcome_is_refused_and_makes_nothing(tmp_path):
+    engine, ref, last = run_with(tmp_path, ("investigate", {"reason": "look"}), [("confirmed", TRIAGE)])
+    assert isinstance(last, Ask) and last.step == "outcome refused" and engine.tracker.issues == {}
+
+
 def test_investigate_runs_triage_and_confirmed_makes_the_tasks_at_the_chosen_place(tmp_path):
     engine, ref, last = run_with(tmp_path, investigate("standalone after epic"), [("confirmed", {**TRIAGE, "tasks": [{"title": "a", "body": "x"}, {"title": "b", "body": "y"}]})])
     assert [s["role"] for s in engine.agent.started] == ["orchestrator", "triage"]

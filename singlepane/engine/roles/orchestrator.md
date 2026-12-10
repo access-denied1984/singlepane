@@ -64,7 +64,7 @@ nothing else: whether it is looked into, and where the tasks of a confirmed one 
 ### What you are given
 - The finding, and the task it was seen in (its origin) when there is one; a finding entered by the command, a file or a label has none.
 - The blocks below it: `finding_overlap` (whether the finding's lines are among the lines the origin task's epic branch changes), `similar_tasks`
-  (open tasks that look the same), `epic_labels` (the labels of that epic) and `open_cards` (the epic's open cards).
+  (open tasks of the queue that look the same), `epic_labels` (the labels of that epic) and `open_cards` (the epic's open cards).
 
 ### Drop it
 Finish with `drop` and a `reason` when looking into it would be wasted:
