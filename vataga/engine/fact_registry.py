@@ -118,6 +118,7 @@ _live("epic_branch_ready", "bool", ports=("git.branch_head",), cost=Cost(1, _POL
 _live("earlier_members_pending", "bool", ports=("tracker.epic_tasks", "tracker.blockers"), cost=Cost(2, _POLL)) # works_on.py:92
 _live("labels", "list<string>", lambda facts: list(facts.subject.labels) if facts.subject is not None else [])      # the subject's labels: no request
 _live("sections", "list<string>", lambda facts: _sections(facts.subject.body if facts.subject is not None else ""))
+_live("scenario_tags", "list<string>", lambda facts: list(facts.scenario_tags))   # filled only while surfaces are chosen; empty elsewhere
 _live("members_open", "int", lambda facts: len(facts.members_open))
 _live("members", "string", lambda facts: facts.members_set,
       per=PerKind(now=per.PER["members"], recorded=per.PER["members"].recorded_value))

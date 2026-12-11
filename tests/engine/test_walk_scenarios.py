@@ -217,3 +217,9 @@ def test_description_under_an_own_feature_line_is_allowed():
 def test_no_then_error_names_the_line(body, features, where):
     sel = select(body, features, SUBJECT, LIVE)
     assert len(sel.errors) == 1 and sel.errors[0].startswith(where), sel.errors
+
+
+def test_scenario_tags_inherited():
+    text = "@web\nFeature: F\n  @x\n  Rule: R\n    @live @task-12\n    Scenario: s\n      Given g\n      Then t\n"
+    sel = select("", {"f.feature": text}, "@task-12", "@live")
+    assert [s.tags for s in sel.scenarios] == [("live", "task-12", "web", "x")]
