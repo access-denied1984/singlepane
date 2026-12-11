@@ -1319,7 +1319,10 @@ def live_check_text(ctx, role, folder=None):
 def read_live_instructions(ctx, name, key, folder=None):
     loaded = ctx.loaded
     if name.startswith("worktree:"):
-        root = Path(folder).resolve() if folder is not None else None
+        try:
+            root = Path(folder).resolve() if folder is not None else None
+        except (OSError, RuntimeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
         relative = Path(name[len("worktree:"):])
         if root is None or relative.is_absolute() or ".." in relative.parts:
             raise LiveCheckError(f"{key}: invalid worktree path")

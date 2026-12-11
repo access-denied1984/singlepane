@@ -92,6 +92,23 @@ def test_worktree_instruction_resolution_error_is_read_error(home, tmp_path, mon
         run.live_check_text(ctx, 'worker', work)
 
 
+@pytest.mark.parametrize('error', [RuntimeError, OSError])
+def test_worktree_root_resolution_error_is_read_error(home, tmp_path, monkeypatch, error):
+    ctx = context(home, tmp_path, instructions='worktree:guide.md')
+    work = tmp_path / 'work'
+    work.mkdir()
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path == work:
+            raise error('filesystem error')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+    with pytest.raises(run.LiveCheckError, match=r'live_check\.surfaces\.web\.instructions: cannot read'):
+        run.live_check_text(ctx, 'worker', work)
+
+
 def test_regular_instruction_symlink_loop_is_read_error(home, tmp_path):
     ctx = context(home, tmp_path, instructions='loop.md')
     (home.root / 'loop.md').symlink_to('loop.md')
