@@ -78,6 +78,10 @@
         "result_keep": {
           "type": "integer",
           "minimum": 10
+        },
+        "replica_batch": {
+          "type": "integer",
+          "minimum": 4096
         }
       }
     },

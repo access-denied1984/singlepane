@@ -3,7 +3,7 @@ import threading
 from dataclasses import replace
 
 from .. import settings
-from . import clock, keys, store
+from . import clock, keys, replica, store
 
 NOTIFY: dict[str, threading.Event] = {}     # a machine's poll waits on its event; `store.enqueue` sets it
 SEEN: dict[str, float] = {}                 # machine -> elapsed() at the receipt of its latest poll
@@ -90,4 +90,4 @@ def answer(state, loaded, machine, body, now, held_until) -> dict:
             "commands": [vars(command) for command in commands],
             "keys": sent, "keys_sha": keys.sha(sent),
             "tokens": sorted(one.token_sha256 for one in store.machines(state).values()),
-            "acks": {"journal": {}, "readings": None}, "ledger": {}}
+            "acks": {"journal": replica.append(state, machine.name, body.get("journal")), "readings": None}, "ledger": {}}
