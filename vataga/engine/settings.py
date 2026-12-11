@@ -34,6 +34,10 @@ SHIPPED, REPOSITORY, FLEET, MACHINE = "shipped", "repository", "fleet", "machine
 END = "end"
 HANDED = "new"            # the value of `repositories.<name>.engine` that hands a repository over
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
+# The parser below also checks the syntax of bracketed IP addresses.
+URL_PORT = r"0*(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+HUB_URL_PATTERN = (r"^(?:|https://(?:[A-Za-z0-9._~-]+|\[[0-9A-Fa-f:.]+\])(?::" + URL_PORT
+                   + r")?(?:[/?][^\s#]*)?|http://(?:localhost|127\.0\.0\.1):" + URL_PORT + r"(?:[/?][^\s#]*)?)$")
 
 
 class SettingsError(Exception):
@@ -671,7 +675,7 @@ def flatten(table, spec, layer, file, path="", out=None, segments=None, at=()):
             if not why and here == "hub.url" and value:
                 try:
                     url = urlsplit(value)
-                    valid = bool(url.hostname) and not url.username and not url.password and not url.fragment
+                    valid = bool(re.fullmatch(HUB_URL_PATTERN, value)) and bool(url.hostname) and not url.username and not url.password and not url.fragment
                     valid = valid and (url.scheme == "https" or (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1") and url.port is not None and 0 < url.port <= 65535))
                     if url.port is not None and not 0 < url.port <= 65535:
                         valid = False
@@ -693,6 +697,8 @@ def schema():
     """The JSON Schema of one layer file, derived from `SPEC` (`settings.schema.json` is this, written out)."""
     def leaf(item):
         found = leaf_type(item)
+        if item is SPEC.keys["hub"].keys["url"]:
+            found["pattern"] = HUB_URL_PATTERN
         return {**found, "description": item.description} if item.description else found
 
     def leaf_type(item):

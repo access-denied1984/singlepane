@@ -1,6 +1,7 @@
 import socket
 
 import pytest
+import jsonschema
 
 from vataga import shipped
 from vataga.engine import settings
@@ -25,8 +26,11 @@ def test_own_classification(path, own):
 
 
 def test_runner_refuses_fleet_key_in_own_file(tmp_path):
-    with pytest.raises(settings.SettingsError, match="decided by the hub"):
+    with pytest.raises(settings.SettingsError) as error:
         load(tmp_path, '[hub]\nurl="https://alpha"\n[queue]\norder=[]')
+    assert str(error.value) == f"{tmp_path / 'engine.toml'}: queue.order is decided by the hub (https://alpha); remove it from this file"
+    assert error.value.path == "queue.order"
+    assert error.value.key == "queue.order"
 
 
 def test_runner_layers_order(tmp_path):
@@ -61,6 +65,17 @@ def test_fleet_file_with_own_key_refused(tmp_path):
         load(tmp_path, '[hub]\nurl="https://alpha"')
 
 
+def test_hub_repository_file_with_own_key_refused(tmp_path):
+    file = tmp_path / "fleet" / "owner" / "app.toml"
+    file.parent.mkdir(parents=True)
+    file.write_text('[queue]\nparallel=4')
+    with pytest.raises(settings.SettingsError) as error:
+        load(tmp_path, '[hub]\nurl="https://alpha"', "owner/app")
+    assert str(error.value) == f"{file}: queue.parallel is this machine's own key; the hub may not send it"
+    assert error.value.path == "queue.parallel"
+    assert error.value.key == "queue.parallel"
+
+
 @pytest.mark.parametrize("name,valid", [("alpha", True), ("a" * 32, True), ("", True), ("Alpha", False), ("-alpha", False), ("a" * 33, False), ("a_b", False)])
 def test_machine_name_pattern(tmp_path, name, valid):
     if valid:
@@ -76,13 +91,19 @@ def test_machine_name_defaults_to_host(tmp_path, monkeypatch):
     assert settings.machine_name(load(tmp_path, '[machine]\nname="beta"')) == "beta"
 
 
-@pytest.mark.parametrize("url,valid", [("", True), ("https://alpha", True), ("http://localhost:1234", True), ("http://127.0.0.1:1234", True), ("http://alpha:1234", False), ("http://localhost", False), ("ftp://alpha", False), ("https://", False)])
+@pytest.mark.parametrize("url,valid", [("", True), ("https://alpha", True), ("http://localhost:1234", True), ("http://127.0.0.1:1234", True), ("http://alpha:1234", False), ("http://localhost", False), ("ftp://alpha", False), ("https://", False), ("https://alpha beta", False), ("https://alpha/path with space", False)])
 def test_hub_url_scheme(tmp_path, url, valid):
     if valid:
         load(tmp_path, f'[hub]\nurl="{url}"')
     else:
         with pytest.raises(settings.SettingsError):
             load(tmp_path, f'[hub]\nurl="{url}"')
+
+
+@pytest.mark.parametrize("url,valid", [("", True), ("https://alpha", True), ("https://alpha:443/path", True), ("http://localhost:1234", True), ("http://127.0.0.1:65535", True), ("http://alpha:1234", False), ("http://localhost", False), ("http://localhost:0", False), ("http://localhost:65536", False), ("https://alpha:65536", False), ("https://alpha beta", False), ("https://", False)])
+def test_schema_validates_hub_url(url, valid):
+    validator = jsonschema.Draft202012Validator(settings.schema())
+    assert validator.is_valid({"hub": {"url": url}}) is valid
 
 
 def test_token_file_relative_to_machine_folder(tmp_path):
