@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from .. import api, settings
@@ -70,7 +71,11 @@ def poll(server, query, headers, body):
         return 400, {"error": "expected a poll body of the machine that sends it"}
     held = term_of(server.state)
     sent = given.get("term")
-    if isinstance(sent, list) and len(sent) == 2 and held is not None and tuple(sent) > held[0]:
+    if sent is not None and not (isinstance(sent, list) and len(sent) == 2 and type(sent[0]) is int and isinstance(sent[1], str)):
+        return 400, {"error": "term is [number, name]"}
+    if any(given.get(key) is not None and type(given[key]) is not int for key in ("slots_free", "slots_total")):
+        return 400, {"error": "slots_free and slots_total are integers"}
+    if sent is not None and held is not None and tuple(sent) > held[0]:
         return 409, {"term": list(held[0]), "hub_url": held[1]}
     now = moment(server)
     channel.record(server.state, server.loaded, machine, given.get("results"))
@@ -158,9 +163,12 @@ def ensure_self(loaded, state):
             handle.write(token + "\n")
         os.chmod(file, 0o600)
     name, digest = settings.machine_name(loaded), hashed(token)
+    from ..daemon import Checkout
     row = store.machines(state).get(name)
-    if row is None or not row.hub or row.token_sha256 != digest:
-        store.save_machine(state, store.Machine(name, digest, row.joined_at if row else store.now_text(), row.last_seen if row else None, hub=True))
+    commit, version = Checkout().head() or "", api.version()
+    if row is None or not row.hub or (row.token_sha256, row.commit, row.version) != (digest, commit, version):
+        store.save_machine(state, replace(row, token_sha256=digest, commit=commit, version=version, hub=True) if row else
+                           store.Machine(name, digest, store.now_text(), None, hub=True, commit=commit, version=version))
 
 
 HUB_ROUTES.update({("POST", "/api/hub/join"): join, ("POST", "/api/hub/poll"): poll, ("POST", "/api/hub/result"): result})
