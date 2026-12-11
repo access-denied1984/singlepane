@@ -49,9 +49,9 @@ class RoutedAgent:
     def home(self, handle):
         return Path(self.state) / handle if self.state else processes.STATE / handle
 
-    def start(self, role, model, folder, prompt, effort="medium", handle=None, env=None):
+    def start(self, role, model, folder, prompt, effort="medium", handle=None, env=None, tools=()):
         name = adapter_name(self.loaded, model.partition(":")[0])
-        return self.adapter(name).start(role, model, folder, prompt, effort, handle, env)
+        return self.adapter(name).start(role, model, folder, prompt, effort, handle, env, **({"tools": tuple(tools)} if tools else {}))
 
     def of(self, handle):
         try:

@@ -343,11 +343,11 @@ def plan(role, loaded, now_, state=None, stored=None):
     return model_rules.evaluate(loaded, role, loaded.value(f"roles.{role}.models", []), env, state)
 
 
-def status(role, loaded, now_, readers=None, state=None, stored=None, edited=None):
+def status(role, loaded, now_, readers=None, state=None, stored=None, edited=None, lacks=None):
     """A `Verdict` for each model of `role` (after its model rules), in order. Each provider is read once; with a `state`, each
     subscription's reading is recorded there (`record_reading`), and a recorded one younger than `report.reading_reuse` seconds
     is taken instead of running its reader (`cached_reading`). With `stored` (`stored_readings`) no reader runs. `edited` is a
-    result of `plan`; None: it is computed here."""
+    result of `plan`; None: it is computed here. A model with `lacks(model)` not None is closed with that reason, its provider unread."""
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
     if edited is None:
@@ -362,6 +362,9 @@ def status(role, loaded, now_, readers=None, state=None, stored=None, edited=Non
         if model in banned:
             found.append(Verdict(model, False, "banned"))
             continue
+        if lacks is not None and (reason := lacks(model)) is not None:
+            found.append(Verdict(model, False, reason))
+            continue
         kind = loaded.value(f"providers.{provider}.kind")
         if kind is None:
             raise SettingsError(f"no provider {provider!r} in the settings (known: {', '.join(loaded.names('providers'))})")
@@ -369,13 +372,13 @@ def status(role, loaded, now_, readers=None, state=None, stored=None, edited=Non
     return found
 
 
-def choose(role, loaded, now_, readers=None, state=None, stored=None, edited=None):
+def choose(role, loaded, now_, readers=None, state=None, stored=None, edited=None, lacks=None):
     """`Pick(model)` of the first open model of `role` (after its model rules), else `Wait` until the earliest reopening."""
     if role not in loaded.names("roles"):
         raise SettingsError(f"no role {role!r} in the settings (known: {', '.join(loaded.names('roles'))})")
     if edited is None:
         edited = plan(role, loaded, now_, state, stored)
-    verdicts = status(role, loaded, now_, readers, state, stored, edited)
+    verdicts = status(role, loaded, now_, readers, state, stored, edited, lacks)
     for verdict in verdicts:
         if verdict.open:
             return Pick(verdict.model, edited.matched, edited.commits)

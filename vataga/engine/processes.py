@@ -24,6 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import tools
 from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentError, AgentResult
 
 SELF_CGROUP, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
@@ -357,15 +358,35 @@ def read_verdict(path):
     return raw["verdict"], data
 
 
-def command_words(command, words, args=""):
-    """The argv of `command` (one argument per word) with `words` replaced in each; the argument `{sandbox_args}` is `args`, split."""
+def command_words(command, words, args="", tool_args=()):
+    """The argv of `command` (one argument per word) with `words` replaced in each; the argument `{sandbox_args}` is `args`, split,
+    and `{tool_args}` is `tool_args` (each word with `{folder}`, `{run_dir}`, `{secrets_file}` replaced as plain text, never formatted)."""
     argv = []
     for word in shlex.split(command):
         if word == "{sandbox_args}":
             argv.extend(shlex.split(args))
+        elif word == "{tool_args}":
+            argv.extend(tool_args)
         else:
             argv.append(word.format(**words, permission_mode=args, sandbox_args=args))
     return argv
+
+
+SECRETS_FILE = "browser.secrets"       # `{secrets_file}`: NAME=value lines of the run's `env`, in its home, deleted by `scrub`
+
+
+def replaced(word, words):
+    """`word` with each key of `words` replaced by its value as plain text (the word may hold JSON braces)."""
+    for key, value in words.items():
+        word = word.replace(key, value)
+    return word
+
+
+def write_secrets(path, env):
+    """`path` (mode 0600) with a `NAME=value` line for each of `env`."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as out:
+        out.write("".join(f"{name}={value}\n" for name, value in env.items()))
 
 
 def task_tmpdir(folder):
@@ -378,10 +399,12 @@ def task_tmpdir(folder):
 class ProcessAgent:
     def __init__(self, command, session_of, usage_of=lambda lines: None, state=None, models=None, env=None, write_args="", read_args="",
                  writes_code=lambda role: False, context=lambda provider: {}, launch_wait=LAUNCH_WAIT, launch_grace=LAUNCH_GRACE,
-                 clock=time.time, stop_grace=STOP_GRACE):
+                 clock=time.time, stop_grace=STOP_GRACE, tool_args=None):
         """`command`: the command line as settings data. `session_of(lines)`: the session id of the agent's output lines, or
         None. `usage_of(lines)`: the token usage of those lines (the five counts), or None. `models`: the settings' model name -> the CLI's name. `env`: variables (templates) added to the environment.
-        `writes_code(role)` picks `write_args` or `read_args`; `context(provider)`: the words the provider's settings add."""
+        `writes_code(role)` picks `write_args` or `read_args`; `context(provider)`: the words the provider's settings add.
+        `tool_args(tools)`: the unreplaced argument words of those tools for `{tool_args}` of `command` (None: tools are not supported)."""
+        self.tool_args = tool_args
         self.command, self.session_of, self.usage_of = command, session_of, usage_of
         self.models, self.env = models or {}, env or {}
         self.write_args, self.read_args = write_args, read_args
@@ -390,20 +413,27 @@ class ProcessAgent:
         self.launch_wait, self.launch_grace, self.clock, self.stop_grace = launch_wait, launch_grace, clock, stop_grace
         self.children = {}      # the processes this engine started: reaped on poll, so a finished one is no zombie
 
-    def start(self, role, model, folder, prompt, effort="medium", handle=None, env=None):
+    def start(self, role, model, folder, prompt, effort="medium", handle=None, env=None, tools=()):
         provider, _, name = model.partition(":")
         folder = str(Path(folder).resolve())
         words = {"provider": provider, "model": self.models.get(name, name), "folder": folder, "prompt": prompt,
                  "role": role, "effort": effort, **self.context(provider)}
         args = self.write_args if self.writes_code(role) else self.read_args
-        argv = command_words(self.command, words, args)
-        added = {key: value.format(**words) for key, value in self.env.items()}
-        (Path(folder) / RESULT_FILE).unlink(missing_ok=True)    # an old file is no answer to this run
         handle = handle or uuid.uuid4().hex
         home = self.state / handle
+        tools = list(tools)
+        if tools and (self.tool_args is None or "{tool_args}" not in shlex.split(self.command)):
+            raise AgentError("tools not supported")
+        tool_words = [replaced(word, {"{folder}": folder, "{run_dir}": str(home), "{secrets_file}": str(home / SECRETS_FILE)})
+                      for word in (self.tool_args(tools) if tools else [])]
+        argv = command_words(self.command, words, args, tool_words)
+        added = {key: value.format(**words) for key, value in self.env.items()}
+        (Path(folder) / RESULT_FILE).unlink(missing_ok=True)    # an old file is no answer to this run
         home.mkdir(parents=True)               # FileExistsError: the handle is used
         if env:
             write_hidden(home, env)            # what the role was given, as hashes: its result is checked against them
+        if any(str(home / SECRETS_FILE) in word for word in tool_words):
+            write_secrets(home / SECRETS_FILE, env or {})      # before the process; `scrub` deletes it
         info = {"pid": None, "started": None, "folder": folder, "role": role, "model": model,
                 **new_launch(self.launch_wait, self.launch_grace, self.clock)}
         write_json(home / "agent.json", info)     # before the process: a start cut off here is a lost agent, not a second one
@@ -515,6 +545,7 @@ class ProcessAgent:
         verified = bool(values) and hidden_covered(home, values)
         for path in (home / "out.jsonl", home / "err.txt", home / "result.json", Path(info["folder"]) / RESULT_FILE):
             scrub_file(path, values if verified else None)
+        (home / SECRETS_FILE).unlink(missing_ok=True)
         (home / self.SCRUBBED).touch()
         return True
 
@@ -567,4 +598,5 @@ def from_settings(loaded, name, session_of, usage_of=lambda lines: None, state=N
                         writes_code=lambda role: bool(loaded.value(f"roles.{role}.writes_code", False)),
                         context=provider_words, launch_wait=loaded.value("daemon.launch_wait", LAUNCH_WAIT),
                         launch_grace=loaded.value("daemon.launch_grace", LAUNCH_GRACE),
-                        stop_grace=loaded.value("daemon.stop_grace", STOP_GRACE))
+                        stop_grace=loaded.value("daemon.stop_grace", STOP_GRACE),
+                        tool_args=lambda wanted: tools.args(loaded, name, wanted))
