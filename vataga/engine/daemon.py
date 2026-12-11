@@ -319,6 +319,7 @@ class Daemon:
         self.cache, self.discovered = {}, count()
         self.orphaned = orphans.expired(folder(state), self.loaded.value("daemon.orphan_grace"), self.clock)    # the last daemon was gone longer than the grace (read before this one writes its heartbeat)
         self.orphans_todo = None        # reference -> the handles found at the first watch that are still to be stopped (None: not looked yet)
+        self.orphans_pending = {}      # references from the first watch awaiting a local orphan scan
         self.leftovers_done = False     # the folders left unscrubbed by a crash are scrubbed once, at the first watch
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
@@ -1042,17 +1043,22 @@ class Daemon:
             return
         if self.orphans_todo is None:
             self.orphans_todo = {}
-            for reference, known in list(self.known.items()):
-                if not self.fleet.here(reference):
-                    continue
-                engine = self.engine(known.repository)
-                if known.ended or reference in self.busy or engine is None:
-                    continue
-                try:
-                    if handles := inbox.orphaned_handles(engine, known.ref):
-                        self.orphans_todo[reference] = handles
-                except Exception as error:
-                    self.log(f"engine: reading the runs of {reference}: {error}")
+            self.orphans_pending = dict.fromkeys(self.known)
+        for reference in list(self.orphans_pending):
+            if not self.fleet.here(reference):
+                continue
+            del self.orphans_pending[reference]
+            known = self.known.get(reference)
+            if known is None:
+                continue
+            engine = self.engine(known.repository)
+            if known.ended or reference in self.busy or engine is None:
+                continue
+            try:
+                if handles := inbox.orphaned_handles(engine, known.ref):
+                    self.orphans_todo[reference] = handles
+            except Exception as error:
+                self.log(f"engine: reading the runs of {reference}: {error}")
         for reference, handles in list(self.orphans_todo.items()):
             if not self.fleet.here(reference):
                 continue

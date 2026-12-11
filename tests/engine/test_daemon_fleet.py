@@ -33,12 +33,18 @@ def test_solo_is_default(machine):
 
 def test_elsewhere_sends_and_takes_no_slot(machine):
     from vataga.engine.fleet.ports import Elsewhere, Here
-    fleet = FakeFleet(Elsewhere('beta'))
+    fleet = FakeFleet(Here())
     found = machine.daemon(fleet=fleet)
     machine.tracker.add(1)
     found.tick()
-    assert fleet.sent == [('demo#1', Elsewhere('beta'))]
-    assert not found.busy and 'demo#1' not in found.woken and machine.calls == []
+    assert machine.calls == [1] and found.free_slots() == 0
+    fleet.placement = Elsewhere('beta')
+    machine.tracker.add(2)
+    found.polled_at.clear()
+    found.next_poll = 0
+    found.tick()
+    assert fleet.sent == [('demo#2', Elsewhere('beta'))]
+    assert 'demo#2' not in found.busy and 'demo#2' not in found.woken and machine.calls == [1]
 
 
 def test_hold_keeps_task_woken_and_logs_once(machine):
@@ -135,3 +141,35 @@ def test_scrub_waits_for_a_local_reference(machine):
     fleet.remote = False
     found.scrub_leftovers()
     assert machine.agent.scrubs == [('left-over', None)]
+
+
+def test_orphan_scan_waits_until_remote_task_is_local(machine):
+    fleet = FakeFleet(remote=True)
+    found = machine.daemon(fleet=fleet)
+    found.orphaned = True
+    ref = Ref(REPOSITORY, 'task', '1', '')
+    found.add(ref, 'test')
+    machine.journal(1).append({'started': 'worker', 'handle': 'old', 'source': 'engine'})
+    found.stop_orphans()
+    assert not any('stopping' in entry for entry in machine.journal(1).read())
+    fleet.remote = False
+    found.stop_orphans()
+    assert any(entry.get('reason') == 'daemon gone' and entry.get('stopping')
+               for entry in machine.journal(1).read())
+
+
+def test_serve_starts_and_stops_fleet_around_loop(machine, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    fleet = FakeFleet()
+    found = machine.daemon(fleet=fleet, pool=ThreadPoolExecutor())
+    stop = Event()
+    monkeypatch.setattr('vataga.engine.daemon.api.Server', lambda *a, **kw: SimpleNamespace(start=lambda: None, stop=lambda: None))
+    monkeypatch.setattr(found, 'reconcile_funnel', lambda: None)
+    def tick():
+        fleet.calls.append(('loop',))
+        stop.set()
+        found.kick.set()
+    monkeypatch.setattr(found, 'tick', tick)
+    found.serve(stop)
+    assert fleet.calls == [('start',), ('loop',), ('stop',)]
