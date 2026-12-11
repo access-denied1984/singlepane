@@ -319,7 +319,6 @@ class Daemon:
         self.cache, self.discovered = {}, count()
         self.orphaned = orphans.expired(folder(state), self.loaded.value("daemon.orphan_grace"), self.clock)    # the last daemon was gone longer than the grace (read before this one writes its heartbeat)
         self.orphans_todo = None        # reference -> the handles found at the first watch that are still to be stopped (None: not looked yet)
-        self.orphans_pending = {}      # references from the first watch awaiting a local orphan scan
         self.leftovers_done = False     # the folders left unscrubbed by a crash are scrubbed once, at the first watch
         self.handles = {}               # reference -> (the journal file's stamp, the handles of its unfinished steps): the watch reads a journal again only when it changed
         self.sequence = {}
@@ -1044,22 +1043,17 @@ class Daemon:
             return
         if self.orphans_todo is None:
             self.orphans_todo = {}
-            self.orphans_pending = dict.fromkeys(self.known)
-        for reference in list(self.orphans_pending):
-            if not self.fleet.here(reference):
-                continue
-            del self.orphans_pending[reference]
-            known = self.known.get(reference)
-            if known is None:
-                continue
-            engine = self.engine(known.repository)
-            if known.ended or reference in self.busy or engine is None:
-                continue
-            try:
-                if handles := inbox.orphaned_handles(engine, known.ref):
-                    self.orphans_todo[reference] = handles
-            except Exception as error:
-                self.log(f"engine: reading the runs of {reference}: {error}")
+            for reference, known in list(self.known.items()):
+                if not self.fleet.here(reference):
+                    continue
+                engine = self.engine(known.repository)
+                if known.ended or reference in self.busy or engine is None:
+                    continue
+                try:
+                    if handles := inbox.orphaned_handles(engine, known.ref):
+                        self.orphans_todo[reference] = handles
+                except Exception as error:
+                    self.log(f"engine: reading the runs of {reference}: {error}")
         for reference, handles in list(self.orphans_todo.items()):
             if not self.fleet.here(reference):
                 continue
@@ -1080,18 +1074,12 @@ class Daemon:
         (a daemon that died between the run's end and its scrub) are scrubbed; their values cannot be verified, so the files are deleted."""
         if self.leftovers_done or not self.known:
             return
-        engines = {id(e.agent): e for known in self.known.values()
-                   if (e := self.engine(known.repository)) is not None}
-        if not engines:
-            return
-        # Local journals can contain unfinished runs even when discovery is disabled or a task moved elsewhere.
-        try:
-            keep = {h for repository, name in Journal.all(self.state)
-                    for h in handles_of(Journal(repository, name, self.state).read())}
-        except Exception as error:      # unknown handles must remain safe until every journal can be read
-            self.log(f"engine: reading journals for leftover cleanup: {error}")
-            return
         self.leftovers_done = True
+        engines = {id(e.agent): e for reference, known in self.known.items()
+                   if self.fleet.here(reference) and (e := self.engine(known.repository)) is not None}
+        keep = {h for reference, known in self.known.items()
+                if self.fleet.here(reference) and (e := self.engine(known.repository)) is not None
+                for h in self.handles_in(e, reference, known.ref)}
         for engine in engines.values():
             pending = getattr(engine.agent, "pending_scrubs", None)
             for handle in pending() if pending else ():

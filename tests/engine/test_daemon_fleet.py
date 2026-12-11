@@ -97,24 +97,6 @@ def test_hook_respects_discovery_permission_and_wakes_known_task(machine, monkey
     assert ref.text() in found.woken
 
 
-def test_scrub_retries_after_corrupt_unknown_journal(machine):
-    found = machine.daemon()
-    found.add(Ref(REPOSITORY, 'task', '1', ''), 'test')
-    journal = Journal('owner/app', '2', machine.state)
-    journal.path.parent.mkdir(parents=True)
-    journal.path.write_text('corrupt\n')
-    machine.agent.pending = ['protected', 'left-over']
-
-    found.scrub_leftovers()
-    assert machine.agent.scrubs == []
-    assert not found.leftovers_done
-
-    journal.path.unlink()
-    journal.append({'started': 'worker', 'handle': 'protected', 'source': 'engine'})
-    found.scrub_leftovers()
-    assert machine.agent.scrubs == [('left-over', None)]
-
-
 def test_read_only_journal_for_remote(machine, tmp_path, monkeypatch):
     from vataga.engine.fleet.ports import Elsewhere
     from vataga.engine.journal import ReplicaWrite
@@ -161,61 +143,17 @@ def test_remote_agent_is_not_woken_after_placement_changes(machine):
     assert ref.text() not in found.woken
 
 
-def test_scrub_remote_reference_preserves_its_local_unfinished_handle(machine):
-    fleet = FakeFleet(remote=True)
-    found = machine.daemon(fleet=fleet)
-    ref = Ref(REPOSITORY, 'task', '1', '')
-    found.add(ref, 'test')
-    machine.journal(1).append({'started': 'worker', 'handle': 'protected', 'source': 'engine'})
-    machine.agent.pending = ['protected', 'left-over']
-    found.scrub_leftovers()
-    assert machine.agent.scrubs == [('left-over', None)]
-
-
-def test_scrub_cleans_leftovers_with_mixed_placement(machine, tmp_path):
-    fleet = FakeFleet()
-    fleet.here = lambda reference: reference != 'demo#2'
-    fleet.root_of = lambda reference: tmp_path / 'replica' if reference == 'demo#2' else None
-    found = machine.daemon(fleet=fleet)
-    for number in ('1', '2'):
-        found.add(Ref(REPOSITORY, 'task', number, ''), 'test')
-    machine.journal(2).append({'started': 'worker', 'handle': 'remote-run', 'source': 'engine'})
-    machine.agent.pending = ['remote-run', 'left-over']
-
-    found.scrub_leftovers()
-    assert machine.agent.scrubs == [('left-over', None)]
-    assert not (tmp_path / 'replica').exists()
-
-
-def test_scrub_preserves_unknown_local_journal_without_discovery(machine):
-    from vataga.engine.agent import FINISHED
-    fleet = FakeFleet(discovery=False)
-    found = machine.daemon(fleet=fleet)
-    machine.tracker.add(1)
-    found.add(Ref(REPOSITORY, 'task', '1', ''), 'test')
-    machine.journal(2).append({'started': 'worker', 'handle': 'finished-run', 'source': 'engine'})
-    machine.agent.state['finished-run'] = FINISHED
-    machine.agent.pending = ['finished-run', 'left-over']
-
-    found.poll_repository(REPOSITORY, found.engine(REPOSITORY))
-    assert 'demo#2' not in found.known
-    found.scrub_leftovers()
-    assert machine.agent.scrubs == [('left-over', None)]
-
-
-def test_orphan_scan_waits_until_remote_task_is_local(machine):
+def test_not_here_is_not_orphan_scanned_or_scrubbed(machine):
     fleet = FakeFleet(remote=True)
     found = machine.daemon(fleet=fleet)
     found.orphaned = True
-    ref = Ref(REPOSITORY, 'task', '1', '')
-    found.add(ref, 'test')
+    found.add(Ref(REPOSITORY, 'task', '1', ''), 'test')
     machine.journal(1).append({'started': 'worker', 'handle': 'old', 'source': 'engine'})
+    machine.agent.pending = ['left-over']
     found.stop_orphans()
+    found.scrub_leftovers()
     assert not any('stopping' in entry for entry in machine.journal(1).read())
-    fleet.remote = False
-    found.stop_orphans()
-    assert any(entry.get('reason') == 'daemon gone' and entry.get('stopping')
-               for entry in machine.journal(1).read())
+    assert machine.agent.scrubs == []
 
 
 def test_serve_starts_and_stops_fleet_around_loop(machine, monkeypatch):
