@@ -319,9 +319,11 @@ class Runner:
             self.answers.put(("answer", answer))
             daemon.kick.set()
             self.drained.wait(self.loaded.value("hub.poll_wait"))
-            if self.waiting:
-                self.fresh.wait(self.loaded.value("hub.retry_wait"))
-                self.fresh.clear()
+            # The hub's long-poll wait is independent of our timeout and lease TTL.
+            # Poll immediately at the hub, and pace heartbeats locally instead.
+            delay = min(self.loaded.value("hub.poll_wait"), self.loaded.value("hub.lease_ttl") / 2)
+            self.fresh.wait(delay)
+            self.fresh.clear()
 
     def token(self):
         path = settings.path_of(self.loaded, "hub.token_file", self.machine_file)
@@ -343,7 +345,7 @@ class Runner:
             sent = list(self.results)
             body = {**self.snapshot, "machine": self.name, "sent_at": datetime.now(timezone.utc).isoformat(),
                     "commits_ahead": {}, "readings": [], "journal": [], "results": sent,
-                    "wait": not sent and not self.waiting}
+                    "wait": False}
         began = clock.elapsed()
         request = urllib.request.Request(loaded.value("hub.url").rstrip("/") + "/api/hub/poll", data=json.dumps(body).encode("utf-8"),
                                          method="POST", headers={"Authorization": f"Machine {token}", "Content-Type": "application/json"})

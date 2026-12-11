@@ -27,6 +27,7 @@ class FakeHub:
         self.polls, self.commands, self.status, self.keys, self.term = [], [], 200, {"": BASE}, [3, "alpha"]
         self.times = []
         self.delay = 0.05
+        self.delay_all = False
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -42,7 +43,7 @@ class FakeHub:
                     self.end_headers()
                     return
                 commands, hub.commands = hub.commands, []
-                if not commands and body.get("wait"):
+                if hub.delay_all or (not commands and body.get("wait")):
                     time.sleep(hub.delay)
                 found = {"term": hub.term, "hub_url": hub.url, "hub_commit": "c0", "commands": commands, "keys": hub.keys,
                          "keys_sha": keys.sha(hub.keys), "tokens": [], "acks": {"journal": {}, "readings": None}, "ledger": {}}
@@ -150,7 +151,7 @@ def test_heartbeat_capabilities(world, hub):
     until(daemon, lambda: hub.polls)
     headers, body = hub.polls[0]
     assert headers["Authorization"] == f"Machine {TOKEN}"
-    assert body["machine"] == "beta" and body["sent_at"] and body["wait"] is True
+    assert body["machine"] == "beta" and body["sent_at"] and body["wait"] is False
     assert (body["slots_free"], body["slots_total"], body["leases"], body["begun"]) == (1, 1, [], [])
     assert body["capabilities"]["repositories"] == [REPOSITORY] and "claude" in body["capabilities"]["agents"]
     assert {"version", "commit", "api_url", "listen_url", "running", "results"} <= set(body)
@@ -442,6 +443,23 @@ def test_long_poll_outlasts_runner_wait_settings(world, hub):
     assert answer["term"] == [3, "alpha"]
 
 
+def test_large_hub_wait_keeps_shared_lease_alive(world, hub, ticking, monkeypatch):
+    daemon = world.daemon()
+    reference = lease(world, daemon)
+    fleet = daemon.fleet
+    original = fleet.loaded.value
+    monkeypatch.setattr(fleet.loaded, "value", lambda path: {"hub.request_timeout": 1, "hub.lease_ttl": 10}.get(path, original(path)))
+    hub.delay = 30  # The hub's independent poll wait exceeds both timeout and lease TTL.
+    fleet.start(daemon)
+    until(daemon, lambda: fleet.sent is not None, seconds=3)
+    assert fleet.place(daemon, reference, True) == Here()
+    first = fleet.sent
+    ticking.at += 6
+    until(daemon, lambda: fleet.sent != first, seconds=3)
+    assert fleet.place(daemon, reference, True) == Here()
+    assert hub.times[1] - hub.times[0] >= 0.5
+
+
 def test_heartbeat_reports_local_checks(world, hub):
     from datetime import datetime, timezone
     from types import SimpleNamespace
@@ -463,6 +481,7 @@ def test_silent_poll_times_out_and_retries(world, hub, monkeypatch):
     original = fleet.loaded.value
     monkeypatch.setattr(fleet.loaded, "value", lambda path: 1 if path == "hub.request_timeout" else original(path))
     hub.delay = 4
+    hub.delay_all = True
     fleet.start(daemon)
     end = time.monotonic() + 3.5
     while len(hub.polls) < 2 and time.monotonic() < end:
