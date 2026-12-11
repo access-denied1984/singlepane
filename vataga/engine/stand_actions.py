@@ -1,5 +1,6 @@
 """Selection and acquisition of stands for a live-check role."""
 from pathlib import Path
+from hashlib import sha256
 
 from . import journal, providers, rounds, settings_view, stands, surfaces, tools, walk
 from .per import PER, recorded_value
@@ -32,6 +33,22 @@ def mask(ctx, role):
     return hide
 
 
+def surface_id(name):
+    return int.from_bytes(sha256(name.encode()).digest(), "big")
+
+
+def finish(ctx, data, claims, hide):
+    from . import run
+    where = stands.folder(ctx.loaded)
+    for claim in claims:
+        if ctx.loaded.value(f"stands.{claim.stand}.up"):
+            return run.Done("failed", hide({**data, "failed": [], "reason": "stand commands arrive with #765"}))
+        stands.update(where, claim.stand, claim.slot, state="held")
+        outputs = ctx.loaded.table(f"stands.{claim.stand}.outputs")
+        data["stands"].append({"stand": claim.stand, "slot": claim.slot, "outputs": outputs})
+    return run.Done("ok", hide(data))
+
+
 def up_run(ctx, step):
     from . import run
     role = ctx.args['role']
@@ -59,7 +76,8 @@ def up_run(ctx, step):
         return done('no scenario', {'errors': [hide(e) for e in errors]})
     check = walk.record(selection, hide)
     chosen, reasons = surfaces.choose(ctx, selection)
-    data = {'surfaces': [s.name for s in chosen], 'check': check, 'stands': [], 'unavailable': []}
+    names_chosen = [s.name for s in chosen]
+    data = {'surfaces': [surface_id(name) if hide(name) != name else name for name in names_chosen], 'check': check, 'stands': [], 'unavailable': []}
     if not chosen:
         return done('none', {**data, **({'reasons': [hide(r) for r in reasons]} if reasons else {})})
     general = {**ctx.loaded.table('repository_defaults.live_check.env'),
@@ -67,7 +85,7 @@ def up_run(ctx, step):
     conflicts = surfaces.env_conflicts(chosen, general)
     if conflicts:
         return done('failed', {**data, 'failed': [], 'reason': 'conflicting live-check variables: ' + ', '.join(conflicts)})
-    needed = tools.needed(ctx.loaded, role, data['surfaces'], repository)
+    needed = tools.needed(ctx.loaded, role, names_chosen, repository)
     now = ctx.engine.now()
     stamp = now.timestamp() if hasattr(now, "timestamp") else now
     choice = tools.pick(ctx.engine, role, needed, stamp)
@@ -111,18 +129,23 @@ def up_run(ctx, step):
              if fact != 'head' and not PER[fact].at_end and PER[fact].applies(ctx.facts)}
     ctx.journal.append(hide({'started': step, 'handle': None, 'runs': 'command',
                         'stands': [{'stand': c.stand, 'slot': c.slot} for c in claims],
+                        'claim_ids': [{'id': surface_id(c.stand), 'slot': c.slot} for c in claims],
                         'surfaces': data['surfaces'], 'check': check, 'folder': str(folder),
                         'head': ctx.facts.head, 'source': 'engine', **run.marks(ctx, step),
                         **({'per': bound} if bound else {})}))
-    for claim in claims:
-        if ctx.loaded.value(f'stands.{claim.stand}.up'):
-            return done('failed', {**data, 'failed': [], 'reason': 'stand commands arrive with #765'})
-        stands.update(where, claim.stand, claim.slot, state='held')
-        outputs = ctx.loaded.table(f'stands.{claim.stand}.outputs')
-        data['stands'].append({'stand': claim.stand, 'slot': claim.slot,
-                               'outputs': {key: hide(value) for key, value in outputs.items()}})
-    return done('ok', data)
+    return finish(ctx, data, claims, hide)
 
 
 def up_recover(ctx, step, started):
-    return None
+    from . import run
+    record = next((entry for entry in reversed(started) if "check" in entry and "surfaces" in entry), None)
+    if record is None:
+        return None
+    owner = (ctx.engine.repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
+    claims = stands.claims_of(stands.folder(ctx.loaded), owner)
+    data = {"surfaces": record["surfaces"], "check": record["check"], "stands": [], "unavailable": []}
+    expected = record.get("claim_ids")
+    actual = sorted((surface_id(c.stand), c.slot) for c in claims)
+    if expected is None or actual != sorted((item["id"], item["slot"]) for item in expected):
+        return run.Done("failed", mask(ctx, ctx.args["role"])({**data, "failed": [], "reason": "stand claims changed during recovery"}))
+    return finish(ctx, data, claims, mask(ctx, ctx.args["role"]))

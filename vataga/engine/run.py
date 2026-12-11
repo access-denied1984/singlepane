@@ -1311,6 +1311,7 @@ def live_check_text(ctx, role, folder=None):
         return ""
     result = stands_of_round(ctx)
     extra = surfaces.text(ctx, chosen_surfaces(ctx, result), result.get("stands", []), result.get("unavailable", []), folder) if result else ""
+    extra = stand_actions.mask(ctx, role)(extra) if extra else extra
     if not name:
         return extra
     return "\nHow to make the live check:\n" + read_live_instructions(ctx, name, "live_check.instructions") + "\n" + extra
@@ -1443,17 +1444,29 @@ def stands_of_round(ctx):
 def chosen_surfaces(ctx, result):
     if result is None:
         return []
-    return [surface for surface in surfaces.configured(ctx.loaded, ctx.engine.repository) if surface.name in result.get("surfaces", [])]
+    configured = surfaces.configured(ctx.loaded, ctx.engine.repository)
+    chosen = []
+    for identifier in result.get("surfaces", []):
+        matches = [surface for surface in configured if
+                   (stand_actions.surface_id(surface.name) == identifier if type(identifier) is int else surface.name == identifier)]
+        if len(matches) != 1:
+            raise LiveCheckError("cannot identify a selected surface")
+        chosen.append(matches[0])
+    return chosen
 
 
 def surfaces_of_round(ctx):
     result = stands_of_round(ctx)
-    return [name for name in result.get("surfaces", []) if isinstance(name, str)] if result else []
+    return [surface.name for surface in chosen_surfaces(ctx, result)] if result else []
 
 
 def role_ready(ctx, step):
     role = ctx.flow.role_of_node(step)
-    ctx.tools = tools.needed(ctx.loaded, role, surfaces_of_round(ctx), ctx.engine.repository)
+    try:
+        selected = surfaces_of_round(ctx)
+    except LiveCheckError as error:
+        return Pending(str(error))
+    ctx.tools = tools.needed(ctx.loaded, role, selected, ctx.engine.repository)
     if ctx.tools:
         state = Path(ctx.engine.state) if ctx.engine.state is not None else state_root()
         now = ctx.engine.now()
@@ -1548,6 +1561,8 @@ def role_run(ctx, step):
         if selection is not None and (errors := role_check(ctx, role).refusal(ctx, selection)):       # nothing is started
             return Done(role_check(ctx, role).NONE, {"errors": errors}, ctx.facts.head)
         prompt = role_prompt(ctx, role, folder, selection)
+        if stands_of_round(ctx) is not None:
+            prompt = stand_actions.mask(ctx, role)(prompt)
     except inputs.InputUnavailable as error:        # nothing is journalled: the step is tried again
         return Pending(str(error))
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
