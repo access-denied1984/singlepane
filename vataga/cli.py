@@ -531,6 +531,74 @@ def run_engine_webhook(args):
     return 0
 
 
+def run_machine_join(args):
+    """`machine join <hub_url> <code> [--name N]`: trade the hub's one-time code for this machine's token (written 0600 to `hub.token_file`;
+    a token file that exists is never replaced) and set `hub.url` and `machine.name` in the machine's engine.toml."""
+    import urllib.error
+    import urllib.request
+    from .engine import machine_file, settings
+    url = args.hub_url.rstrip("/")
+    try:
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
+        if loaded.value("hub.url"):
+            print(f"machine: this machine already joined {loaded.value('hub.url')}: remove hub.url from its engine.toml first", file=sys.stderr)
+            return 1
+        name = args.name or settings.machine_name(loaded)
+        settings.load(None, args.config, machine_text=machine_file.apply("", [machine_file.Change(("hub", "url"), url), machine_file.Change(("machine", "name"), name)]), shipped=shipped.DIR)
+    except (settings.SettingsError, machine_file.Unsupported, OSError) as error:
+        print(f"machine: {error}", file=sys.stderr)
+        return 1
+    token_file, file = settings.path_of(loaded, "hub.token_file", args.config), settings.engine_file(args.config)
+    if token_file.exists() and token_file.read_text().strip():
+        print(f"machine: {token_file} already holds a token; the hub's new one would not replace it (remove the file to join again)", file=sys.stderr)
+        return 1
+    request = urllib.request.Request(f"{url}/api/hub/join", data=json.dumps({"code": args.code, "machine": name}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            token = json.loads(answer.read())["token"]
+    except urllib.error.HTTPError as error:
+        try:
+            why = json.loads(error.read()).get("error", "")
+        except ValueError:
+            why = ""
+        print(f"machine: the hub refused ({error.code}{': ' + why if why else ''})", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError) as error:
+        print(f"machine: the hub did not answer: {error}", file=sys.stderr)
+        return 1
+    try:
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+            handle.write(token + "\n")
+    except OSError as error:
+        print(f"machine: the hub issued a token but {token_file} cannot be written ({error}); revoke {name} on the hub and join again", file=sys.stderr)
+        return 1
+    try:
+        machine_file.transaction(file, machine_file.read(file)[1], lambda text: machine_file.apply(
+            text, [machine_file.Change(("hub", "url"), url), machine_file.Change(("machine", "name"), name)]))
+    except (machine_file.Stale, machine_file.Unsupported, OSError) as error:
+        print(f"machine: joined as {name}, token in {token_file}, but {file} was not changed ({error}): set hub.url = \"{url}\" and machine.name = \"{name}\" there", file=sys.stderr)
+        return 1
+    print(f"joined {url} as {name}; token in {token_file}; hub.url and machine.name set in {file}")
+    return 0
+
+
+def run_machine_list(args):
+    """`machine list`: the machines the local daemon (a hub) knows, from its local API."""
+    from .engine import api, settings
+    try:
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
+        rows = api.ask_local(loaded, "/api/machines")
+    except (settings.SettingsError, OSError) as error:
+        print(f"machine: {error}", file=sys.stderr)
+        return 1
+    for row in rows:
+        print(f"{row['name']}{' (hub)' if row['hub'] else ''}\t{'online' if row['online'] else 'offline'}\t"
+              f"slots {row['slots']['free']}/{row['slots']['total']}\t{len(row['leases'])} tasks\t{row['last_seen'] or 'never seen'}")
+    return 0
+
+
 def run_engine_open(args):
     """`engine open`: the standalone window, the default browser at the local listener with the token in the fragment."""
     from .engine import api, settings
@@ -823,11 +891,20 @@ def run(argv=None):
                          help="allow installation from a worktree instead of the main clone")
     install.add_argument("--plugins-dir", default=None,
                          help="path to the plugins source directory (default: ../plugins in the harness clone)")
+    machine = commands.add_parser("machine", help="the fleet: join a hub, list the machines of this hub")
+    machine_actions = machine.add_subparsers(dest="machine_action", required=True)
+    machine_join = machine_actions.add_parser("join", help="join a hub with its one-time code: the token, hub.url and machine.name are written here")
+    machine_join.add_argument("hub_url")
+    machine_join.add_argument("code")
+    machine_join.add_argument("--name", default=None, help="this machine's name (default: machine.name, else the host name)")
+    machine_actions.add_parser("list", help="the machines of this hub (the local daemon answers)")
     update = commands.add_parser("update", help="install the clone's HEAD as a version of vataga beside the running ones and switch to it")
     update.add_argument("--clone", default=None, help="the clone to install from (default: the one the installed versions came from)")
     args = parser.parse_args(argv)
     if args.command == "engine":
         return run_engine_command(args)
+    if args.command == "machine":
+        return run_machine_join(args) if args.machine_action == "join" else run_machine_list(args)
     if args.command == "hook":
         return run_hook(args)
     if args.command == "path":
