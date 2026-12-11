@@ -36,6 +36,7 @@ class Scenario:
     name: str
     source: str
     steps: list[Step]
+    tags: tuple[str, ...] = ()      # the effective tags (Feature, Rule, Scenario, Examples), `@` stripped, sorted, unique
 
 
 @dataclass
@@ -132,7 +133,8 @@ def _read(sel: Selection, source: str, text: str, offset: int, wanted: set[str] 
             line = pickle["location"]["line"] - (1 if inserted and pickle["location"]["line"] > inserted else 0)
             sel.errors.append(f"{source}:{line + offset}: scenario '{pickle['name']}' has no Then step")
             continue
-        sel.scenarios.append(Scenario(pickle["name"], source, steps))
+        tags = tuple(sorted({t["name"].lstrip("@") for t in pickle["tags"]}))
+        sel.scenarios.append(Scenario(pickle["name"], source, steps, tags))
 
 
 def _step_text(step: dict) -> str:
