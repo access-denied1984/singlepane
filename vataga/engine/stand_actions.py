@@ -29,6 +29,9 @@ def up_run(ctx, step):
     if role not in run.live_check_roles(ctx) or not surfaces.configured(ctx.loaded, repository):
         return run.Done('none', {'surfaces': [], 'stands': [], 'unavailable': []})
     hide = mask(ctx, role)
+    def done(result, data):
+        return run.Done(result, hide(data))
+
     if ctx.args.get('without'):
         previous = run.stands_of_round(ctx) or {}
         owner = (repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
@@ -37,32 +40,34 @@ def up_run(ctx, step):
         kept = [old.get(claim.stand, {'stand': claim.stand, 'slot': claim.slot,
                  'outputs': {k: hide(v) for k, v in ctx.loaded.table(f'stands.{claim.stand}.outputs').items()}})
                 for claim in held]
-        return run.Done('ok', {'surfaces': previous.get('surfaces', []), 'check': previous.get('check'),
+        return done('ok', {'surfaces': previous.get('surfaces', []), 'check': previous.get('check'),
                                'stands': kept, 'unavailable': sorted({item['stand'] for item in previous.get('failed', [])})})
     folder = run.workspace(ctx)
     selection = walk.select(ctx, role, folder)
     errors = walk.refusal(ctx, selection)
     if errors:
-        return run.Done('no scenario', {'errors': [hide(e) for e in errors]})
+        return done('no scenario', {'errors': [hide(e) for e in errors]})
     check = walk.record(selection, hide)
     chosen, reasons = surfaces.choose(ctx, selection)
     data = {'surfaces': [s.name for s in chosen], 'check': check, 'stands': [], 'unavailable': []}
     if not chosen:
-        return run.Done('none', {**data, **({'reasons': [hide(r) for r in reasons]} if reasons else {})})
+        return done('none', {**data, **({'reasons': [hide(r) for r in reasons]} if reasons else {})})
     general = {**ctx.loaded.table('repository_defaults.live_check.env'),
                **ctx.loaded.table(f'repositories.{repository}.live_check.env')}
     conflicts = surfaces.env_conflicts(chosen, general)
     if conflicts:
-        return run.Done('failed', {**data, 'failed': [], 'reason': 'conflicting live-check variables: ' + ', '.join(conflicts)})
+        return done('failed', {**data, 'failed': [], 'reason': 'conflicting live-check variables: ' + ', '.join(conflicts)})
     needed = tools.needed(ctx.loaded, role, data['surfaces'], repository)
-    choice = tools.pick(ctx.engine, role, needed, ctx.engine.now())
+    now = ctx.engine.now()
+    stamp = now.timestamp() if hasattr(now, "timestamp") else now
+    choice = tools.pick(ctx.engine, role, needed, stamp)
     if choice == 'no tool':
         how = sorted({tools.install(ctx.loaded, adapter, tool) for adapter, tool in tools.configured(ctx.loaded) if tool in needed} - {''})
-        return run.Done('no tool', {'tools': needed, 'install': [hide(h) for h in how]})
+        return done('no tool', {'tools': needed, 'install': [hide(h) for h in how]})
     if choice == 'closed':
         if hasattr(ctx.engine, 'choose'):
             state = Path(ctx.engine.state) if ctx.engine.state is not None else journal.state_root()
-            picked = ctx.engine.choose(role, ctx.loaded, ctx.engine.now(), lacks=tools.lacking(ctx.loaded, needed, ctx.engine.now(), state))
+            picked = ctx.engine.choose(role, ctx.loaded, ctx.engine.now(), lacks=tools.lacking(ctx.loaded, needed, stamp, state))
             if isinstance(picked, providers.Wait):
                 until = f'; reopens {providers.when(picked.until)}' if picked.until else ''
                 return run.Pending(hide('no model is open: ' + '; '.join(picked.reasons) + until))
@@ -75,18 +80,23 @@ def up_run(ctx, step):
                       'checkout': ctx.loaded.repository_value(repository, 'path'),
                       'down': ctx.loaded.value(f'stands.{name}.down')} for name in names}
     where = stands.folder(ctx.loaded)
-    claims = stands.take(where, wanted, owner, context, ctx.engine.now()) if wanted else []
+    claims = stands.take(where, wanted, owner, context, stamp) if wanted else []
     if claims is None:
-        existing = stands.read(where)
+        # Register before retrying: a release on either side of registration
+        # then either wakes this reference or is observed by the second take.
         for name in names:
-            occupying = [claim for claim in existing if claim.stand == name]
-            own_blocked = any((c.repository, c.ref, c.round) == owner and c.state in ('stopping', 'dirty') for c in occupying)
-            if own_blocked or len(occupying) >= wanted[name]:
-                stands.add_waiter(where, name, repository, ref)
-                holder = next((c.ref for c in occupying), None)
-                note = f'waiting for stand {name}' + (f' (held by {holder})' if holder else '')
-                return run.Pending(hide(note))
-        return run.Pending('waiting for stand')
+            stands.add_waiter(where, name, repository, ref)
+        claims = stands.take(where, wanted, owner, context, stamp)
+        if claims is None:
+            existing = stands.read(where)
+            for name in names:
+                occupying = [claim for claim in existing if claim.stand == name]
+                own_blocked = any((c.repository, c.ref, c.round) == owner and c.state in ('stopping', 'dirty') for c in occupying)
+                if own_blocked or len(occupying) >= wanted[name]:
+                    holder = next((c.ref for c in occupying), None)
+                    note = f'waiting for stand {name}' + (f' (held by {holder})' if holder else '')
+                    return run.Pending(hide(note))
+            return run.Pending('waiting for stand')
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)
              if fact != 'head' and not PER[fact].at_end and PER[fact].applies(ctx.facts)}
     ctx.journal.append(hide({'started': step, 'handle': None, 'runs': 'command',
@@ -96,12 +106,12 @@ def up_run(ctx, step):
                         **({'per': bound} if bound else {})}))
     for claim in claims:
         if ctx.loaded.value(f'stands.{claim.stand}.up'):
-            return run.Done('failed', {**data, 'failed': [], 'reason': 'stand commands arrive with #765'})
+            return done('failed', {**data, 'failed': [], 'reason': 'stand commands arrive with #765'})
         stands.update(where, claim.stand, claim.slot, state='held')
         outputs = ctx.loaded.table(f'stands.{claim.stand}.outputs')
         data['stands'].append({'stand': claim.stand, 'slot': claim.slot,
                                'outputs': {key: hide(value) for key, value in outputs.items()}})
-    return run.Done('ok', data)
+    return done('ok', data)
 
 
 def up_recover(ctx, step, started):

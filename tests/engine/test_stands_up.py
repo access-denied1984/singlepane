@@ -1,9 +1,12 @@
 """Choice and ownership of stands for a live check."""
 from types import SimpleNamespace
+from functools import partial
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from vataga.engine import run, stands, surfaces, tools, walk
+from vataga.engine import providers, run, stands, surfaces, tools, walk
+from vataga.accounts.usage import Window, Windows
 from vataga.engine.walk.scenarios import Scenario, Selection, Step
 from tests.engine.cases import facts
 from tests.engine.test_settings import home  # noqa: F401
@@ -28,6 +31,9 @@ class Journal:
 
     def append(self, entry):
         self.entries.append(entry)
+
+    def read(self):
+        return self.entries
 
 
 @pytest.fixture
@@ -119,6 +125,28 @@ def test_crash_after_take_before_entry(context):
     assert len(claims) == 1 and claims[0].round == 0
 
 
+
+def test_crash_then_end_without_started_keeps_round_before_end(context, monkeypatch):
+    ctx = context()
+    ctx.entries = [{"step": "gate", "result": "ok"}]
+    ctx.journal.entries = list(ctx.entries)
+    ctx.flow.on_end = lambda: None
+    ctx.flow.again_when = lambda: False
+    def crash(entry):
+        raise RuntimeError("crash")
+    append = ctx.journal.append
+    ctx.journal.append = crash
+    with pytest.raises(RuntimeError):
+        action(ctx)
+    ctx.journal.append = append
+    monkeypatch.setattr(run, "release_branch", lambda ctx: None)
+    monkeypatch.setattr(run, "again_value", lambda ctx: None)
+    run.ended(ctx, SimpleNamespace(reason="stopped"))
+    claim = stands.read(stands.folder(ctx.loaded))[0]
+    ended = next(i for i, entry in enumerate(ctx.journal.entries) if "ended" in entry)
+    assert not any("started" in entry for entry in ctx.journal.entries)
+    assert claim.round < ended
+
 def test_records_masked(context, tmp_path, monkeypatch):
     secret = tmp_path / "password"
     secret.write_text("private-value\n")
@@ -174,3 +202,81 @@ def test_without_uses_previous_failed_stands(context, monkeypatch):
     assert result.result == 'ok'
     assert result.data['unavailable'] == ['api']
     assert result.data['stands'][0]['stand'] == 'app'
+
+
+def test_release_during_waiter_registration_retries_claim(context, monkeypatch):
+    ctx = context()
+    where = stands.folder(ctx.loaded)
+    stands.take(where, {"app": 1}, ("owner/app", "owner/app#13", 0), {}, 1)
+    add = stands.add_waiter
+    def release_before_register(folder, name, repository, ref):
+        stands.release(folder, name, 1)
+        add(folder, name, repository, ref)
+    monkeypatch.setattr(stands, "add_waiter", release_before_register)
+    assert action(ctx).result == "ok"
+    assert stands.read(where)[0].ref == "owner/app#12"
+
+
+def test_masks_names_and_output_keys(context, tmp_path):
+    secret = tmp_path / "password"
+    secret.write_text("app")
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    result = action(ctx)
+    assert "app" not in str((result.data, ctx.journal.entries))
+
+
+def test_masks_output_key(context, tmp_path):
+    secret = tmp_path / "password"
+    secret.write_text("url")
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    result = action(ctx)
+    assert "url" not in str((result.data, ctx.journal.entries))
+
+
+def test_real_tool_choice_banned_capable_and_open_incapable(context, monkeypatch):
+    config = CONFIG + """
+[roles.qa]
+tools = ["browser"]
+[models]
+banned = ["claude:sonnet"]
+[agents.claude.tools.browser]
+args = []
+check = "true"
+install = "install browser"
+"""
+    ctx = context(config)
+    now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+    windows = Windows(Window(0, now + timedelta(hours=2)), Window(0, now + timedelta(hours=48)))
+    ctx.engine.now = lambda: now
+    ctx.engine.choose = partial(providers.choose, readers={"claude": lambda *a: windows, "codex": lambda *a: windows})
+    monkeypatch.undo()
+    monkeypatch.setattr(run, "workspace", lambda ctx: "/tmp")
+    monkeypatch.setattr(walk, "select", lambda *args: Selection([Scenario("example", "body", [Step("Then", "ready")])]))
+    result = action(ctx)
+    assert result.result == "no tool"
+    assert result.data["tools"] == ["browser"]
+    assert not (stands.folder(ctx.loaded) / "stands.lock").exists()
+
+
+def test_real_tool_choice_closed_capable_waits(context, monkeypatch):
+    config = CONFIG + """
+[roles.qa]
+tools = ["browser"]
+models = ["claude:sonnet"]
+[agents.claude.tools.browser]
+args = []
+check = "true"
+install = "install browser"
+"""
+    ctx = context(config)
+    now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+    windows = Windows(Window(100, now + timedelta(hours=2)), Window(0, now + timedelta(hours=48)))
+    ctx.engine.now = lambda: now
+    ctx.engine.choose = partial(providers.choose, readers={"claude": lambda *a: windows})
+    monkeypatch.undo()
+    monkeypatch.setattr(run, "workspace", lambda ctx: "/tmp")
+    monkeypatch.setattr(walk, "select", lambda *args: Selection([Scenario("example", "body", [Step("Then", "ready")])]))
+    result = action(ctx)
+    assert isinstance(result, run.Pending)
+    assert "reopens 2026-12-04 14:00 UTC" in result.note
+    assert not (stands.folder(ctx.loaded) / "stands.lock").exists()
