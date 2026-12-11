@@ -47,7 +47,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, checks, epics, guard, inputs, model_rules, probe, processes, providers, refs, settings, settings_view, skills, targets
+from . import agents, checks, epics, guard, inputs, model_rules, probe, processes, providers, refs, settings, settings_view, skills, targets, tools
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
@@ -181,6 +181,7 @@ class Ctx:
         self.works = works_on_of(engine, ref)
         self.task, self.subject, self.branch, self.model = facts.task, facts.subject, self.works.branch(engine, facts), None
         self.rules, self.commits = (), ()
+        self.tools = []     # the tools the role being started needs (`role_ready` sets them): handed to `Agent.start`
         self.args = {}      # the arguments of the node being run (the scheme runner sets them)
         self.do = ""        # the action of the node being run or recovered: its name, unless a scheme's node names another by `do`
         self.via = ""       # the interrupt the step being run is an excursion for
@@ -1379,8 +1380,24 @@ def role_prompt(ctx, role, folder, selection=None):
                          **words)
 
 
+def surfaces_of_round(ctx):
+    """The `surfaces` of the round's latest `stands up` result (an action's result: no role), `[]` without one."""
+    for entry in reversed(ctx.round):
+        data = entry.get("data")
+        if "step" in entry and "role" not in entry and "result" in entry and isinstance(data, dict) and isinstance(data.get("surfaces"), list):
+            return [name for name in data["surfaces"] if isinstance(name, str)]
+    return []
+
+
 def role_ready(ctx, step):
-    pick = ctx.engine.choose(ctx.flow.role_of_node(step), ctx.loaded, ctx.engine.now())
+    role = ctx.flow.role_of_node(step)
+    ctx.tools = tools.needed(ctx.loaded, role, surfaces_of_round(ctx), ctx.engine.repository)
+    if ctx.tools:
+        state = Path(ctx.engine.state) if ctx.engine.state is not None else state_root()
+        now = ctx.engine.now()
+        pick = ctx.engine.choose(role, ctx.loaded, now, lacks=tools.lacking(ctx.loaded, ctx.tools, now, state))
+    else:
+        pick = ctx.engine.choose(role, ctx.loaded, ctx.engine.now())
     if isinstance(pick, providers.Wait):
         until = f"; reopens {providers.when(pick.until)}" if pick.until else ""
         return Pending("no model is open: " + "; ".join(pick.reasons) + until)
@@ -1486,7 +1503,8 @@ def role_run(ctx, step):
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:
         ctx.agent.start(role, ctx.model, folder, prompt,
-                        ctx.loaded.value(f"roles.{role}.effort", "medium"), handle=handle, **({"env": env} if env else {}))
+                        ctx.loaded.value(f"roles.{role}.effort", "medium"), handle=handle, **({"env": env} if env else {}),
+                        **({"tools": ctx.tools} if ctx.tools else {}))
     except AgentError as error:
         return Done("failed", {"reason": str(error)})
     return Pending(f"agent {handle} on {ctx.model}", started=True)
