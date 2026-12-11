@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from vataga.engine import api, chat, daemon, inbox, run, settings
+from vataga.engine.fleet.solo import Solo
 from vataga.engine.journal import Journal
 
 
@@ -230,6 +231,7 @@ def test_the_daemon_flushes_after_a_step_and_at_start(tmp_path, hermes):
     found = daemon.Daemon.__new__(daemon.Daemon)
     found.state, found.chatting, found.log = engine.state, {}, print
     found.kick = threading.Event()
+    found.fleet = Solo(None, engine.state, None)
     found.engine = lambda repository: engine
     found.served = lambda: [REPOSITORY]
     submitted = []
