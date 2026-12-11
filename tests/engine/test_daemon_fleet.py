@@ -220,3 +220,18 @@ def test_elsewhere_sends_with_no_free_slot(machine):
     found.tick()
     assert fleet.sent == [('demo#2', Elsewhere('beta'))] and 'demo#2' not in found.woken
     assert machine.calls == [1]
+
+
+def test_blocked_unbegun_leaves_woken_before_place(machine, monkeypatch):
+    from vataga.engine.fleet.ports import Hold
+    fleet = FakeFleet(Hold('offline'))
+    found = machine.daemon(fleet=fleet)
+    found.log = (logs := []).append
+    machine.tracker.add(1)
+    found.poll()
+    found.woken['demo#1'] = 'test'
+    monkeypatch.setattr(found, 'blocked', lambda known: True)
+    found.dispatch()
+    assert 'demo#1' not in found.woken
+    assert not [c for c in fleet.calls if c[0] == 'place']
+    assert not [line for line in logs if 'wait' in line]

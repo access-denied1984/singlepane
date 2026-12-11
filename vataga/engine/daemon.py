@@ -1186,6 +1186,11 @@ class Daemon:
                 continue
             if not (allowed or to_finish(self.engine(known.repository), entries[reference])):
                 continue                    # stays woken: starting is held
+            if not entries[reference] and self.passed_over(known):
+                continue                    # stays woken: a later pick may take it
+            if not entries[reference] and self.blocked(known):
+                del self.woken[reference]   # held back by its blockers: no slot; the poll wakes it when they change
+                continue
             placement = self.fleet.place(self, reference, bool(entries[reference]))
             if isinstance(placement, Hold):
                 if self.fleet_waits.get(reference) != placement.reason:
@@ -1196,11 +1201,6 @@ class Daemon:
             needs_slot = 0 if isinstance(placement, Elsewhere) else self.takes_slot(reference)
             if slots <= 0 and needs_slot:
                 continue                    # stays woken until a slot is free
-            if not entries[reference] and self.passed_over(known):
-                continue                    # stays woken: a later pick may take it
-            if not entries[reference] and self.blocked(known):
-                del self.woken[reference]   # held back by its blockers: no slot; the poll wakes it when they change
-                continue
             if isinstance(placement, Elsewhere):
                 self.fleet.send(self, reference, placement)
                 del self.woken[reference]
