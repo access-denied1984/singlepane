@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from . import endpoint
 
 MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
-CLAUDE_LINE = re.compile(r"^Current (session|week \(all models\)): (\d+)% used(?: · resets (.+))?$", re.M)
+# Parts between the percentage and the reset (`· 11m of 5h`, `· day 6 of 7`) are skipped: newer Claude Code prints them.
+CLAUDE_LINE = re.compile(r"^Current (session|week \(all models\)): (\d+)% used(?: · (?!resets )[^·\n]*)*(?: · resets (.+))?$", re.M)
 RESET = re.compile(r"^([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2})(?::(\d{2}))?(am|pm) \(UTC\)$")
 
 
