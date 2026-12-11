@@ -9,6 +9,7 @@ What each kind of provider is checked by (all of it settings, `[providers.<name>
 `[models] banned` lists models that are never used. When no model is open the result is a `Wait` until the earliest
 moment a closed provider reopens.
 """
+import fcntl
 import json
 import os
 import tempfile
@@ -55,22 +56,26 @@ def record_reading(state, provider, reading, at, interval=300, keep=120):
     """Append the windows of a subscription's `reading` to `<state>/providers.jsonl`, at most once per `interval` seconds per provider;
     lines older than `keep` days are cut."""
     path = Path(state) / READINGS
-    lines = _lines(path)
-    last = max((datetime.fromisoformat(r["at"]) for r in lines if r.get("provider") == provider), default=None)
-    if last is not None and timedelta(0) <= at - last < timedelta(seconds=interval):
-        return
-    five, week = reading
-    line = {"at": at.isoformat(), "provider": provider, "five_hour": five.used_pct, "week": week.used_pct,
-            "five_hour_resets": _iso(five.resets_at), "week_resets": _iso(week.resets_at)}
-    if getattr(reading, "credits", None) is not None:
-        line["credits"] = asdict(reading.credits)
-    lines.append(line)
-    cut = at - timedelta(days=keep)
-    text = "".join(json.dumps(r) + "\n" for r in lines if datetime.fromisoformat(r["at"]) >= cut)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text)
-    os.replace(temporary, path)
+    # Several readers record at once (one per provider of a choice): the read, the append and the replace are one step
+    # under the file's lock, so no line is lost and no writer renames another's temporary file.
+    with open(path.with_name(READINGS + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines = _lines(path)
+        last = max((datetime.fromisoformat(r["at"]) for r in lines if r.get("provider") == provider), default=None)
+        if last is not None and timedelta(0) <= at - last < timedelta(seconds=interval):
+            return
+        five, week = reading
+        line = {"at": at.isoformat(), "provider": provider, "five_hour": five.used_pct, "week": week.used_pct,
+                "five_hour_resets": _iso(five.resets_at), "week_resets": _iso(week.resets_at)}
+        if getattr(reading, "credits", None) is not None:
+            line["credits"] = asdict(reading.credits)
+        lines.append(line)
+        cut = at - timedelta(days=keep)
+        text = "".join(json.dumps(r) + "\n" for r in lines if datetime.fromisoformat(r["at"]) >= cut)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=READINGS + ".", suffix=".tmp", delete=False) as temporary:
+            temporary.write(text)
+        os.replace(temporary.name, path)
 
 
 def _recorded(state):
