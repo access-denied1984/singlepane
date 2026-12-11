@@ -1,0 +1,108 @@
+"""Selection and acquisition of stands for a live-check role."""
+from pathlib import Path
+
+from . import journal, providers, rounds, settings_view, stands, surfaces, tools, walk
+from .per import PER, recorded_value
+
+
+def mask(ctx, role):
+    from .command_node import _settings_secrets
+    hidden = set(_settings_secrets(ctx.loaded))
+    tables = [ctx.loaded.table('repository_defaults.live_check.env'),
+              ctx.loaded.table(f'repositories.{ctx.engine.repository}.live_check.env')]
+    tables += [surface.env for surface in surfaces.configured(ctx.loaded, ctx.engine.repository)]
+    for table in tables:
+        for reference in table.values():
+            try:
+                value = Path(reference[6:-1]).expanduser().read_text().removesuffix('\n')
+                if value:
+                    hidden.add(value)
+            except (OSError, UnicodeDecodeError):
+                pass
+    return lambda text: settings_view.redact_all(text, list(hidden))
+
+
+def up_run(ctx, step):
+    from . import run
+    role = ctx.args['role']
+    repository = ctx.engine.repository
+    if role not in run.live_check_roles(ctx) or not surfaces.configured(ctx.loaded, repository):
+        return run.Done('none', {'surfaces': [], 'stands': [], 'unavailable': []})
+    hide = mask(ctx, role)
+    if ctx.args.get('without'):
+        previous = run.stands_of_round(ctx) or {}
+        owner = (repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
+        held = [claim for claim in stands.claims_of(stands.folder(ctx.loaded), owner) if claim.state == 'held']
+        old = {item['stand']: item for item in previous.get('stands', [])}
+        kept = [old.get(claim.stand, {'stand': claim.stand, 'slot': claim.slot,
+                 'outputs': {k: hide(v) for k, v in ctx.loaded.table(f'stands.{claim.stand}.outputs').items()}})
+                for claim in held]
+        return run.Done('ok', {'surfaces': previous.get('surfaces', []), 'check': previous.get('check'),
+                               'stands': kept, 'unavailable': sorted({item['stand'] for item in previous.get('failed', [])})})
+    folder = run.workspace(ctx)
+    selection = walk.select(ctx, role, folder)
+    errors = walk.refusal(ctx, selection)
+    if errors:
+        return run.Done('no scenario', {'errors': [hide(e) for e in errors]})
+    check = walk.record(selection, hide)
+    chosen, reasons = surfaces.choose(ctx, selection)
+    data = {'surfaces': [s.name for s in chosen], 'check': check, 'stands': [], 'unavailable': []}
+    if not chosen:
+        return run.Done('none', {**data, **({'reasons': [hide(r) for r in reasons]} if reasons else {})})
+    general = {**ctx.loaded.table('repository_defaults.live_check.env'),
+               **ctx.loaded.table(f'repositories.{repository}.live_check.env')}
+    conflicts = surfaces.env_conflicts(chosen, general)
+    if conflicts:
+        return run.Done('failed', {**data, 'failed': [], 'reason': 'conflicting live-check variables: ' + ', '.join(conflicts)})
+    needed = tools.needed(ctx.loaded, role, data['surfaces'], repository)
+    choice = tools.pick(ctx.engine, role, needed, ctx.engine.now())
+    if choice == 'no tool':
+        how = sorted({tools.install(ctx.loaded, adapter, tool) for adapter, tool in tools.configured(ctx.loaded) if tool in needed} - {''})
+        return run.Done('no tool', {'tools': needed, 'install': [hide(h) for h in how]})
+    if choice == 'closed':
+        if hasattr(ctx.engine, 'choose'):
+            state = Path(ctx.engine.state) if ctx.engine.state is not None else journal.state_root()
+            picked = ctx.engine.choose(role, ctx.loaded, ctx.engine.now(), lacks=tools.lacking(ctx.loaded, needed, ctx.engine.now(), state))
+            if isinstance(picked, providers.Wait):
+                until = f'; reopens {providers.when(picked.until)}' if picked.until else ''
+                return run.Pending(hide('no model is open: ' + '; '.join(picked.reasons) + until))
+        return run.Pending('no model is open')
+    names = sorted({s.stand for s in chosen if s.stand})
+    wanted = {name: ctx.loaded.value(f'stands.{name}.slots', ctx.loaded.value('stand_defaults.slots')) for name in names}
+    ref = ctx.ref.text()
+    owner = (repository, ref, rounds.last_ended(ctx.entries) + 1)
+    context = {name: {'folder': str(folder), 'head': ctx.facts.head, 'branch': ctx.branch, 'ref': ref,
+                      'checkout': ctx.loaded.repository_value(repository, 'path'),
+                      'down': ctx.loaded.value(f'stands.{name}.down')} for name in names}
+    where = stands.folder(ctx.loaded)
+    claims = stands.take(where, wanted, owner, context, ctx.engine.now()) if wanted else []
+    if claims is None:
+        existing = stands.read(where)
+        for name in names:
+            occupying = [claim for claim in existing if claim.stand == name]
+            own_blocked = any((c.repository, c.ref, c.round) == owner and c.state in ('stopping', 'dirty') for c in occupying)
+            if own_blocked or len(occupying) >= wanted[name]:
+                stands.add_waiter(where, name, repository, ref)
+                holder = next((c.ref for c in occupying), None)
+                note = f'waiting for stand {name}' + (f' (held by {holder})' if holder else '')
+                return run.Pending(hide(note))
+        return run.Pending('waiting for stand')
+    bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)
+             if fact != 'head' and not PER[fact].at_end and PER[fact].applies(ctx.facts)}
+    ctx.journal.append(hide({'started': step, 'handle': None, 'runs': 'command',
+                        'stands': [{'stand': c.stand, 'slot': c.slot} for c in claims],
+                        'surfaces': data['surfaces'], 'check': check, 'folder': str(folder),
+                        'head': ctx.facts.head, 'source': 'engine', **run.marks(ctx, step),
+                        **({'per': bound} if bound else {})}))
+    for claim in claims:
+        if ctx.loaded.value(f'stands.{claim.stand}.up'):
+            return run.Done('failed', {**data, 'failed': [], 'reason': 'stand commands arrive with #765'})
+        stands.update(where, claim.stand, claim.slot, state='held')
+        outputs = ctx.loaded.table(f'stands.{claim.stand}.outputs')
+        data['stands'].append({'stand': claim.stand, 'slot': claim.slot,
+                               'outputs': {key: hide(value) for key, value in outputs.items()}})
+    return run.Done('ok', data)
+
+
+def up_recover(ctx, step, started):
+    return None

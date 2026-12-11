@@ -1395,6 +1395,14 @@ def role_check(ctx, role):
 def check_selection(ctx, role, folder):
     """What the check of `role` reads to start it (the items it checks); None for a role with no check."""
     check = role_check(ctx, role)
+    from . import walk
+    if check is walk and role in live_check_roles(ctx):
+        result = stands_of_round(ctx) or {}
+        recorded = result.get("check")
+        if recorded is not None:
+            return walk.scenarios.Selection([walk.scenarios.Scenario(
+                row["name"], row["source"], [walk.scenarios.Step(**step) for step in row["steps"]])
+                for row in recorded["scenarios"]])
     return check.select(ctx, role, folder) if check else None
 
 
@@ -1756,7 +1764,10 @@ def action(kind, run, *results, recover=None, needs_host=(), approved_by="", con
 
 
 _MERGE_BEHIND = ("behind", "changed")       # `epic_delivery` stops a delivering step with `changed`
+from . import stand_actions
+
 ACTIONS = {      # the actions a node's `do` names
+    "stands up": action("command", stand_actions.up_run, "ok", "none", "no scenario", "no tool", "failed", recover=stand_actions.up_recover),
     "set status": action("tracker", run_set_status, "ok"),
     "close task": action("tracker", run_close, "ok"),
     "split task": action("tracker", run_split, "ok"),
