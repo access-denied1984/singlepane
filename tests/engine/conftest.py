@@ -60,7 +60,8 @@ def api_contract(monkeypatch):
         if key in covered:
             wrapper = installed[key] = checked(key, handler)
             monkeypatch.setitem(api.ROUTES, (method, path), wrapper)
-            monkeypatch.setattr(api, handler.__name__, wrapper)
+            if getattr(api, handler.__name__, None) is handler:       # a route of another module is reached through the table only
+                monkeypatch.setattr(api, handler.__name__, wrapper)
 
     def replying(function, key_of):
         """`function` returns (status, headers, body); `key_of` names the route its arguments ask for."""
@@ -73,7 +74,7 @@ def api_contract(monkeypatch):
         return wrapped
 
     def asked(method, path):
-        return f"{method} {'/api/roles/{name}/instruction' if api.NAMED.fullmatch(path) else path}"
+        return f"{method} {next((template for pattern, template in api.NAMED_ROUTES if pattern.fullmatch(path)), path)}"
 
     for name, key_of in (("health", lambda server: "GET /health"),
                          ("open_session", lambda server, headers: "POST /api/session"),
