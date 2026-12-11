@@ -457,3 +457,11 @@ The runner loads shipped defaults, then the hub's `fleet/<repository>.toml`, the
 `hub.poll_wait` and `hub.retry_wait` set runner polling and retry delays in seconds; `hub.lease_ttl` sets the lease lifetime. `hub.on_lost` is `ask` or `wait`; `hub.fallback` is `own`, `none` or `all`; `hub.follow` controls following a hub. `hub.join_code_ttl` sets the join-code lifetime, `hub.update_requires_checks` requires checks for updates, and `hub.result_keep` sets retained results. Their shipped values are in `defaults.toml`.
 
 A repository can set `machines`, `prefer`, and `on`; a repository workflow or role can set `machines`. These are lists of machine names, including names that have yet to join. When repository `machines` or `on` is unset, the hub machine is the default. `providers.<name>.account` identifies an account; when unset it is the provider name.
+
+### Joining and revoking
+
+`hub.port` is not 0: the daemon also listens on `127.0.0.1:<hub.port>` for runners (put a tunnel or proxy in front of it). That listener serves only `/api/hub/*`; the owner's local and public listeners answer 404 to `/api/hub/*` (except `POST /api/hub/promote` on the local one). At start the hub creates its own row, with a token in `hub.token_file` (mode 0600) when the file is missing; only the token's sha256 is stored. A runner's requests carry `Authorization: Machine <token>`.
+
+The owner makes a code with `POST /api/machines/join-code` (local listener only; the answer holds the command to run). It is valid `hub.join_code_ttl` seconds and works once. On the machine that joins, `vataga machine join <hub_url> <code> [--name N]` asks the hub for a token, writes it (mode 0600) to `hub.token_file`, and sets `hub.url` and `machine.name` in `engine.toml`, leaving the rest of the file as it is. It refuses before asking when `hub.token_file` already holds a token, or when `hub.url` is already set. A name that is taken is refused with 409 (the code is spent).
+
+`GET /api/machines` (or `vataga machine list` on the hub) lists the hub's own row and every joined machine. `DELETE /api/machines/{name}` revokes a machine: its token stops working at once; the hub's own row cannot be deleted (409).
