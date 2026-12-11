@@ -249,6 +249,28 @@ def test_start_adds_and_wakes(world, hub):
     assert f"{REPOSITORY}#1" in again.known
 
 
+@pytest.mark.parametrize("take", ["order", "status"])
+def test_start_dispatches_leased_first_step_after_cutoff_clears(world, ticking, take):
+    fleet_text = BASE + f'queue.take = "{take}"\n'
+    (world.machine.root / "fleet.toml").write_text(fleet_text)
+    daemon = world.daemon()
+    reference = f"{REPOSITORY}#1"
+    world.machine.tracker.add(1)
+    answer = {"commands": [command("start", reference=reference, term=[3, "alpha"])]}
+    daemon.fleet.answers.put(("answer", (answer, ticking.at - daemon.value("hub.lease_ttl") - 1)))
+    daemon.tick()
+    assert reference in daemon.fleet.leases
+    assert daemon.fleet.results[0]["outcome"] == "ok"
+    assert daemon.fleet_waits[reference] == "hub unreachable"
+    assert not world.pool.waiting
+
+    daemon.fleet.answers.put(("answer", ({}, ticking.at)))
+    daemon.tick()
+    world.pool.release()
+    assert world.machine.refs == [reference]
+    assert any(entry.get("started") == "worker" for entry in Journal(REPOSITORY, 1, world.machine.state).read())
+
+
 def test_start_refused_for_a_repository_not_served(world):
     daemon = world.daemon()
     assert daemon.fleet.leases == set()

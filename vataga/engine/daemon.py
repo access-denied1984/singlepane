@@ -1152,6 +1152,8 @@ class Daemon:
         """Whether a reference that has not begun is a card `queue.take` does not pick now: the next pick follows the settings as they are,
         so a card picked by other settings (or not read since they changed) does not start."""
         repository, reference = known.repository, known.ref.text()
+        if not self.fleet.discovers(repository):
+            return False  # The hub already selected the task; placement still checks its lease.
         loaded = self.loaded_of(repository)
         if not take.from_queue(loaded, repository, known.ref.workflow):
             return False
