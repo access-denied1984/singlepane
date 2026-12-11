@@ -12,12 +12,11 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..common import legacy
 
 
 def state_root():
     base = os.environ.get("XDG_STATE_HOME")
-    return legacy.folder((Path(base) if base else Path.home() / ".local" / "state") / "vataga")
+    return (Path(base) if base else Path.home() / ".local" / "state") / "vataga"
 
 
 NOTICES = "0"       # the journal of a repository's own notices and starting points: no reference

@@ -24,12 +24,11 @@ import time
 import uuid
 from pathlib import Path
 
-from ..common import legacy
 from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentError, AgentResult
 
 SELF_CGROUP, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")
 LOG = logging.getLogger("vataga.processes")
-STATE = legacy.folder(Path.home() / ".local" / "state" / "vataga") / "agents"
+STATE = Path.home() / ".local" / "state" / "vataga" / "agents"
 WATCHER_ENV = "VATAGA_WATCHER"  # marks the orphan watcher: a process of the service cgroup that is neither the daemon nor a run
 TOKEN_ENV = "VATAGA_RUN"        # the environment key that marks every process of one launch (`run_token`)
 LAUNCH_WAIT, LAUNCH_GRACE, STOP_GRACE = 30, 5, 10      # shipped `daemon.launch_wait`, `daemon.launch_grace` and `daemon.stop_grace`

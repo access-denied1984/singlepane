@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..accounts.governor import CREDITS
-from ..common import legacy
 from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS
@@ -698,7 +697,7 @@ def engine_file(machine_file):
 
 def settings_repo(machine_file):
     """The settings repository: `VATAGA_CONFIG`, else `config_repo` of the machine file; None when neither names one."""
-    value = legacy.get(os.environ, ENV_CONFIG)
+    value = os.environ.get(ENV_CONFIG)
     if not value and Path(machine_file).is_file():
         value = _read(Path(machine_file)).get("config_repo")
     return Path(value).expanduser() if isinstance(value, (str, os.PathLike)) and value else None
@@ -1221,7 +1220,7 @@ def load(repository=None, machine_file=None, machine_text=None, *, shipped=None)
     """The merged settings for `repository` (None: no repository layer). With `machine_text` the machine layer is that text, not
     the file's."""
     if machine_file is None:
-        machine_file = legacy.folder(Path.home() / ".config" / "vataga") / "machine.toml"
+        machine_file = Path.home() / ".config" / "vataga" / "machine.toml"
     if shipped is None:
         raise SettingsError("settings.load needs the shipped data directory: pass shipped=")
     shipped = Path(shipped)

@@ -11,12 +11,11 @@ import subprocess
 import time
 from pathlib import Path
 
-from ...common import legacy
 from .. import processes
 from ..processes import LAUNCH_GRACE, LAUNCH_WAIT, TOKEN_ENV, alive, launching, new_launch, stop_run, wrapper, write_json
 
 FINISHED, RUNNING, UNKNOWN = "finished", "running", "unknown"
-STATE = legacy.folder(Path.home() / ".local" / "state" / "vataga") / "checks"
+STATE = Path.home() / ".local" / "state" / "vataga" / "checks"
 
 
 def command_for(launch_wait):

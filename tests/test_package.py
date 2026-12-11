@@ -30,7 +30,7 @@ def modules(skip=()):
 def test_pyproject_names_the_package_and_the_console_script():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert meta["project"]["name"] == "vataga"
-    assert meta["project"]["scripts"] == {"vataga": "vataga.cli:main", "singlepane": "vataga.common.legacy:deprecated_main"}   # the second is the old name, for one transition period
+    assert meta["project"]["scripts"] == {"vataga": "vataga.cli:main"}   # the second is the old name, for one transition period
     entry_module, _, entry_function = meta["project"]["scripts"]["vataga"].partition(":")
     assert callable(getattr(importlib.import_module(entry_module), entry_function))
     assert set(meta["tool"]["setuptools"]["packages"]["find"]["include"]) == {"vataga*"}

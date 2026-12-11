@@ -6,12 +6,6 @@ A single pane for AI coding agents. vataga runs tracker cards as separate agent 
 It is a deterministic program: it does not run a model itself. The writing and the review are sessions of
 [Hermes Agent](https://hermes-agent.nousresearch.com/docs) profiles, one profile per subscription account.
 
-## The old name
-
-The project was called `singlepane` until 2026-12-10. For one transition period the command `singlepane` prints a notice and runs
-`vataga`; a `SINGLEPANE_*` environment variable is read when its `VATAGA_*` name is not set; and `~/.config/singlepane`,
-`~/.local/state/singlepane` and `~/.local/share/singlepane` are read when the `vataga` folder does not exist. Each fallback is logged once.
-
 ## What it does
 
 - Takes one tracker card and runs it on the Hermes Kanban board: makes the worktree, runs the project's checks,
