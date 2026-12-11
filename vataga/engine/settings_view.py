@@ -9,7 +9,7 @@ from datetime import datetime
 
 from . import machine_file, providers, settings
 
-LAYERS = (settings.SHIPPED, settings.REPOSITORY, settings.MACHINE)
+LAYERS = (settings.SHIPPED, settings.REPOSITORY, settings.FLEET, settings.MACHINE)
 REFERENCE = re.compile(r"\{(\w+|env:[^{}]+|file:[^{}]+)\}")      # `{word}`, `{env:NAME}`, `{file:PATH}`
 SECRET_WORDS = ("token", "key", "secret", "password")
 MASK = "***"
@@ -303,7 +303,8 @@ def _roles(loaded, now_, stored, state=None):
 def _merges(base, names, machine_path, text):
     """`{repository: its merge}`; a repository without a file of its own in the settings repository has the layers of `base`,
     which is not merged again for it."""
-    own = None if base.repo is None else base.repo / settings.REPOSITORY_FOLDER
+    own = (machine_path.parent / "fleet" if base.value("hub.url") else
+           None if base.repo is None else base.repo / settings.REPOSITORY_FOLDER)
     return {name: settings.load(name, machine_path, text, shipped=shipped.DIR) if own is not None and (own / f"{name}.toml").is_file() else base
             for name in names}
 

@@ -3875,3 +3875,20 @@ needs_owner = ["attach to epic"]   # the allowed outcomes that wait for the owne
 [repository_defaults.live_check]
 instructions = ""                  # the file with the live check's instructions (settings repository or machine folder); "" = none
 roles = []                         # the roles that get them as `{live_check}` of their prompt, and `env` in their environment
+
+[machine]
+name = ""
+
+[hub]
+url = ""
+port = 0
+token_file = "hub-token"
+poll_wait = 25
+retry_wait = 5
+lease_ttl = 120
+on_lost = "ask"
+fallback = "own"
+follow = false
+join_code_ttl = 600
+update_requires_checks = true
+result_keep = 200

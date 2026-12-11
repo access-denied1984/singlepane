@@ -447,3 +447,13 @@ providers --role worker` probes that provider and prints its pick without storin
 runs no probe and shows the `local` one as `not read yet`. On the public listener a session from
 `initData` signed with the test bot token in that folder writes `roles.worker.rounds` (200) and is refused
 `api.port` (403).
+
+## Fleet
+
+A machine joins a hub by setting `hub.url` in its own `engine.toml`. The URL is HTTPS, or HTTP on `localhost` or `127.0.0.1` with a port. An empty URL keeps the standalone settings layers. `machine.name` is a lowercase name of at most 32 letters, digits or hyphens, starting with a letter or digit; empty uses the local host name. `hub.port = 0` disables the hub listener. `hub.token_file` is relative to the machine folder unless absolute; `~` is expanded.
+
+The runner loads shipped defaults, then the hub's `fleet/<repository>.toml`, then the hub's `fleet.toml`, then its own `engine.toml`. Missing hub files are empty until received. Its own settings repository is ignored. Machine-specific keys belong in its own file; fleet keys belong in the hub files. The loader rejects a misplaced key and identifies its file and key. A standalone machine keeps the existing settings repository layers.
+
+`hub.poll_wait` and `hub.retry_wait` set runner polling and retry delays in seconds; `hub.lease_ttl` sets the lease lifetime. `hub.on_lost` is `ask` or `wait`; `hub.fallback` is `own`, `none` or `all`; `hub.follow` controls following a hub. `hub.join_code_ttl` sets the join-code lifetime, `hub.update_requires_checks` requires checks for updates, and `hub.result_keep` sets retained results. Their shipped values are in `defaults.toml`.
+
+A repository can set `machines`, `prefer`, and `on`; a repository workflow or role can set `machines`. These are lists of machine names, including names that have yet to join. When repository `machines` or `on` is unset, the hub machine is the default. `providers.<name>.account` identifies an account; when unset it is the provider name.

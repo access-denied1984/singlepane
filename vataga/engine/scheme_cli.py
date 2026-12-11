@@ -3,9 +3,9 @@ from dataclasses import fields
 
 from . import refs, scheme_check
 from .scheme import Node
-from .settings import MACHINE, REPOSITORY, SHIPPED
+from .settings import FLEET, MACHINE, REPOSITORY, SHIPPED
 
-LAYERS = (SHIPPED, REPOSITORY, MACHINE)
+LAYERS = (SHIPPED, REPOSITORY, FLEET, MACHINE)
 
 
 def check(loaded_for, repository, out):
