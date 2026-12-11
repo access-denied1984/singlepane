@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..accounts.governor import CREDITS
-from ..core import legacy
+from ..common import legacy
 from . import machine_file
 from . import scheme as schemes
 from .agents import AGENTS

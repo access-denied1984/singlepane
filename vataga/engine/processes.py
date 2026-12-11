@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from ..core import legacy
+from ..common import legacy
 from .agent import FAILED, FINISHED, RESULT_FILE, RUNNING, UNKNOWN, AgentError, AgentResult
 
 SELF_CGROUP, CGROUP_ROOT = Path("/proc/self/cgroup"), Path("/sys/fs/cgroup")

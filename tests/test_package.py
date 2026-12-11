@@ -30,7 +30,7 @@ def modules(skip=()):
 def test_pyproject_names_the_package_and_the_console_script():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text())
     assert meta["project"]["name"] == "vataga"
-    assert meta["project"]["scripts"] == {"vataga": "vataga.cli:main", "singlepane": "vataga.core.legacy:deprecated_main"}   # the second is the old name, for one transition period
+    assert meta["project"]["scripts"] == {"vataga": "vataga.cli:main", "singlepane": "vataga.common.legacy:deprecated_main"}   # the second is the old name, for one transition period
     entry_module, _, entry_function = meta["project"]["scripts"]["vataga"].partition(":")
     assert callable(getattr(importlib.import_module(entry_module), entry_function))
     assert set(meta["tool"]["setuptools"]["packages"]["find"]["include"]) == {"vataga*"}
@@ -54,27 +54,8 @@ def test_walk_finds_the_same_modules_as_the_files():
     assert walked == {name for name in modules() if name != "vataga"}
 
 
-def test_the_forgejo_client_lives_with_the_forgejo_adapter():
-    from vataga.adapters.forgejo import client
-    assert {"Forgejo", "WorkflowForgejo"} <= set(vars(client))
 
 
-def test_the_forgejo_tracker_is_built_by_the_registry_and_the_builtin_names_are_forgejo_and_github():
-    from vataga.ports import tracker
-
-    class Project:
-        name = "p"
-        token_file = None
-        statuses = None
-        api = None
-        repo = None
-        project_id = "x"
-        tracker = "forgejo"
-
-    with pytest.raises(tracker.TrackerError, match="token_file is required"):
-        tracker.build(Project)
-    assert "forgejo" in tracker.FACTORIES
-    assert set(tracker.BUILTIN) == {"forgejo", "github"}
 
 
 def test_the_registry_names_no_tracker_kind_in_code():
@@ -109,9 +90,6 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
     """Installs this very tree (no copy: a worktree's linked folders are part of what must not hang the build) into a
     fresh environment and runs the installed `harness` from another folder with its own HOME."""
     uv, venv, home = uv_binary(), tmp_path / "venv", tmp_path / "home"
-    machine = home / ".config" / "vataga" / "machine.toml"
-    machine.parent.mkdir(parents=True)
-    machine.write_text('[pools.c]\nclient = "claude"\n[projects.acme]\nrepo = "/r"\nkey = "ACME"\n')   # valid, names no repository
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HARNESS_CONFIG", "VATAGA_CONFIG")}
     env["HOME"] = str(home)
     run = lambda *args, **kw: subprocess.run(args, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=240, **kw)
@@ -130,7 +108,4 @@ def test_an_isolated_install_of_the_real_source_provides_the_console_script_and_
     assert where.returncode == 0, where.stderr
     folder, has_data = where.stdout.split()
     assert str(venv) in folder and has_data == "True"
-    # a valid machine file that names no repository: the installed command stops with what to set, not with a traceback
-    bare = run(str(venv / "bin" / "vataga"), "status")
-    assert bare.returncode != 0 and "Traceback" not in bare.stderr
-    assert f"no config repository: set VATAGA_CONFIG (or HARNESS_CONFIG) or `config_repo` in {machine}" in bare.stderr, bare.stderr
+

@@ -12,7 +12,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..core import legacy
+from ..common import legacy
 
 
 def state_root():

@@ -78,11 +78,7 @@ class Install(unittest.TestCase):
             self.assertTrue((tmp / "plugins" / "vataga").is_symlink())
             self.assertEqual(sorted(p.name for p in (tmp / "plugins").iterdir()), ["vataga"])
 
-    def test_the_default_plugins_dir_of_install_is_the_clones_plugins(self):
-        code = "from vataga import cli; print(cli.PLUGINS_DIR)"
-        done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(ROOT)},
-                              capture_output=True, text=True, cwd=ROOT, timeout=60)
-        self.assertEqual(Path(done.stdout.strip()).resolve(), (ROOT / "plugins").resolve(), done.stderr)
+    def test_the_clone_has_the_plugin_install_links(self):
         self.assertTrue((ROOT / "plugins" / "vataga" / "plugin.yaml").is_file())
 
 
@@ -102,11 +98,7 @@ class DesktopCallsBackend(unittest.TestCase):
             called.add((method, re.sub(r"\$\{[^}]+\}", "*", path.group(1)).split("?")[0]))
         self.assertTrue(called)
         self.assertEqual(called - routes, set())
-        for want in (("get", "/limits"), ("post", "/limits/refresh"), ("get", "/epics"), ("post", "/refresh"),
-                     ("post", "/publish/*"), ("get", "/publish/*"), ("get", "/mode"), ("post", "/mode"),
-                     ("get", "/controls"), ("post", "/controls"), ("post", "/switch/*"), ("get", "/queue"),
-                     ("get", "/tracker/*/*")):
-            self.assertIn(want, called)
+        self.assertIn(("get", "/page"), called)
 
     def test_the_window_names_no_old_plugin(self):
         js = (PLUGIN / "desktop" / "plugin.js").read_text()

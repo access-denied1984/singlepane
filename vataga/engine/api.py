@@ -25,7 +25,7 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from ..core import legacy
+from ..common import legacy
 from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, take, telegram_auth, webhooks
 from .adapters import github
 from .journal import Journal

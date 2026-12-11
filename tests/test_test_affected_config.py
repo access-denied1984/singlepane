@@ -74,8 +74,8 @@ def test_a_changed_test_file_selects_its_suite():
 def test_the_trees_are_the_suites():
     assert owners("tests/engine/test_deleted_path.py") == ["engine"]
     assert owners("tests/client/test_wait_gate.py") == ["client"]
-    assert owners("tests/test_config.py") == ["core"]
-    assert owners("plugins/vataga/tests/test_views.py") == ["plugins"]
+    assert owners("tests/test_package.py") == ["core"]
+    assert owners("plugins/vataga/tests/test_package.py") == ["plugins"]
     assert owners("tests/product/test_features.py") == ["product"]
     assert owners("tests/test_deny_terms.py") == ["deny-terms"]
     assert ("stories" in SUITES) == (ROOT / "stories").is_dir()
@@ -113,17 +113,13 @@ def test_prose_runs_the_gate_alone(path):
     assert set(plan(path)) == {"deny-terms"}
 
 
-@pytest.mark.parametrize("path, suite", [("docs/machine.example.toml", "core"), ("skills/retro/SKILL.md", "core"),
-                                         ("defaults/retro/procedure.md", "core"),
-                                         ("tests/engine/fixtures/facts_v1.json", "engine"),
+@pytest.mark.parametrize("path, suite", [("tests/engine/fixtures/facts_v1.json", "engine"),
                                          ("tests/engine/test_telegram_auth.py", "core")])
 def test_an_ignored_or_foreign_file_a_test_reads_still_selects_it(path, suite):
     assert suite in plan(path)
 
 
 @pytest.mark.parametrize("path, test", [
-    ("plugins/vataga/desktop/plugin.js", "tests/test_capacity_ui.py"),
-    ("plugins/vataga/desktop/plugin.js", "tests/test_controls_scope_ui.py"),
     (".gitignore", "tests/test_package.py"),
     ("vataga/web/app.js", "tests/test_page_budget.py"),
     ("tests/engine/page_waves.js", "tests/test_page_budget.py"),

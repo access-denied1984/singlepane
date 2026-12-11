@@ -1,4 +1,0 @@
-name: harness-outbox
-description: Retry the vataga retro outbox when the gateway starts
-events:
-  - gateway:startup

@@ -1,4 +1,4 @@
-"""`vataga.core.deny_terms`: where the private-name list lives, how it is read, and how it is matched."""
+"""`vataga.common.deny_terms`: where the private-name list lives, how it is read, and how it is matched."""
 import os
 import subprocess
 import sys
@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from vataga.core import deny_terms
+from vataga.common import deny_terms
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = "tests/test_deny_terms.py"

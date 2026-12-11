@@ -160,7 +160,7 @@ def test_a_missing_deny_list_refuses_every_write(tmp_path, monkeypatch):
 
 
 def test_find_text_names_the_terms_found_ignoring_case():
-    from vataga.core import deny_terms
+    from vataga.common import deny_terms
     assert deny_terms.find_text("A Quuxbert here", ["quuxbert", "zork"]) == ["quuxbert"]
     assert deny_terms.find_text("clean", ["quuxbert"]) == []
 

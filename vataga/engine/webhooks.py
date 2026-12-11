@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..core import legacy
+from ..common import legacy
 from .adapters import forgejo, github
 
 SIGNATURE = "x-hub-signature-256"

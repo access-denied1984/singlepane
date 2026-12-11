@@ -42,19 +42,18 @@ The project was called `singlepane` until 2026-12-10. For one transition period 
 
 ```bash
 vataga --help                      # every command
-vataga status                      # limit windows of every account
-vataga kanban start <project> <N>  # run one tracker card
-vataga kanban list                 # list runs
+vataga engine daemon               # keep the queue and move the tasks on
+vataga engine queue                # the queue: mode, parallel and the tasks in the owner's order
+vataga engine tasks                # each task: its step, since when, its PR
+vataga engine inbox                # what the engine asks of the owner
 ```
 
-Machine settings (accounts, paths) are a TOML file; start from
-[`docs/machine.example.toml`](docs/machine.example.toml).
+The engine's settings are described in [`docs/engine-settings.md`](docs/engine-settings.md).
 
 ## Documentation
 
-Start with [`docs/README.md`](docs/README.md). Other entry points: [`docs/events.md`](docs/events.md),
-[`docs/engine-trackers.md`](docs/engine-trackers.md), [`docs/github-issues.md`](docs/github-issues.md),
-[`product/glossary.md`](product/glossary.md).
+[`docs/engine-settings.md`](docs/engine-settings.md), [`docs/engine-trackers.md`](docs/engine-trackers.md),
+[`docs/adapters/`](docs/adapters), [`product/glossary.md`](product/glossary.md).
 
 ## License
 
