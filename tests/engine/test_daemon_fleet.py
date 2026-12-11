@@ -84,6 +84,36 @@ def test_no_discovery_when_fleet_says_so(machine, monkeypatch):
     assert len(called) == 1
 
 
+def test_hook_respects_discovery_permission_and_wakes_known_task(machine, monkeypatch):
+    found = machine.daemon(fleet=FakeFleet(discovery=False))
+    ref = Ref(REPOSITORY, 'task', '1', '')
+    found.add(ref, 'test')
+    found.woken.clear()
+    monkeypatch.setattr(found, 'discover', lambda *a: pytest.fail('discovery called'))
+    found.handle_hook('issue_comment', 'delivery', {
+        'repository': {'full_name': 'acme/demo'}, 'issue': {'number': 1},
+    })
+    assert ref.text() in found.woken
+
+
+def test_scrub_retries_after_corrupt_unknown_journal(machine):
+    found = machine.daemon()
+    found.add(Ref(REPOSITORY, 'task', '1', ''), 'test')
+    journal = Journal('owner/app', '2', machine.state)
+    journal.path.parent.mkdir(parents=True)
+    journal.path.write_text('corrupt\n')
+    machine.agent.pending = ['protected', 'left-over']
+
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == []
+    assert not found.leftovers_done
+
+    journal.path.unlink()
+    journal.append({'started': 'worker', 'handle': 'protected', 'source': 'engine'})
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == [('left-over', None)]
+
+
 def test_read_only_journal_for_remote(machine, tmp_path, monkeypatch):
     from vataga.engine.fleet.ports import Elsewhere
     from vataga.engine.journal import ReplicaWrite

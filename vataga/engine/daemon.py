@@ -829,7 +829,8 @@ class Daemon:
                 self.poll_repository(repository, engine)
             return
         news = {}
-        if found.discover and reading and (event not in webhooks.NODE_EVENTS or not self.read_nodes(repository, engine, found)):
+        if found.discover and reading and (event not in webhooks.NODE_EVENTS or not self.read_nodes(repository, engine, found)) \
+                and self.fleet.discovers(repository):
             try:
                 news = self.discover(repository, engine)[0]
             except Exception as error:      # the sources failing must not drop the wake of the references the delivery names
@@ -1083,10 +1084,14 @@ class Daemon:
                    if (e := self.engine(known.repository)) is not None}
         if not engines:
             return
-        self.leftovers_done = True
         # Local journals can contain unfinished runs even when discovery is disabled or a task moved elsewhere.
-        keep = {h for repository, name in Journal.all(self.state)
-                for h in handles_of(Journal(repository, name, self.state).read())}
+        try:
+            keep = {h for repository, name in Journal.all(self.state)
+                    for h in handles_of(Journal(repository, name, self.state).read())}
+        except Exception as error:      # unknown handles must remain safe until every journal can be read
+            self.log(f"engine: reading journals for leftover cleanup: {error}")
+            return
+        self.leftovers_done = True
         for engine in engines.values():
             pending = getattr(engine.agent, "pending_scrubs", None)
             for handle in pending() if pending else ():
