@@ -10,14 +10,14 @@ from vataga.engine.refs import Ref
 class FakeFleet:
     def __init__(self, placement=None, remote=False, discovery=True, notify=True, root=None):
         self.placement, self.remote, self.discovery, self.notify, self.root = placement, remote, discovery, notify, root
-        self.sent, self.calls = [], []
+        self.sent, self.calls, self.away = [], [], set()
 
     def place(self, daemon, reference, begun):
         self.calls.append(('place', reference, begun))
         return self.placement
 
     def send(self, daemon, reference, placement): self.sent.append((reference, placement))
-    def here(self, reference): return not self.remote
+    def here(self, reference): return not self.remote and reference not in self.away
     def discovers(self, repository): return self.discovery
     def root_of(self, reference): return self.root
     def notifies(self): return self.notify
@@ -39,6 +39,7 @@ def test_elsewhere_sends_and_takes_no_slot(machine):
     found.tick()
     assert machine.calls == [1] and found.free_slots() == 0
     fleet.placement = Elsewhere('beta')
+    fleet.away.add('demo#2')
     machine.tracker.add(2)
     found.polled_at.clear()
     found.next_poll = 0
@@ -232,3 +233,34 @@ def test_serve_starts_and_stops_fleet_around_loop(machine, monkeypatch):
     monkeypatch.setattr(found, 'tick', tick)
     found.serve(stop)
     assert fleet.calls == [('start',), ('loop',), ('stop',)]
+
+
+def test_no_free_slot_leaves_blocked_task_untouched_under_solo(machine, monkeypatch):
+    found = machine.daemon()
+    found.log = (logs := []).append
+    machine.tracker.add(1)
+    found.tick()
+    machine.tracker.add(2)
+    found.polled_at.clear()
+    found.next_poll = 0
+    found.poll()
+    assert found.free_slots() == 0 and 'demo#2' in found.known
+    found.woken['demo#2'] = 'test'
+    monkeypatch.setattr(found, 'passed_over', lambda known: pytest.fail('passed_over called'))
+    monkeypatch.setattr(found, 'blocked', lambda known: pytest.fail('blocked called'))
+    read = []
+    monkeypatch.setattr(found, 'journal', lambda engine, ref: read.append(ref) or SimpleNamespace(read=lambda: []))
+    found.dispatch()
+    assert 'demo#2' in found.woken and not [r for r in read if str(r) == 'demo#2']
+    assert not [line for line in logs if 'wait' in line and 'demo#2' in line]
+
+
+def test_held_queue_never_places_or_sends(machine, monkeypatch):
+    from vataga.engine.fleet.ports import Elsewhere
+    fleet = FakeFleet(Elsewhere('beta'))
+    found = machine.daemon(fleet=fleet)
+    machine.tracker.add(1)
+    monkeypatch.setattr(found, 'may_start', lambda: False)
+    found.tick()
+    assert 'demo#1' in found.woken
+    assert fleet.sent == [] and not [c for c in fleet.calls if c[0] == 'place']

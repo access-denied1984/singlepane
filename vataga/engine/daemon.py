@@ -1177,10 +1177,12 @@ class Daemon:
             del self.woken[reference]       # its agent runs: the step would only wait
         entries = {}
         for reference in self.woken:
+            if slots <= 0 and self.takes_slot(reference) and self.fleet.here(reference):
+                continue                    # no slot: it cannot start, and its journal need not be read again each pass
             known = self.known[reference]
             engine = self.engine(known.repository)
             if engine is not None:
-                entries[reference] = self.journal(engine, known.ref).listed()
+                entries[reference] = self.journal(engine, known.ref).read()
         place = rank(self.owner_order(), sorted(self.known, key=self.sequence.get))
         started = 0
         for reference in sorted(entries, key=lambda r: self.sort_key(r, bool(entries[r]), place)):
@@ -1191,12 +1193,8 @@ class Daemon:
                 continue
             if reference in self.busy:
                 continue
-            if not entries[reference] and self.passed_over(known):
-                continue
-            if not entries[reference] and self.blocked(known):
-                del self.woken[reference]
-                self.fleet_waits.pop(reference, None)
-                continue
+            if not (allowed or to_finish(self.engine(known.repository), entries[reference])):
+                continue                    # stays woken: starting is held
             placement = self.fleet.place(self, reference, bool(entries[reference]))
             if isinstance(placement, Hold):
                 if self.fleet_waits.get(reference) != placement.reason:
@@ -1204,20 +1202,26 @@ class Daemon:
                     self.fleet_waits[reference] = placement.reason
                 continue
             self.fleet_waits.pop(reference, None)
+            needs_slot = 0 if isinstance(placement, Elsewhere) else self.takes_slot(reference)
+            if slots <= 0 and needs_slot:
+                continue                    # stays woken until a slot is free
+            if not entries[reference] and self.passed_over(known):
+                continue                    # stays woken: a later pick may take it
+            if not entries[reference] and self.blocked(known):
+                del self.woken[reference]   # held back by its blockers: no slot; the poll wakes it when they change
+                continue
             if isinstance(placement, Elsewhere):
                 self.fleet.send(self, reference, placement)
                 del self.woken[reference]
                 continue
-            needs_slot = self.takes_slot(reference)
-            if (slots > 0 or not needs_slot) and (allowed or to_finish(self.engine(known.repository), entries[reference])):
-                self.log(f"{reference}: step ({self.woken.pop(reference)})")
-                engine = self.cache[known.repository]
-                future = self.pool.submit(self.step, engine if allowed else replace(engine, hold=True), known.ref)
-                future.add_done_callback(lambda _: self.kick.set())
-                self.busy[reference] = future
-                slots -= needs_slot
-                started += 1
-                self.moving(known.repository)
+            self.log(f"{reference}: step ({self.woken.pop(reference)})")
+            engine = self.cache[known.repository]
+            future = self.pool.submit(self.step, engine if allowed else replace(engine, hold=True), known.ref)
+            future.add_done_callback(lambda _: self.kick.set())
+            self.busy[reference] = future
+            slots -= needs_slot
+            started += 1
+            self.moving(known.repository)
         return started
 
     def moving(self, repository):
