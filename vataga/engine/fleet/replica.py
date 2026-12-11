@@ -78,8 +78,24 @@ def append(state, machine: str, batch: list[dict]) -> dict[str, int]:
                 continue
             path = Journal(repository, name, root_of(state, machine)).path
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('ab') as file:
+            with path.open('a+b') as file:
                 size = file.tell()
+                if size:
+                    file.seek(size - 1)
+                    if file.read(1) != b'\n':
+                        # A crash may leave a partial line, even inside a UTF-8 character.
+                        while size:
+                            start = max(0, size - 4096)
+                            file.seek(start)
+                            chunk = file.read(size - start)
+                            newline = chunk.rfind(b'\n')
+                            if newline != -1:
+                                size = start + newline + 1
+                                break
+                            size = start
+                        file.truncate(size)
+                        file.flush()
+                        os.fsync(file.fileno())
                 if size == offset:
                     file.write(''.join(lines).encode('utf-8'))
                     file.flush()

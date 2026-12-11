@@ -65,8 +65,13 @@ def test_resend_after_lost_answer_not_duplicated(tmp_path):
 
 
 def test_notices_journal_replicated(tmp_path):
-    journal(tmp_path, '0', b'{"asked":"help"}\n')
-    assert replica.pending(tmp_path, {}, 4096)[0]['name'] == '0'
+    source, hub = tmp_path / 'source', tmp_path / 'hub'
+    data = b'{"asked":"help"}\n'
+    journal(source, '0', data)
+    batch = replica.pending(source, {}, 4096)
+    assert batch[0]['name'] == '0'
+    assert replica.append(hub, 'beta', batch) == {'owner/app#0': len(data)}
+    assert (replica.root_of(hub, 'beta') / 'journal/owner/app/0.jsonl').read_bytes() == data
 
 
 def test_large_line_after_small_journal_is_not_starved(tmp_path):
@@ -104,3 +109,18 @@ def test_oversized_line_not_skipped_when_other_lines_fit(tmp_path):
     replica.pending(tmp_path, {}, 4)
     second = replica.pending(tmp_path, {}, 4)
     assert len(second) == 1 and second[0]['name'] == '2'
+
+
+def test_interrupted_replica_write_recovers_complete_lines(tmp_path):
+    source, hub = tmp_path / 'source', tmp_path / 'hub'
+    data = '{}\n{"text":"привет"}\n'.encode()
+    journal(source, '1', data)
+    batch = replica.pending(source, {}, 4096)
+    path = replica.root_of(hub, 'beta') / 'journal/owner/app/1.jsonl'
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data[:13])  # Interrupted in the first UTF-8 character.
+    ack = replica.append(hub, 'beta', batch)
+    assert ack == {'owner/app#1': 3}
+    retry = replica.pending(source, ack, 4096)
+    assert replica.append(hub, 'beta', retry) == {'owner/app#1': len(data)}
+    assert path.read_bytes() == data
