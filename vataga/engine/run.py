@@ -1323,7 +1323,10 @@ def read_live_instructions(ctx, name, key, folder=None):
         relative = Path(name[len("worktree:"):])
         if root is None or relative.is_absolute() or ".." in relative.parts:
             raise LiveCheckError(f"{key}: invalid worktree path")
-        file = (root / relative).resolve()
+        try:
+            file = (root / relative).resolve()
+        except (OSError, RuntimeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
         if not file.is_relative_to(root):
             raise LiveCheckError(f"{key}: {name} is outside the worktree")
         try:

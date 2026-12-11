@@ -1,6 +1,7 @@
 """Surface instructions and secret variables supplied to live-check roles."""
 from types import SimpleNamespace
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +63,32 @@ def test_worktree_instructions_symlink_outside_refused(home, tmp_path):
     work.mkdir()
     (work / 'guide.md').symlink_to(tmp_path / 'guide.md')
     with pytest.raises(run.LiveCheckError):
+        run.live_check_text(ctx, 'worker', work)
+
+
+def test_worktree_instructions_symlink_loop_is_read_error(home, tmp_path):
+    ctx = context(home, tmp_path, instructions='worktree:guide.md')
+    work = tmp_path / 'work'
+    work.mkdir()
+    (work / 'guide.md').symlink_to('guide.md')
+    with pytest.raises(run.LiveCheckError, match=r'live_check\.surfaces\.web\.instructions: cannot read'):
+        run.live_check_text(ctx, 'worker', work)
+
+
+@pytest.mark.parametrize('error', [RuntimeError, OSError])
+def test_worktree_instruction_resolution_error_is_read_error(home, tmp_path, monkeypatch, error):
+    ctx = context(home, tmp_path, instructions='worktree:guide.md')
+    work = tmp_path / 'work'
+    work.mkdir()
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path == work / 'guide.md':
+            raise error('symlink loop')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+    with pytest.raises(run.LiveCheckError, match=r'live_check\.surfaces\.web\.instructions: cannot read'):
         run.live_check_text(ctx, 'worker', work)
 
 
