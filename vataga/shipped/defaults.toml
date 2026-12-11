@@ -3876,6 +3876,14 @@ needs_owner = ["attach to epic"]   # the allowed outcomes that wait for the owne
 instructions = ""                  # the file with the live check's instructions (settings repository or machine folder); "" = none
 roles = []                         # the roles that get them as `{live_check}` of their prompt, and `env` in their environment
 
+[stand_defaults]
+slots = 1                          # `stands.<s>.slots` of a stand that sets none: rounds that may hold it at once
+timeout = 900                      # `stands.<s>.timeout` of a stand that sets none: seconds one `up` or `down` may take
+
+[tools]
+check_ttl = 600                    # seconds a tool's readiness answer is reused
+check_timeout = 60                 # seconds a tool's `check` may take
+
 [machine]
 name = ""
 

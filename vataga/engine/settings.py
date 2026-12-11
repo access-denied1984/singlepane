@@ -23,6 +23,7 @@ from .agents import AGENTS
 from .checks import CHECKS
 from .inputs import INPUTS
 from .skills import SKILL_SETS
+from .tools import TOOLS
 from .vocabulary import MERGE_METHODS, MERGE_VIA
 
 HERE = Path(__file__).resolve().parent
@@ -109,11 +110,23 @@ CAUSE_RULES = ({"step", "result"}, {"aborted"}, {"waiting_prefix"})      # the s
 
 BASE_ORDER = Leaf("list", items="list", description="Alternatives, each a list of sort keys (`name date`, `name version`, `commit date`): the first alternative that applies to every branch the glob `base` matches sorts them, the highest wins.")
 
+STAND_OUTPUT_PATTERN = re.compile(r"[a-z][a-z0-9_]*")
+
+# `live_check.surfaces.<f>`: one thing of the project the live check may drive, the stand it runs on and what that needs (docs/engine-settings.md, "`stands` and `live_check.surfaces`").
+SURFACE = Table({
+    "stand": Leaf("str", machine=True, own=True, empty=True, description="The stand the surface runs on: a key of `stands`; empty: none."),
+    "when": Leaf("str", machine=True, own=True, description="A condition over live facts (`touched('web/**') || 'web' in scenario_tags`); unset: the surface is always chosen."),
+    "tools": Leaf("list", machine=True, own=True, empty=True, description="The tools the live check needs on this surface: keys of `tools.TOOLS`."),
+    "instructions": Leaf("str", machine=True, own=True, empty=True, description="The surface's instructions: `worktree:<relative path>`, or a path in the settings repository or the machine folder."),
+    "env": Each(Leaf("str", machine=True, own=True, description="`{file:PATH}`: the variable the live check gets on this surface, read from the file when the role starts.")),
+})
+
 # `repositories.<r>.live_check`: what the roles that make the project's live check are given (docs/engine-settings.md, "live_check").
 LIVE_CHECK = Table({
     "instructions": Leaf("str", machine=True, empty=True, description="The file with the live check's instructions (a path in the settings repository or the machine folder); its text is the `{live_check}` of the prompt of each role in `roles`."),
     "env": Each(Leaf("str", machine=True, description="`{file:PATH}`: the variable the roles in `roles` get, read from the file when the role starts.")),
     "roles": Leaf("list", machine=True, empty=True, description="The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."),
+    "surfaces": Each(SURFACE),
 })
 
 # `repository_defaults.questions` and `repositories.<r>.questions`: who answers the questions raised inside a task's work (docs/engine-settings.md, "questions").
@@ -156,6 +169,11 @@ ADAPTER = Table({
     "write_args": Leaf("str", machine=True),    # {permission_mode} / {sandbox_args} of a role that writes code
     "read_args": Leaf("str", machine=True),     # the same for a role that does not
     "env": Each(Leaf("str", machine=True)),     # environment variables the command gets; {config_dir} is the provider's
+    "tools": Each(Table({
+        "args": Leaf("list", machine=True, own=True, empty=True, description="The words `{tool_args}` of `command` becomes for this tool: `{folder}`, `{run_dir}`, `{secrets_file}` are replaced."),
+        "check": Leaf("str", machine=True, own=True, description="A command; exit 0 = the tool is ready."),
+        "install": Leaf("str", machine=True, own=True, description="Text shown to the owner when the tool is not ready."),
+    })),
     "models": Each(_text()),                    # the settings' model name -> the CLI's name, where they differ
     "profiles": Each(_text()),                  # Hermes: provider -> the profile that runs it
 })
@@ -277,6 +295,21 @@ SPEC = Table({
     }),
     "agent": Table({"adapter": Leaf("str", enum=tuple(AGENTS), own=True, description="The agent adapter that runs the roles: one of the registry's (vataga/engine/agents.py).")}),
     "agents": Table({name: ADAPTER for name in AGENTS}),
+    "stands": Each(Table({
+        "up": Leaf("str", machine=True, own=True, empty=True, description="The command that brings the stand up; empty: nothing to start."),
+        "down": Leaf("str", machine=True, own=True, empty=True, description="The command that takes the stand down; empty: nothing to stop."),
+        "outputs": Each(Leaf("str", machine=True, own=True, description="A fixed output of the stand (the name matches `[a-z][a-z0-9_]*`); a line `name=value` the `up` prints overrides it.")),
+        "slots": Leaf("int", machine=True, own=True, minimum=1, description="How many rounds may hold the stand at once."),
+        "timeout": Leaf("int", machine=True, own=True, minimum=1, description="Seconds one `up` or `down` may take."),
+    })),
+    "stand_defaults": Table({
+        "slots": Leaf("int", machine=True, own=True, minimum=1, description="`stands.<s>.slots` of a stand that sets none."),
+        "timeout": Leaf("int", machine=True, own=True, minimum=1, description="`stands.<s>.timeout` of a stand that sets none."),
+    }),
+    "tools": Table({
+        "check_ttl": Leaf("int", machine=True, own=True, minimum=0, description="Seconds a tool's readiness answer is reused."),
+        "check_timeout": Leaf("int", machine=True, own=True, minimum=1, description="Seconds a tool's `check` may take."),
+    }),
     "adapter_defaults": Table(PROCESS_KNOBS),
     "adapters": Each(PROCESS),
     "api": Table({
@@ -349,6 +382,7 @@ SPEC = Table({
         "inputs": Leaf("list", empty=True, description="The input blocks the role is told at its start: keys of the registry `INPUTS` (inputs.py), in this order."),
         "skills": Leaf("list", empty=True),             # the practices the role is told to load (names in the skill set)
         "check": Leaf("str", description="The result check of the role: a key of the registry `CHECKS` (checks.py); unset: none."),
+        "tools": Leaf("list", machine=True, own=True, empty=True, description="The tools the role is given: keys of `tools.TOOLS`."),
         "tail_lines": Leaf("int", minimum=1, description="A role with a check that shows a command's output: how many of its last lines the prompt holds."),
     })),
     "providers": Each(Table({
@@ -1115,6 +1149,8 @@ class Settings:
         self.check_question_bounds()
         self.check_answered_by()
         self.check_live_check()
+        self.check_surfaces()
+        self.check_tools()
         from . import refs      # refs reads settings
         for repository in ["", *self.names("repositories")]:
             refs.prefixes(self, repository)
@@ -1154,9 +1190,70 @@ class Settings:
         environment the roles do not own; the error names the key, never the value."""
         for path, (value, _) in self.values.items():
             parts = self.segments.get(path) or tuple(path.split("."))
-            if len(parts) >= 3 and parts[-3] == "live_check" and parts[-2] == "env":
+            if len(parts) >= 3 and parts[-2] == "env" and (parts[-3] == "live_check" or (len(parts) >= 5 and parts[-5] == "live_check" and parts[-4] == "surfaces")):
                 if not (isinstance(value, str) and LIVE_CHECK_REFERENCE.fullmatch(value)):
                     self.fail(path, "must be a reference to a file, `{file:PATH}`")
+
+    def surface_paths(self):
+        """`(path, surface, key)` of every leaf directly under a surface (`env` entries excluded) of `repository_defaults` or a repository."""
+        for path in self.values:
+            parts = self.segments.get(path) or tuple(path.split("."))
+            head = 1 if parts[0] == "repository_defaults" else 2 if parts[0] == "repositories" else None
+            if head is not None and len(parts) == head + 4 and parts[head:head + 2] == ("live_check", "surfaces"):
+                yield path, parts[head + 2], parts[head + 3]
+
+    def check_surfaces(self):
+        """`stands.<s>.outputs` names, a surface's `stand`, `when`, `tools` and `instructions`; each error names the key."""
+        from . import cel, journal_facts      # noqa: F401  (registers the journal facts)
+        from .fact_registry import FACTS
+        from .scheme_check import _walk
+        for path, parts in self.segments.items():
+            if parts[0] == "stands" and len(parts) == 4 and parts[2] == "outputs" and not STAND_OUTPUT_PATTERN.fullmatch(parts[3]):
+                self.fail(path, f"names an output {parts[3]!r}: a name matches [a-z][a-z0-9_]*")
+        stands = self.names("stands")
+        for path, _name, key in self.surface_paths():
+            value = self.values[path][0]
+            if key == "stand" and value and value not in stands:
+                self.fail(path, f"names the stand {value!r}, which is not a key of stands (known: {', '.join(stands) or 'none'})")
+            elif key == "tools":
+                for tool in value:
+                    if tool not in TOOLS:
+                        self.fail(path, f"names the tool {tool!r}, which is not one of {', '.join(TOOLS)}")
+            elif key == "instructions" and value.startswith("worktree:"):
+                relative = value[len("worktree:"):]
+                if not relative or relative.startswith("/") or ".." in relative.replace("\\", "/").split("/"):
+                    self.fail(path, "must be worktree:<relative path> without .. and not absolute")
+            elif key == "when":
+                try:
+                    expr = cel.parse(value)
+                except cel.CelError as error:
+                    self.fail(path, f"is not a condition: {error}")
+                for node in _walk(expr):
+                    if isinstance(node, cel.Call):
+                        found, given = FACTS.get(node.name), len(node.args)
+                        wanted = len(found.args) if found else 0
+                        what, label = node.name, f"{node.name}()"
+                    elif isinstance(node, cel.Name):
+                        found, given, what, label = FACTS.get(node.parts[0]), 0, node.parts[0], node.parts[0]
+                        wanted = len(found.args) if found else 0
+                    else:
+                        continue
+                    if found is None:
+                        self.fail(path, f"names {what!r}, which is not a fact")
+                    if found.kind != "live":
+                        self.fail(path, f"names {what!r}, a journal fact: only live facts are allowed")
+                    if given != wanted:
+                        self.fail(path, f"calls {what!r} with {given} arguments; it takes {wanted}")
+
+    def check_tools(self):
+        """`roles.<r>.tools` and `agents.<a>.tools.<t>` name keys of `tools.TOOLS`."""
+        for path, parts in self.segments.items():
+            if parts[0] == "roles" and len(parts) == 3 and parts[2] == "tools":
+                for tool in self.values[path][0]:
+                    if tool not in TOOLS:
+                        self.fail(path, f"names the tool {tool!r}, which is not one of {', '.join(TOOLS)}")
+            elif parts[0] == "agents" and len(parts) == 5 and parts[2] == "tools" and parts[3] not in TOOLS:
+                self.fail(path, f"names the tool {parts[3]!r}, which is not one of {', '.join(TOOLS)}")
 
     def check_answered_by(self):
         """`questions.answered_by` is `owner` or the name of a role of `roles.*`; the error names the path, the key and the repository."""
