@@ -73,3 +73,12 @@ def test_show_prints_the_layer_of_an_edge(home):
     assert "reviewer: go: reviewer -> done [when result == 'go' && !needs_work] order 0 (repository)" in lines
     assert "reviewer: no_go: reviewer -> @owner [when result == 'no_go'] order 7 (machine)" in lines
     assert any(line.startswith("node worker") and "kind=role" in line for line in lines)
+
+
+def test_show_reports_fleet_layer(tmp_path):
+    (tmp_path / "engine.toml").write_text('[hub]\nurl = "https://alpha"\n')
+    (tmp_path / "fleet.toml").write_text(SCHEME)
+    loaded = lambda repository: settings.load(repository, tmp_path / "machine.toml", shipped=shipped.DIR)
+    out = io.StringIO()
+    assert scheme_cli.show(loaded, "owner/app", "flowx", out) == 0
+    assert "(fleet)" in out.getvalue()
