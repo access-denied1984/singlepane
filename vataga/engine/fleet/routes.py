@@ -10,10 +10,11 @@ import os
 import re
 import secrets
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from .. import api, settings
-from . import store
+from . import channel, clock, store
 
 HUB_ROUTES = {}                 # (method, path) -> handler: all the runner listener serves
 JOINING = threading.Lock()      # the check of a name and its row are one step
@@ -62,13 +63,44 @@ def hashed(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def online(server, machine):
-    if machine.hub:
-        return True
-    if machine.last_seen is None:
-        return False
-    window = server.loaded.value("hub.lease_ttl") + server.loaded.value("hub.poll_wait")
-    return moment(server) - datetime.fromisoformat(machine.last_seen) <= timedelta(seconds=window)
+def poll(server, query, headers, body):
+    """`POST /api/hub/poll` (C5): record the runner's snapshot and results, answer with its commands; held while there are none."""
+    given = asked(body)
+    machine = store.machines(server.state).get(headers[":machine"])
+    if given is None or machine is None or given.get("machine", machine.name) != machine.name:
+        return 400, {"error": "expected a poll body of the machine that sends it"}
+    held = term_of(server.state)
+    sent = given.get("term")
+    if sent is not None and not (isinstance(sent, list) and len(sent) == 2 and type(sent[0]) is int and isinstance(sent[1], str)):
+        return 400, {"error": "term is [number, name]"}
+    if any(given.get(key) is not None and type(given[key]) is not int for key in ("slots_free", "slots_total")):
+        return 400, {"error": "slots_free and slots_total are integers"}
+    if sent is not None and held is not None and tuple(sent) > held[0]:
+        return 409, {"term": list(held[0]), "hub_url": held[1]}
+    now = moment(server)
+    channel.record(server.state, server.loaded, machine, given.get("results"))
+    row = channel.heartbeat(server.state, machine, given, now)
+    until = clock.elapsed() + server.loaded.value("hub.poll_wait") if given.get("wait") is True else None
+    return 200, channel.answer(server.state, server.loaded, row, given, now, until)
+
+
+def term_of(state):
+    row = channel.term_row(state)
+    return None if row is None else ((row["number"], row["name"]), row.get("hub_url", ""))
+
+
+def result(server, query, headers, body):
+    """`POST /api/hub/result {id, outcome, detail}`: a command's result, recorded once."""
+    given = asked(body)
+    if given is None or not isinstance(given.get("id"), str) or not isinstance(given.get("outcome"), str):
+        return 400, {"error": "expected {id, outcome, detail}"}
+    name = headers[":machine"]
+    if given["id"] not in {command.id for command in store.pending(server.state, name)} and store.result_of(server.state, given["id"]) is None:
+        return 404, {"error": "no such command for this machine"}
+    detail = given.get("detail") if isinstance(given.get("detail"), dict) else {}
+    store.record_result(server.state, store.Result(given["id"], given["outcome"], detail, store.now_text()),
+                        server.loaded.value("hub.result_keep"))
+    return 200, {"ok": True}
 
 
 def listed(server, machine, held, hub_name):
@@ -80,7 +112,7 @@ def listed(server, machine, held, hub_name):
         wanted = loaded.value(f"repositories.{repository}.on")
         wanted = ([hub_name] if hub_name in allowed else []) if wanted is None else wanted
         repositories[repository] = {"may": machine.name in allowed, "on": machine.name in wanted}
-    return {"name": machine.name, "hub": machine.hub, "online": online(server, machine), "last_seen": machine.last_seen,
+    return {"name": machine.name, "hub": machine.hub, "online": channel.online(machine, server.loaded), "last_seen": machine.last_seen,
             "version": machine.version, "commit": machine.commit, "api_url": machine.api_url,
             "slots": {"free": machine.slots_free, "total": machine.slots_total},
             "leases": sorted(reference for reference, lease in held.items() if lease.machine == machine.name),
@@ -131,12 +163,15 @@ def ensure_self(loaded, state):
             handle.write(token + "\n")
         os.chmod(file, 0o600)
     name, digest = settings.machine_name(loaded), hashed(token)
+    from ..daemon import Checkout
     row = store.machines(state).get(name)
-    if row is None or not row.hub or row.token_sha256 != digest:
-        store.save_machine(state, store.Machine(name, digest, row.joined_at if row else store.now_text(), row.last_seen if row else None, hub=True))
+    commit, version = Checkout().head() or "", api.version()
+    if row is None or not row.hub or (row.token_sha256, row.commit, row.version) != (digest, commit, version):
+        store.save_machine(state, replace(row, token_sha256=digest, commit=commit, version=version, hub=True) if row else
+                           store.Machine(name, digest, store.now_text(), None, hub=True, commit=commit, version=version))
 
 
-HUB_ROUTES[("POST", "/api/hub/join")] = join
+HUB_ROUTES.update({("POST", "/api/hub/join"): join, ("POST", "/api/hub/poll"): poll, ("POST", "/api/hub/result"): result})
 api.ROUTES.update({("GET", "/api/machines"): get_machines, ("POST", "/api/machines/join-code"): join_code,
                    ("DELETE", "/api/machines/{m}"): delete_machine})
 api.NAMED_ROUTES.append((re.compile(r"/api/machines/([^/]+)"), "/api/machines/{m}"))
