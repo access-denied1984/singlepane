@@ -281,6 +281,7 @@ SPEC = Table({
         "token_file": Leaf("str", own=True),
         "poll_wait": Leaf("int", minimum=1, own=True),
         "retry_wait": Leaf("int", minimum=1, own=True),
+        "request_timeout": Leaf("int", minimum=1, own=True),
         "lease_ttl": Leaf("int", minimum=10),
         "on_lost": Leaf("str", enum=("ask", "wait")),
         "fallback": Leaf("str", enum=("own", "none", "all"), own=True),

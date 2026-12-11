@@ -3893,6 +3893,7 @@ port = 0
 token_file = "hub-token"
 poll_wait = 25
 retry_wait = 5
+request_timeout = 120
 lease_ttl = 120
 on_lost = "ask"
 fallback = "own"
