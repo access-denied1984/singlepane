@@ -1333,11 +1333,17 @@ def read_live_instructions(ctx, name, key, folder=None):
             return file.read_text().rstrip("\n")
         except (OSError, UnicodeDecodeError):
             raise LiveCheckError(f"{key}: cannot read {name}") from None
-    roots = [Path(root).resolve() for root in (loaded.repo, loaded.files[settings.MACHINE].parent) if root is not None]
+    try:
+        roots = [Path(root).resolve() for root in (loaded.repo, loaded.files[settings.MACHINE].parent) if root is not None]
+    except (OSError, RuntimeError):
+        raise LiveCheckError(f"{key}: cannot read {name}") from None
     own = Path(name).expanduser()
     candidates = [own] if own.is_absolute() else [root / name for root in roots]
     for file in candidates:
-        file = file.resolve()
+        try:
+            file = file.resolve()
+        except (OSError, RuntimeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
         if file.is_file() and any(file.is_relative_to(root) for root in roots):
             try:
                 return file.read_text().rstrip("\n")

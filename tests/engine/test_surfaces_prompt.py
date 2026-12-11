@@ -92,6 +92,28 @@ def test_worktree_instruction_resolution_error_is_read_error(home, tmp_path, mon
         run.live_check_text(ctx, 'worker', work)
 
 
+def test_regular_instruction_symlink_loop_is_read_error(home, tmp_path):
+    ctx = context(home, tmp_path, instructions='loop.md')
+    (home.root / 'loop.md').symlink_to('loop.md')
+    with pytest.raises(run.LiveCheckError, match=r'live_check\.surfaces\.web\.instructions: cannot read'):
+        run.live_check_text(ctx, 'worker', tmp_path)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError])
+def test_regular_instruction_resolution_error_is_read_error(home, tmp_path, monkeypatch, error):
+    ctx = context(home, tmp_path)
+    original = Path.resolve
+
+    def resolve(path, *args, **kwargs):
+        if path == home.root / 'guide.md':
+            raise error('filesystem error')
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+    with pytest.raises(run.LiveCheckError, match=r'live_check\.surfaces\.web\.instructions: cannot read'):
+        run.live_check_text(ctx, 'worker', tmp_path)
+
+
 def test_unavailable_surface_listed(home, tmp_path):
     ctx = context(home, tmp_path, unavailable=['app'])
     assert 'unavailable: app did not come up' in run.live_check_text(ctx, 'worker', tmp_path)
