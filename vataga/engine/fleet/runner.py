@@ -14,7 +14,7 @@ from pathlib import Path
 from .. import providers as provider_checks, refs, settings
 from ..agents import AGENTS
 from ..journal import Journal
-from . import clock, keys, store
+from . import clock, keys, replica, store
 from .ports import Here, Hold
 
 STATE_FILE = "runner.json"
@@ -344,7 +344,7 @@ class Runner:
         with self.lock:
             sent = list(self.results)
             body = {**self.snapshot, "machine": self.name, "sent_at": datetime.now(timezone.utc).isoformat(),
-                    "commits_ahead": {}, "readings": [], "journal": [], "results": sent,
+                    "commits_ahead": {}, "readings": [], "journal": replica.pending(self.state, store.read(store.folder(self.state), "offsets.json", {}), loaded.value("hub.replica_batch")), "results": sent,
                     "wait": False}
         began = clock.elapsed()
         request = urllib.request.Request(loaded.value("hub.url").rstrip("/") + "/api/hub/poll", data=json.dumps(body).encode("utf-8"),
@@ -358,6 +358,14 @@ class Runner:
             raise
         if not isinstance(answer, dict):
             raise ValueError("the hub's answer is not an object")
+        acks = answer.get("acks")
+        journal_acks = acks.get("journal") if isinstance(acks, dict) else None
+        if isinstance(journal_acks, dict):
+            with store.locked(self.state) as folder:
+                offsets = store.read(folder, "offsets.json", {})
+                offsets.update({key: value for key, value in journal_acks.items()
+                                if isinstance(key, str) and isinstance(value, int) and not isinstance(value, bool) and value >= 0})
+                store.write(folder, "offsets.json", offsets)
         with self.lock:
             done = {one["id"] for one in sent}
             self.results = [one for one in self.results if one["id"] not in done]
