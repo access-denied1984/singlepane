@@ -202,3 +202,21 @@ def test_held_queue_never_places_or_sends(machine, monkeypatch):
     found.tick()
     assert 'demo#1' in found.woken
     assert fleet.sent == [] and not [c for c in fleet.calls if c[0] == 'place']
+
+
+def test_elsewhere_sends_with_no_free_slot(machine):
+    from vataga.engine.fleet.ports import Elsewhere, Here
+    fleet = FakeFleet(Here())
+    found = machine.daemon(fleet=fleet)
+    machine.tracker.add(1)
+    found.tick()
+    assert machine.calls == [1] and found.free_slots() == 0
+    machine.tracker.add(2)
+    found.polled_at.clear()
+    found.next_poll = 0
+    found.tick()
+    assert 'demo#2' in found.woken and machine.calls == [1]      # Here at no slot: stays woken
+    fleet.placement = Elsewhere('beta')
+    found.tick()
+    assert fleet.sent == [('demo#2', Elsewhere('beta'))] and 'demo#2' not in found.woken
+    assert machine.calls == [1]

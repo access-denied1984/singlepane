@@ -72,6 +72,7 @@ from .journal import Journal, ReadOnly, state_root
 from .rounds import begun, last_ended
 from . import fleet as fleet_
 from .fleet.ports import Elsewhere, Hold
+from .fleet.solo import Solo
 from . import works_on
 from .works_on import SOURCES, Found
 from .ports import Epic, NotifyError, QueueEntry, blocked_reason
@@ -1163,10 +1164,12 @@ class Daemon:
         allowed = self.may_start() and self.moved_to is None
         for reference in [r for r in self.woken if r in self.flying and self.known[r].tokens <= 1]:
             del self.woken[reference]       # its agent runs: the step would only wait
+        for reference in [r for r in self.fleet_waits if r not in self.woken]:
+            del self.fleet_waits[reference]     # no longer waiting: a later identical hold is logged again
         entries = {}
         for reference in self.woken:
-            if slots <= 0 and self.takes_slot(reference) and self.fleet.here(reference):
-                continue                    # no slot: it cannot start, and its journal need not be read again each pass
+            if slots <= 0 and isinstance(self.fleet, Solo) and self.takes_slot(reference):
+                continue                    # Solo only places Here: no slot, no start, and no journal read each pass
             known = self.known[reference]
             engine = self.engine(known.repository)
             if engine is not None:
