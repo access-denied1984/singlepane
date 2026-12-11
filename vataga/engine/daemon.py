@@ -367,6 +367,8 @@ class Daemon:
         files = [self.machine_file, self.machine_file.parent / settings.ENGINE_FILE]
         if repo is not None:
             files += [repo / settings.REPOSITORY_FOLDER / f"{name}.toml" for name in self.loaded.names("repositories")]
+        root = self.machine_file.parent
+        files += [root / "fleet.toml", *sorted((root / "fleet").rglob("*.toml"))]      # what the hub sent a runner
         return {str(file): file.stat().st_mtime_ns if file.exists() else None for file in files}
 
     def reload(self, force=False):
@@ -1150,6 +1152,8 @@ class Daemon:
         """Whether a reference that has not begun is a card `queue.take` does not pick now: the next pick follows the settings as they are,
         so a card picked by other settings (or not read since they changed) does not start."""
         repository, reference = known.repository, known.ref.text()
+        if not self.fleet.discovers(repository):
+            return False  # The hub already selected the task; placement still checks its lease.
         loaded = self.loaded_of(repository)
         if not take.from_queue(loaded, repository, known.ref.workflow):
             return False
