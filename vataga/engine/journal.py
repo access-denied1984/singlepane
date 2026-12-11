@@ -98,3 +98,12 @@ class Journal:
                     break
                 raise ValueError(f"{self.path}: line {number + 1} is not JSON")
         return entries
+
+
+class ReplicaWrite(Exception):
+    """A replica journal cannot be written by this daemon."""
+
+
+class ReadOnly(Journal):
+    def append(self, entry, only_new=False):
+        raise ReplicaWrite(f"replica journal is read-only: {self.path}")
