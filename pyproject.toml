@@ -14,7 +14,6 @@ test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4", "pytest-bdd
 
 [project.scripts]
 vataga = "vataga.cli:main"
-singlepane = "vataga.common.legacy:deprecated_main"
 
 [tool.setuptools.packages.find]
 include = ["vataga*"]

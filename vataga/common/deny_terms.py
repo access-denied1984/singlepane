@@ -8,7 +8,6 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import legacy
 
 ENV = "VATAGA_DENY_TERMS"
 FILE = "deny_terms.txt"
@@ -18,7 +17,7 @@ INTEGRITY = re.compile(r'^\s*"integrity": "sha\d+-[A-Za-z0-9+/=]+",?$')   # a lo
 
 def path(env=os.environ, home=None) -> Path:
     """The list's file: the environment's `VATAGA_DENY_TERMS` when set and non-empty, else the machine folder's."""
-    value = legacy.get(env, ENV, "")
+    value = env.get(ENV, "")
     if value:
         return Path(value)
     from ..settings import names   # imported here: the settings package itself imports the core

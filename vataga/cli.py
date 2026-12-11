@@ -551,12 +551,11 @@ def run_engine_open(args):
 
 def run_engine_endpoint(args):
     """`engine endpoint --json`: where the local API is and which file holds its token (never the token itself)."""
-    from .common import legacy
     from .engine import settings
     try:
         loaded = settings.load(None, args.config, shipped=shipped.DIR)
         print(json.dumps({"api": f"http://127.0.0.1:{loaded.value('api.port')}",
-                          "token_file": str(legacy.file(Path(loaded.value("api.token_file")).expanduser())),
+                          "token_file": str(Path(loaded.value("api.token_file")).expanduser()),
                           "answer_wait": loaded.value("inbox.answer_wait")}))      # how long the API may hold an answer
     except (settings.SettingsError, OSError) as error:
         print(json.dumps({"error": str(error)}))

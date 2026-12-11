@@ -28,7 +28,6 @@ import tarfile
 import threading
 from pathlib import Path
 
-from . import legacy
 
 KEEP = 3        # versions kept: the one that runs, the one waiting and the last ones before them
 
@@ -53,7 +52,7 @@ def load_json(path, default):
 
 
 def default_root():
-    return legacy.folder(Path.home() / ".local" / "share" / "vataga")
+    return Path.home() / ".local" / "share" / "vataga"
 
 
 
