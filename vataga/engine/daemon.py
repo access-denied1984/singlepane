@@ -1084,9 +1084,9 @@ class Daemon:
         if not engines:
             return
         self.leftovers_done = True
-        # A task now elsewhere can still have an unfinished run in this machine's journal.
-        keep = {h for known in self.known.values() if (e := self.engine(known.repository)) is not None
-                for h in handles_of(Journal(e.repository, known.ref.name(), e.state).read())}
+        # Local journals can contain unfinished runs even when discovery is disabled or a task moved elsewhere.
+        keep = {h for repository, name in Journal.all(self.state)
+                for h in handles_of(Journal(repository, name, self.state).read())}
         for engine in engines.values():
             pending = getattr(engine.agent, "pending_scrubs", None)
             for handle in pending() if pending else ():

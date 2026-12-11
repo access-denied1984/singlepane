@@ -156,6 +156,22 @@ def test_scrub_cleans_leftovers_with_mixed_placement(machine, tmp_path):
     assert not (tmp_path / 'replica').exists()
 
 
+def test_scrub_preserves_unknown_local_journal_without_discovery(machine):
+    from vataga.engine.agent import FINISHED
+    fleet = FakeFleet(discovery=False)
+    found = machine.daemon(fleet=fleet)
+    machine.tracker.add(1)
+    found.add(Ref(REPOSITORY, 'task', '1', ''), 'test')
+    machine.journal(2).append({'started': 'worker', 'handle': 'finished-run', 'source': 'engine'})
+    machine.agent.state['finished-run'] = FINISHED
+    machine.agent.pending = ['finished-run', 'left-over']
+
+    found.poll_repository(REPOSITORY, found.engine(REPOSITORY))
+    assert 'demo#2' not in found.known
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == [('left-over', None)]
+
+
 def test_orphan_scan_waits_until_remote_task_is_local(machine):
     fleet = FakeFleet(remote=True)
     found = machine.daemon(fleet=fleet)
