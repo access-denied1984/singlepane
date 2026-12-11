@@ -78,3 +78,44 @@ def choose(ctx, selection):
         elif answer is not False:
             reasons.append(f"surface {surface.name}: when is not a condition (it gave {type(answer).__name__})")
     return chosen, reasons
+
+
+def env_conflicts(chosen, general):
+    """Name every conflicting setting without reading the referenced files."""
+    refs = {}
+    for name, ref in general.items():
+        refs.setdefault(name, []).append((f"live_check.env.{name}", ref))
+    for surface in chosen:
+        for name, ref in surface.env.items():
+            refs.setdefault(name, []).append((f"live_check.surfaces.{surface.name}.env.{name}", ref))
+    return sorted(key for entries in refs.values() if len({ref for _, ref in entries}) > 1 for key, _ in entries)
+
+
+def text(ctx, chosen, stands, unavailable, folder):
+    """Describe the chosen surfaces without exposing their environment values."""
+    from . import run
+    sections = []
+    for surface in chosen:
+        lines = [f"### Surface {surface.name}"]
+        if surface.instructions:
+            lines.append(run.read_live_instructions(ctx, surface.instructions, f"live_check.surfaces.{surface.name}.instructions", folder))
+        if surface.stand in unavailable:
+            lines.append(f"unavailable: {surface.stand} did not come up")
+        else:
+            for stand in stands:
+                if stand.get("stand") == surface.stand:
+                    lines.append(f"stand {surface.stand}, slot {stand['slot']}")
+                    lines.extend(f"{key}={value}" for key, value in sorted(stand.get("outputs", {}).items()))
+        if surface.env:
+            lines.append("Variables: " + ", ".join(sorted(surface.env)))
+        sections.append("\n".join(lines))
+    return "\n\n" + "\n\n".join(sections) + "\n" if sections else ""
+
+
+def env(ctx, chosen):
+    """Read the chosen surfaces' variables, naming the setting on failure."""
+    from . import run
+    found = {}
+    for surface in chosen:
+        found.update(run.read_live_env(surface.env, f"live_check.surfaces.{surface.name}.env"))
+    return found

@@ -54,7 +54,7 @@ from . import entries as entries_module
 from . import findings as findings_module
 from . import remainders
 from . import flow as flow_module
-from . import pin, vocabulary
+from . import pin, vocabulary, surfaces
 from .pin import PinnedJournal
 from .scheme_flow import SchemeFlow
 from .decisions import Ask, End, Step, Wait
@@ -1302,22 +1302,54 @@ def live_check_roles(ctx):
     return ctx.loaded.repository_value(ctx.engine.repository, "live_check.roles") or []
 
 
-def live_check_text(ctx, role):
+def live_check_text(ctx, role, folder=None):
     """The instructions file of the live check as `{live_check}` of the prompt of `role` (empty for a role not in `live_check.roles`).
     The file is in the settings repository or the machine folder; one anywhere else is refused."""
     loaded = ctx.loaded
     name = loaded.repository_value(ctx.engine.repository, "live_check.instructions")
-    if role not in live_check_roles(ctx) or not name:
+    if role not in live_check_roles(ctx):
         return ""
-    key = "live_check.instructions"
-    roots = [Path(root).resolve() for root in (loaded.repo, loaded.files[settings.MACHINE].parent) if root is not None]
+    result = stands_of_round(ctx)
+    extra = surfaces.text(ctx, chosen_surfaces(ctx, result), result.get("stands", []), result.get("unavailable", []), folder) if result else ""
+    if not name:
+        return extra
+    return "\nHow to make the live check:\n" + read_live_instructions(ctx, name, "live_check.instructions") + "\n" + extra
+
+
+def read_live_instructions(ctx, name, key, folder=None):
+    loaded = ctx.loaded
+    if name.startswith("worktree:"):
+        try:
+            root = Path(folder).resolve() if folder is not None else None
+        except (OSError, RuntimeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
+        relative = Path(name[len("worktree:"):])
+        if root is None or relative.is_absolute() or ".." in relative.parts:
+            raise LiveCheckError(f"{key}: invalid worktree path")
+        try:
+            file = (root / relative).resolve()
+        except (OSError, RuntimeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
+        if not file.is_relative_to(root):
+            raise LiveCheckError(f"{key}: {name} is outside the worktree")
+        try:
+            return file.read_text().rstrip("\n")
+        except (OSError, UnicodeDecodeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
+    try:
+        roots = [Path(root).resolve() for root in (loaded.repo, loaded.files[settings.MACHINE].parent) if root is not None]
+    except (OSError, RuntimeError):
+        raise LiveCheckError(f"{key}: cannot read {name}") from None
     own = Path(name).expanduser()
     candidates = [own] if own.is_absolute() else [root / name for root in roots]
     for file in candidates:
-        file = file.resolve()
+        try:
+            file = file.resolve()
+        except (OSError, RuntimeError):
+            raise LiveCheckError(f"{key}: cannot read {name}") from None
         if file.is_file() and any(file.is_relative_to(root) for root in roots):
             try:
-                return "\nHow to make the live check:\n" + file.read_text().rstrip("\n") + "\n"
+                return file.read_text().rstrip("\n")
             except (OSError, UnicodeDecodeError):
                 break
         if file.is_file():
@@ -1330,11 +1362,19 @@ def live_check_env(ctx, role):
     unreadable file is a `LiveCheckError` naming the key."""
     if role not in live_check_roles(ctx):
         return {}
-    found = {}
     table = {**ctx.loaded.table("repository_defaults.live_check.env"), **ctx.loaded.table(f"repositories.{ctx.engine.repository}.live_check.env")}
+    chosen = chosen_surfaces(ctx, stands_of_round(ctx))
+    conflicts = surfaces.env_conflicts(chosen, table)
+    if conflicts:
+        raise LiveCheckError("conflicting live-check variables: " + ", ".join(conflicts))
+    return {**read_live_env(table, "live_check.env"), **surfaces.env(ctx, chosen)}
+
+
+def read_live_env(table, prefix):
+    found = {}
     for name, reference in table.items():
         path = reference[len("{file:"):-1]
-        key = f"live_check.env.{name}"
+        key = f"{prefix}.{name}"
         try:
             text = Path(path).expanduser().read_text()
         except (OSError, UnicodeDecodeError) as error:
@@ -1375,18 +1415,32 @@ def role_prompt(ctx, role, folder, selection=None):
     return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts), inputs=inputs.blocks(ctx, role),
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
-                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role),
+                         skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role, folder),
                          qa=check_text(ctx, role, selection),
                          **words)
 
 
+def stands_of_round(ctx):
+    """The latest stand result of the current round, or None."""
+    for entry in reversed(getattr(ctx, "round", ())):
+        if "result" not in entry or "role" in entry:
+            continue
+        action = action_of(getattr(ctx, "flow", None), entry.get("step"))
+        if action and action[0] == "stands up":
+            data = entry.get("data")
+            return data if isinstance(data, dict) else {}
+    return None
+
+
+def chosen_surfaces(ctx, result):
+    if result is None:
+        return []
+    return [surface for surface in surfaces.configured(ctx.loaded, ctx.engine.repository) if surface.name in result.get("surfaces", [])]
+
+
 def surfaces_of_round(ctx):
-    """The `surfaces` of the round's latest `stands up` result (an action's result: no role), `[]` without one."""
-    for entry in reversed(ctx.round):
-        data = entry.get("data")
-        if "step" in entry and "role" not in entry and "result" in entry and isinstance(data, dict) and isinstance(data.get("surfaces"), list):
-            return [name for name in data["surfaces"] if isinstance(name, str)]
-    return []
+    result = stands_of_round(ctx)
+    return [name for name in result.get("surfaces", []) if isinstance(name, str)] if result else []
 
 
 def role_ready(ctx, step):
@@ -1799,6 +1853,8 @@ def scrub_stopped(engine, entries, stopping):
     the output of a command node's run is scrubbed here too."""
     from . import command_node          # it imports this module
     scrub = getattr(engine.agent, "scrub", None)
+    pinned = pin.pin_of(entries)
+    flow = SchemeFlow(pin.pinned_scheme(pinned.get("name", ""), pinned), settings.SettingsLive(engine.loaded, engine.repository), True) if pinned else engine.workflow
     found = True
     for item in stopping["stopping"]:
         if runs_of(entries, item["step"], item["handle"]) != "agent":
@@ -1810,7 +1866,7 @@ def scrub_stopped(engine, entries, stopping):
             continue
         role = next((e["role"] for e in reversed(entries) if e.get("handle") == item["handle"] and "role" in e), item["step"])
         try:
-            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine), role)
+            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine, flow=flow, round=entries[last_ended(entries) + 1:]), role)
         except LiveCheckError:
             values = None
         found = bool(scrub(item["handle"], hidden=list(values.values()) if values else None)) and found
