@@ -130,22 +130,21 @@ def test_remote_agent_is_not_woken_after_placement_changes(machine):
     assert ref.text() not in found.woken
 
 
-def test_scrub_waits_for_a_local_reference(machine):
+def test_scrub_remote_reference_preserves_its_local_unfinished_handle(machine):
     fleet = FakeFleet(remote=True)
     found = machine.daemon(fleet=fleet)
     ref = Ref(REPOSITORY, 'task', '1', '')
     found.add(ref, 'test')
-    machine.agent.pending = ['left-over']
-    found.scrub_leftovers()
-    assert machine.agent.scrubs == []
-    fleet.remote = False
+    machine.journal(1).append({'started': 'worker', 'handle': 'protected', 'source': 'engine'})
+    machine.agent.pending = ['protected', 'left-over']
     found.scrub_leftovers()
     assert machine.agent.scrubs == [('left-over', None)]
 
 
-def test_scrub_waits_for_remote_reference_among_local_tasks(machine):
+def test_scrub_cleans_leftovers_with_mixed_placement(machine, tmp_path):
     fleet = FakeFleet()
     fleet.here = lambda reference: reference != 'demo#2'
+    fleet.root_of = lambda reference: tmp_path / 'replica' if reference == 'demo#2' else None
     found = machine.daemon(fleet=fleet)
     for number in ('1', '2'):
         found.add(Ref(REPOSITORY, 'task', number, ''), 'test')
@@ -153,11 +152,8 @@ def test_scrub_waits_for_remote_reference_among_local_tasks(machine):
     machine.agent.pending = ['remote-run', 'left-over']
 
     found.scrub_leftovers()
-    assert machine.agent.scrubs == []
-
-    fleet.here = lambda reference: True
-    found.scrub_leftovers()
     assert machine.agent.scrubs == [('left-over', None)]
+    assert not (tmp_path / 'replica').exists()
 
 
 def test_orphan_scan_waits_until_remote_task_is_local(machine):

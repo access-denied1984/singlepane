@@ -1079,16 +1079,14 @@ class Daemon:
         (a daemon that died between the run's end and its scrub) are scrubbed; their values cannot be verified, so the files are deleted."""
         if self.leftovers_done or not self.known:
             return
-        # Agent folders are shared, so a remote reference may still protect a local handle.
-        if any(not self.fleet.here(reference) for reference in self.known):
-            return
-        engines = {id(e.agent): e for reference, known in self.known.items() if self.fleet.here(reference)
+        engines = {id(e.agent): e for known in self.known.values()
                    if (e := self.engine(known.repository)) is not None}
         if not engines:
             return
         self.leftovers_done = True
-        keep = {h for reference, known in self.known.items() if self.fleet.here(reference) if (e := self.engine(known.repository)) is not None
-                for h in self.handles_in(e, reference, known.ref)}
+        # A task now elsewhere can still have an unfinished run in this machine's journal.
+        keep = {h for known in self.known.values() if (e := self.engine(known.repository)) is not None
+                for h in handles_of(Journal(e.repository, known.ref.name(), e.state).read())}
         for engine in engines.values():
             pending = getattr(engine.agent, "pending_scrubs", None)
             for handle in pending() if pending else ():
