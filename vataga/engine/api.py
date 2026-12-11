@@ -25,11 +25,12 @@ from importlib import metadata
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import api_json, chat, events, inbox, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, take, telegram_auth, webhooks
+from . import api_json, chat, events, inbox, journal, look as look_files, machine_file, notify, providers, refs, report, run, settings, settings_view, take, telegram_auth, webhooks
 from .adapters import github
+from .fleet import store
 from .journal import Journal
 
-LOCAL, PUBLIC = "local", "public"
+LOCAL, PUBLIC, HUB = "local", "public", "hub"
 WEB = Path(__file__).resolve().parent.parent / "web"
 ROUTES = {}             # (method, path) -> handler(server, query, headers, body) -> (status, json-able)
 HOST = "127.0.0.1"
@@ -895,6 +896,10 @@ def route(listener, method, path, query, headers, body):
     if server is None:
         return reply(503, {"error": "api server not running"})
     headers = {**headers, ":listener": listener}        # whatever a client sent under this name is overwritten
+    if listener == HUB:
+        return hub_route(server, method, path, headers, body)
+    if path.startswith("/api/hub/") and (listener, method, path) != (LOCAL, "POST", "/api/hub/promote"):
+        return reply(404, {"error": "not found"})       # the runner channel is on its own listener
     if listener == LOCAL:
         port = server.local_port
         if headers.get("host") not in (f"{HOST}:{port}", f"localhost:{port}"):
@@ -916,15 +921,31 @@ def route(listener, method, path, query, headers, body):
     return dispatch(server, method, path, query, headers, body)
 
 
-NAMED = re.compile(r"/api/roles/([^/]+)/instruction")      # the routes with a name in the path: ROUTES holds them under `{name}`
+def hub_route(server, method, path, headers, body):
+    """One request of the runner listener: only `HUB_ROUTES`; every one but join carries `Authorization: Machine <token>` of a joined machine."""
+    handler = _fleet_routes.HUB_ROUTES.get((method, path))
+    if handler is None:
+        return reply(404, {"error": "not found"})
+    if (method, path) != ("POST", "/api/hub/join"):
+        value = headers.get("authorization", "")
+        found = store.by_token(server.state, value[len("Machine "):].strip()) if value.startswith("Machine ") else None
+        if found is None:
+            return reply(401, {"error": "refused"})
+        headers = {**headers, ":machine": found.name}
+    return reply(*handler(server, {}, headers, body))
+
+
+NAMED_ROUTES = [(re.compile(r"/api/roles/([^/]+)/instruction"), "/api/roles/{name}/instruction")]   # the routes with a name in the path: (path, the key ROUTES holds it under)
 
 
 def dispatch(server, method, path, query, headers, body):
     handler = ROUTES.get((method, path))
-    named = NAMED.fullmatch(path) if method in ("PUT", "GET", "DELETE") else None
-    if handler is None and named:
-        handler = ROUTES.get((method, "/api/roles/{name}/instruction"))
-        headers = {**headers, ":name": unquote(named.group(1))}
+    if handler is None and method in ("PUT", "GET", "DELETE"):
+        for pattern, template in NAMED_ROUTES:
+            named = pattern.fullmatch(path)
+            if named and (found := ROUTES.get((method, template))):
+                handler, headers = found, {**headers, ":name": unquote(named.group(1))}
+                break
     if handler is None:
         return reply(404, {"error": "not found"})
     status, found = handler(server, query, headers, body)
@@ -1056,6 +1077,15 @@ class Server:
     def public_port(self):
         return self.listeners[PUBLIC].server_address[1]
 
+    @property
+    def state(self):
+        return getattr(self.daemon, "state", None) or journal.state_root()
+
+    @property
+    def hub_port(self):
+        """The runner listener's port; None when `hub.port` is 0 (no listener)."""
+        return self.listeners[HUB].server_address[1] if HUB in self.listeners else None
+
     def handler(self, listener):
         owner = self
 
@@ -1098,7 +1128,10 @@ class Server:
         global ACTIVE
         self.token = token(self.loaded)
         try:
-            for listener, port in zip((LOCAL, PUBLIC), self.ports):
+            wanted = list(zip((LOCAL, PUBLIC), self.ports))
+            if self.loaded.value("hub.port"):
+                wanted.append((HUB, self.loaded.value("hub.port")))
+            for listener, port in wanted:
                 found = ThreadingHTTPServer((HOST, port), self.handler(listener))
                 found.daemon_threads = True
                 self.listeners[listener] = found
@@ -1107,6 +1140,8 @@ class Server:
                 found.server_close()
             self.listeners = {}
             raise
+        if HUB in self.listeners:
+            _fleet_routes.ensure_self(self.loaded, self.state)
         for found in self.listeners.values():
             thread = threading.Thread(target=found.serve_forever, daemon=True, name="api")
             thread.start()
@@ -1124,3 +1159,6 @@ class Server:
         for thread in self.threads:
             thread.join()
         self.listeners, self.threads = {}, []
+
+
+from .fleet import routes as _fleet_routes  # registers the fleet routes

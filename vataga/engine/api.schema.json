@@ -87,6 +87,19 @@
       "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
       "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
     },
+    "GET /api/machines": {
+      "200": {"type": "array", "items": {"$ref": "#/$defs/machine"}}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "POST /api/machines/join-code": {
+      "200": {"type": "object", "additionalProperties": false, "required": ["code", "expires", "command"],
+              "properties": {"code": {"type": "string"}, "expires": {"type": "string"}, "command": {"type": "string"}}}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
+    "DELETE /api/machines/{m}": {
+      "200": {"$ref": "#/$defs/ok"}, "401": {"$ref": "#/$defs/error"}, "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "409": {"$ref": "#/$defs/error"},
+      "421": {"$ref": "#/$defs/error"}, "500": {"$ref": "#/$defs/error"}, "503": {"$ref": "#/$defs/error"}
+    },
     "GET /api/report": {
       "200": {"$ref": "#/$defs/report"}, "400": {"$ref": "#/$defs/error"}, "401": {"$ref": "#/$defs/error"},
       "403": {"$ref": "#/$defs/error"}, "404": {"$ref": "#/$defs/error"}, "421": {"$ref": "#/$defs/error"},
@@ -163,6 +176,20 @@
     "reset": {"type": "object", "additionalProperties": false, "required": [], "properties": {}}
   },
   "$defs": {
+    "machine": {
+      "description": "A machine of the fleet (C10): the hub's own row or a joined one. `providers` and `local` are maps by design: their keys are provider names.",
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "hub", "online", "last_seen", "version", "commit", "api_url", "slots", "leases", "repositories", "providers", "local"],
+      "properties": {
+        "name": {"type": "string"}, "hub": {"type": "boolean"}, "online": {"type": "boolean"}, "last_seen": {"type": ["string", "null"]},
+        "version": {"type": "string"}, "commit": {"type": "string"}, "api_url": {"type": "string"},
+        "slots": {"type": "object", "additionalProperties": false, "required": ["free", "total"], "properties": {"free": {"type": "integer"}, "total": {"type": "integer"}}},
+        "leases": {"type": "array", "items": {"type": "string"}},
+        "repositories": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {"type": "object", "additionalProperties": false, "required": ["may", "on"], "properties": {"may": {"type": "boolean"}, "on": {"type": "boolean"}}}}},
+        "providers": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}},
+        "local": {"type": "object", "additionalProperties": false, "patternProperties": {"^": {}}}
+      }
+    },
     "error": {"type": "object", "additionalProperties": false, "required": ["error"], "properties": {"error": {"type": "string"}}},
     "ok": {"type": "object", "additionalProperties": false, "required": ["ok"], "properties": {"ok": {"const": true}}},
     "refused": {
