@@ -34,9 +34,21 @@ SHIPPED, REPOSITORY, FLEET, MACHINE = "shipped", "repository", "fleet", "machine
 END = "end"
 HANDED = "new"            # the value of `repositories.<name>.engine` that hands a repository over
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
-# The parser below also checks the syntax of bracketed IP addresses.
+# IPv6 alternatives count the 16-bit groups on either side of a single compression.
+_H16 = r"[0-9A-Fa-f]{1,4}"
+_OCTET = r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]?|0)"
+_IPV4 = rf"{_OCTET}(?:\.{_OCTET}){{3}}"
+_IPV6 = []
+for tail, units in ((_H16, 1), (_IPV4, 2)):
+    _IPV6.append(":".join([_H16] * (8 - units) + [tail]))
+    for left in range(8 - units):
+        for right in range(8 - units - left):
+            _IPV6.append(":".join([_H16] * left) + "::" + ":".join([_H16] * right + [tail]))
+for left in range(8):
+    _IPV6.append(":".join([_H16] * left) + "::")
+IPV6_PATTERN = "(?:" + "|".join(_IPV6) + ")"
 URL_PORT = r"0*(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
-HUB_URL_PATTERN = (r"^(?:|https://(?:[A-Za-z0-9._~-]+|\[[0-9A-Fa-f:.]+\])(?::" + URL_PORT
+HUB_URL_PATTERN = (r"^(?:|https://(?:[A-Za-z0-9._~-]+|\[" + IPV6_PATTERN + r"\])(?::" + URL_PORT
                    + r")?(?:[/?][^\s#]*)?|http://(?:localhost|127\.0\.0\.1):" + URL_PORT + r"(?:[/?][^\s#]*)?)$")
 
 
@@ -246,7 +258,7 @@ NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,31}$"
 SPEC = Table({
     "machine": Table({"name": Leaf("str", empty=True, own=True, pattern=NAME_PATTERN)}),
     "hub": Table({
-        "url": Leaf("str", empty=True, own=True),
+        "url": Leaf("str", machine=True, empty=True, own=True),
         "port": Leaf("int", minimum=0, maximum=65535, own=True),
         "token_file": Leaf("str", own=True),
         "poll_wait": Leaf("int", minimum=1, own=True),

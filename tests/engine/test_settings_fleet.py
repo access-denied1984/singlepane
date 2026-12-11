@@ -120,3 +120,31 @@ def test_invalid_fleet_values(tmp_path, text):
 @pytest.mark.parametrize("path", ['providers."p.example".kind', "providers.'p.example'.kind"])
 def test_own_classification_parses_quoted_names(path):
     assert settings.is_own(path)
+
+
+def test_settings_repository_cannot_set_hub_url(tmp_path, monkeypatch):
+    repo_file = tmp_path / 'config' / 'engine' / 'owner' / 'app.toml'
+    repo_file.parent.mkdir(parents=True)
+    repo_file.write_text('[hub]\nurl="https://alpha"')
+    monkeypatch.setenv(settings.ENV_CONFIG, str(tmp_path / 'config'))
+    with pytest.raises(settings.SettingsError) as error:
+        load(tmp_path, repository='owner/app')
+    assert error.value.path == 'hub.url'
+    assert str(repo_file) in str(error.value)
+
+
+@pytest.mark.parametrize('url,valid', [
+    ('https://[:::]', False),
+    ('https://[1:2:3:4:5:6:7:8:9]', False),
+    ('https://[::1]', True),
+    ('https://[2001:db8::1]:443/path', True),
+    ('https://[::ffff:192.0.2.1]', True),
+])
+def test_ipv6_url_schema_and_loader_agree(tmp_path, url, valid):
+    validator = jsonschema.Draft202012Validator(settings.schema())
+    assert validator.is_valid({'hub': {'url': url}}) is valid
+    if valid:
+        load(tmp_path, f'[hub]\nurl="{url}"')
+    else:
+        with pytest.raises(settings.SettingsError):
+            load(tmp_path, f'[hub]\nurl="{url}"')
