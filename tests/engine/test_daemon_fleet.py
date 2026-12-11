@@ -143,6 +143,23 @@ def test_scrub_waits_for_a_local_reference(machine):
     assert machine.agent.scrubs == [('left-over', None)]
 
 
+def test_scrub_waits_for_remote_reference_among_local_tasks(machine):
+    fleet = FakeFleet()
+    fleet.here = lambda reference: reference != 'demo#2'
+    found = machine.daemon(fleet=fleet)
+    for number in ('1', '2'):
+        found.add(Ref(REPOSITORY, 'task', number, ''), 'test')
+    machine.journal(2).append({'started': 'worker', 'handle': 'remote-run', 'source': 'engine'})
+    machine.agent.pending = ['remote-run', 'left-over']
+
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == []
+
+    fleet.here = lambda reference: True
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == [('left-over', None)]
+
+
 def test_orphan_scan_waits_until_remote_task_is_local(machine):
     fleet = FakeFleet(remote=True)
     found = machine.daemon(fleet=fleet)

@@ -1079,6 +1079,9 @@ class Daemon:
         (a daemon that died between the run's end and its scrub) are scrubbed; their values cannot be verified, so the files are deleted."""
         if self.leftovers_done or not self.known:
             return
+        # Agent folders are shared, so a remote reference may still protect a local handle.
+        if any(not self.fleet.here(reference) for reference in self.known):
+            return
         engines = {id(e.agent): e for reference, known in self.known.items() if self.fleet.here(reference)
                    if (e := self.engine(known.repository)) is not None}
         if not engines:
