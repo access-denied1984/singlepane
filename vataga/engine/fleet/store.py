@@ -265,6 +265,8 @@ def enqueue(state, machine, kind, args) -> Command:
         rows = read(root, "commands.json", [])
         rows.append(asdict(command))
         write(root, "commands.json", rows)
+    from . import channel       # channel imports this module
+    channel.notify(machine)
     return command
 
 
