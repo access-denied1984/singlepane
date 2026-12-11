@@ -11,7 +11,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import refs, settings
+from .. import providers as provider_checks, refs, settings
 from ..agents import AGENTS
 from ..journal import Journal
 from . import clock, keys, store
@@ -285,11 +285,17 @@ class Runner:
         providers = {name: {"kind": loaded.value(f"providers.{name}.kind"), "models": list(loaded.value(f"providers.{name}.models") or []),
                             "account": loaded.value(f"providers.{name}.account") or name}
                      for name in loaded.names("providers")}
+        checks = provider_checks._checks(self.state)
+        local = {name: {"up": check["up"], "at": check["at"]}
+                 for name, check in checks.items()
+                 if name in providers and providers[name]["kind"] == "local" and isinstance(check, dict)
+                 and check.get("url") == loaded.value(f"providers.{name}.url")
+                 and isinstance(check.get("up"), bool) and isinstance(check.get("at"), str)}
         from .. import api
         found = {"version": api.version(), "commit": daemon.started_at or "", "api_url": loaded.value("web.api_url") or "",
                  "listen_url": loaded.value("hub.listen_url") or "", "slots_free": max(daemon.free_slots(), 0),
                  "slots_total": loaded.value("queue.parallel"), "leases": sorted(self.leases), "begun": begun,
-                 "capabilities": {"repositories": daemon.served(), "providers": providers, "local": {}, "agents": list(AGENTS)},
+                 "capabilities": {"repositories": daemon.served(), "providers": providers, "local": local, "agents": list(AGENTS)},
                  "running": {}}
         with self.lock:
             self.snapshot = found
@@ -342,7 +348,7 @@ class Runner:
         request = urllib.request.Request(loaded.value("hub.url").rstrip("/") + "/api/hub/poll", data=json.dumps(body).encode("utf-8"),
                                          method="POST", headers={"Authorization": f"Machine {token}", "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=loaded.value("hub.poll_wait") + loaded.value("hub.retry_wait")) as reply:
+            with urllib.request.urlopen(request, timeout=None) as reply:
                 answer = json.loads(reply.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             if error.code == 401:

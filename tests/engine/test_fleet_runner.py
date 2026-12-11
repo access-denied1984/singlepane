@@ -7,16 +7,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from tests.engine.test_daemon import Held, Machine, REPOSITORY
+from tests.engine.test_daemon import Held, Machine
 from vataga.engine import daemon as daemon_
 from vataga.engine.agent import RUNNING
 from vataga.engine.fleet import clock, keys, runner as runner_
 from vataga.engine.fleet.ports import Here, Hold
 from vataga.engine.journal import Journal
 
+REPOSITORY = "owner/app"
 TOKEN = "secret-token-value"
-BASE = ('skills.adapter = "none"\n' f'repositories.{REPOSITORY}.tracker = "github:acme/demo"\n'
-        f'repositories.{REPOSITORY}.machines = ["alpha", "beta"]\n')      # what the hub sends; the engine switch of a repository is the runner's own
+BASE = ('skills.adapter = "none"\n' f'repositories."{REPOSITORY}".tracker = "github:owner/app"\n'
+        f'repositories."{REPOSITORY}".machines = ["alpha", "beta"]\n')      # what the hub sends; the engine switch of a repository is the runner's own
 
 
 class FakeHub:
@@ -25,6 +26,7 @@ class FakeHub:
     def __init__(self):
         self.polls, self.commands, self.status, self.keys, self.term = [], [], 200, {"": BASE}, [3, "alpha"]
         self.times = []
+        self.delay = 0.05
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -41,7 +43,7 @@ class FakeHub:
                     return
                 commands, hub.commands = hub.commands, []
                 if not commands and body.get("wait"):
-                    time.sleep(0.05)
+                    time.sleep(hub.delay)
                 found = {"term": hub.term, "hub_url": hub.url, "hub_commit": "c0", "commands": commands, "keys": hub.keys,
                          "keys_sha": keys.sha(hub.keys), "tokens": [], "acks": {"journal": {}, "readings": None}, "ledger": {}}
                 data = json.dumps(found).encode()
@@ -72,7 +74,7 @@ class World:
         self.hub, self.logs, self.started = hub, [], []
         self.machine.engine_file.write_text(f'[machine]\nname = "beta"\n[hub]\nurl = "{hub.url}"\npoll_wait = 1\nretry_wait = 1\n'
                                             '[queue]\nparallel = 1\n'
-                                            f'[repositories.{REPOSITORY}]\nengine = "new"\n')
+                                            f'[repositories."{REPOSITORY}"]\nengine = "new"\n')
         (root / "fleet.toml").write_text(fleet_text)
         (root / "hub-token").write_text(TOKEN + "\n")
         self.pool = Held()
@@ -217,7 +219,7 @@ def test_keys_written_on_new_sha_and_daemon_reloads(world, hub):
 def test_repository_key_file_removed_when_not_sent(world, hub):
     daemon = world.daemon()
     fleet = daemon.fleet
-    sent = {"": BASE, REPOSITORY: f"repositories.{REPOSITORY}.merge_without_owner = true\n"}
+    sent = {"": BASE, REPOSITORY: f'repositories."{REPOSITORY}".merge_without_owner = true\n'}
     file = world.machine.root / "fleet" / f"{REPOSITORY}.toml"
     fleet.answers.put(("answer", {"keys": sent, "keys_sha": keys.sha(sent)}))
     daemon.tick()
@@ -381,8 +383,8 @@ def test_delayed_poll_answer_uses_send_time(world, ticking, monkeypatch):
 def test_cutoff_uses_repository_fleet_layer(world):
     repository_file = world.machine.root / "fleet" / f"{REPOSITORY}.toml"
     repository_file.parent.mkdir(parents=True, exist_ok=True)
-    repository_file.write_text(f'repositories.{REPOSITORY}.machines = ["alpha", "beta"]\n')
-    (world.machine.root / "fleet.toml").write_text(BASE.replace(f'repositories.{REPOSITORY}.machines = ["alpha", "beta"]\n', ''))
+    repository_file.write_text(f'repositories."{REPOSITORY}".machines = ["alpha", "beta"]\n')
+    (world.machine.root / "fleet.toml").write_text(BASE.replace(f'repositories."{REPOSITORY}".machines = ["alpha", "beta"]\n', ''))
     daemon = world.daemon()
     reference = lease(world, daemon)
     assert daemon.fleet.place(daemon, reference, True) == Hold("hub unreachable")
@@ -408,3 +410,26 @@ def test_release_records_empty_journal(world):
     daemon.tick()
     assert daemon.fleet.results[0]["outcome"] == "ok"
     assert journal.read()[-1]["action"] == "released"
+
+
+def test_long_poll_outlasts_runner_wait_settings(world, hub):
+    daemon = world.daemon()
+    daemon.fleet.publish(daemon)
+    hub.delay = 2.2
+    answer, _ = daemon.fleet.exchange()
+    assert answer["term"] == [3, "alpha"]
+
+
+def test_heartbeat_reports_local_checks(world, hub):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from vataga.engine import providers
+
+    with world.machine.engine_file.open("a") as file:
+        file.write('\n[providers.p2]\nkind = "local"\nurl = "http://localhost:1234"\n')
+    providers.record_check(world.machine.state, "p2", "http://localhost:1234",
+                           SimpleNamespace(up=True, reason="ok"), datetime(2026, 1, 1, tzinfo=timezone.utc))
+    daemon = world.daemon()
+    daemon.fleet.start(daemon)
+    until(daemon, lambda: hub.polls)
+    assert hub.polls[0][1]["capabilities"]["local"]["p2"] == {"up": True, "at": "2026-01-01T00:00:00+00:00"}
