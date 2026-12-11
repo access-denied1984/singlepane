@@ -1029,7 +1029,8 @@ class Daemon:
             known.tokens = max(known.tokens, len(handles))      # a restarted daemon has stepped nothing: each unfinished start is a branch
             if count := agents_running(engine, handles):
                 now[reference] = count
-        for reference in sorted(r for r, before in self.flying.items() if r not in self.busy and now.get(r, 0) < before):
+        for reference in sorted(r for r, before in self.flying.items()
+                                if self.fleet.here(r) and r not in self.busy and now.get(r, 0) < before):
             self.wake(reference, "agent finished")
         self.flying = now | {r: count for r, count in self.flying.items() if r in self.busy}
 
@@ -1072,9 +1073,11 @@ class Daemon:
         (a daemon that died between the run's end and its scrub) are scrubbed; their values cannot be verified, so the files are deleted."""
         if self.leftovers_done or not self.known:
             return
-        self.leftovers_done = True
         engines = {id(e.agent): e for reference, known in self.known.items() if self.fleet.here(reference)
                    if (e := self.engine(known.repository)) is not None}
+        if not engines:
+            return
+        self.leftovers_done = True
         keep = {h for reference, known in self.known.items() if self.fleet.here(reference) if (e := self.engine(known.repository)) is not None
                 for h in self.handles_in(e, reference, known.ref)}
         for engine in engines.values():

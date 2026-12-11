@@ -78,7 +78,7 @@ def test_no_discovery_when_fleet_says_so(machine, monkeypatch):
     assert len(called) == 1
 
 
-def test_read_only_journal_for_remote(machine, tmp_path):
+def test_read_only_journal_for_remote(machine, tmp_path, monkeypatch):
     from vataga.engine.fleet.ports import Elsewhere
     from vataga.engine.journal import ReplicaWrite
     fleet = FakeFleet(Elsewhere('beta'), remote=True, root=tmp_path / 'replica')
@@ -87,6 +87,8 @@ def test_read_only_journal_for_remote(machine, tmp_path):
     journal = found.journal(found.engine(REPOSITORY), ref)
     with pytest.raises(ReplicaWrite):
         journal.append({'step': 'worker'})
+    monkeypatch.setattr(found, 'fail', lambda *a: pytest.fail('fail called for remote task'))
+    monkeypatch.setattr(found, 'failed', lambda *a: pytest.fail('failed called for remote task'))
     machine.tracker.add(1)
     found.tick()
     assert fleet.sent and not journal.path.exists()
@@ -108,3 +110,28 @@ def test_fleet_tick_before_dispatch(machine):
     found.tick()
     assert fleet.calls[0] == ('tick',)
     assert fleet.calls[1] == ('place', 'demo#1', False)
+
+
+def test_remote_agent_is_not_woken_after_placement_changes(machine):
+    fleet = FakeFleet()
+    found = machine.daemon(fleet=fleet)
+    ref = Ref(REPOSITORY, 'task', '1', '')
+    found.add(ref, 'test')
+    found.woken.clear()
+    found.flying[ref.text()] = 1
+    fleet.remote = True
+    found.watch_agents()
+    assert ref.text() not in found.woken
+
+
+def test_scrub_waits_for_a_local_reference(machine):
+    fleet = FakeFleet(remote=True)
+    found = machine.daemon(fleet=fleet)
+    ref = Ref(REPOSITORY, 'task', '1', '')
+    found.add(ref, 'test')
+    machine.agent.pending = ['left-over']
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == []
+    fleet.remote = False
+    found.scrub_leftovers()
+    assert machine.agent.scrubs == [('left-over', None)]
