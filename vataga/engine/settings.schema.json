@@ -5,6 +5,77 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^(?:[a-z0-9][a-z0-9-]{0,31})?$"
+        }
+      }
+    },
+    "hub": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "token_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "poll_wait": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "retry_wait": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lease_ttl": {
+          "type": "integer",
+          "minimum": 10
+        },
+        "on_lost": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "ask",
+            "wait"
+          ]
+        },
+        "fallback": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "own",
+            "none",
+            "all"
+          ]
+        },
+        "follow": {
+          "type": "boolean"
+        },
+        "join_code_ttl": {
+          "type": "integer",
+          "minimum": 60
+        },
+        "update_requires_checks": {
+          "type": "boolean"
+        },
+        "result_keep": {
+          "type": "integer",
+          "minimum": 10
+        }
+      }
+    },
     "skills": {
       "type": "object",
       "additionalProperties": false,
@@ -1077,6 +1148,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "machines": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          },
           "instruction": {
             "type": "string",
             "minLength": 1
@@ -1156,6 +1235,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1
+          },
           "kind": {
             "type": "string",
             "minLength": 1,
@@ -1900,6 +1983,30 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "machines": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          },
+          "prefer": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          },
+          "on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            }
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -2720,6 +2827,14 @@
                         "description": "true: the interrupt of a lower layer is removed."
                       }
                     }
+                  }
+                },
+                "machines": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
                   }
                 }
               }

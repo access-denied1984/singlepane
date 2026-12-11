@@ -1,0 +1,94 @@
+import socket
+
+import pytest
+
+from vataga import shipped
+from vataga.engine import settings
+
+
+def load(tmp_path, text="", repository=None):
+    return settings.load(repository, tmp_path / "machine.toml", text, shipped=shipped.DIR)
+
+
+def test_h1_keys_shipped_values(tmp_path):
+    loaded = load(tmp_path)
+    expected = {"machine.name": "", "hub.url": "", "hub.port": 0, "hub.token_file": "hub-token", "hub.poll_wait": 25, "hub.retry_wait": 5, "hub.lease_ttl": 120, "hub.on_lost": "ask", "hub.fallback": "own", "hub.follow": False, "hub.join_code_ttl": 600, "hub.update_requires_checks": True, "hub.result_keep": 200}
+    for key, value in expected.items():
+        assert loaded.value(key) == value
+    for key in ("repositories.owner/app.machines", "repositories.owner/app.prefer", "repositories.owner/app.on", "repositories.owner/app.workflows.w.machines", "roles.worker.machines", "providers.p.account"):
+        assert loaded.value(key) is None
+
+
+@pytest.mark.parametrize("path,own", [("queue.parallel", True), ("providers.p.kind", True), ("hub.url", True), ("api.port", True), ("queue.order", False), ("repositories.owner/app.merge_without_owner", False), ("hub.lease_ttl", False)])
+def test_own_classification(path, own):
+    assert settings.is_own(path) is own
+
+
+def test_runner_refuses_fleet_key_in_own_file(tmp_path):
+    with pytest.raises(settings.SettingsError, match="decided by the hub"):
+        load(tmp_path, '[hub]\nurl="https://alpha"\n[queue]\norder=[]')
+
+
+def test_runner_layers_order(tmp_path):
+    folder = tmp_path / "fleet" / "owner"
+    folder.mkdir(parents=True)
+    (folder / "app.toml").write_text('[queue]\nmode="always"')
+    (tmp_path / "fleet.toml").write_text('[queue]\nmode="pause"')
+    loaded = load(tmp_path, '[hub]\nurl="https://alpha"\n[queue]\nparallel=4', "owner/app")
+    assert loaded.value("queue.mode") == "pause"
+    assert loaded.value("queue.parallel") == 4
+    assert loaded.values["queue.mode"][1] == settings.FLEET
+
+
+def test_runner_ignores_own_settings_repository(tmp_path, monkeypatch):
+    repo = tmp_path / "config" / "engine" / "owner"
+    repo.mkdir(parents=True)
+    (repo / "app.toml").write_text('invalid = true')
+    monkeypatch.setenv(settings.ENV_CONFIG, str(tmp_path / "config"))
+    load(tmp_path, '[hub]\nurl="https://alpha"', "owner/app")
+
+
+def test_hub_files_ignored_without_hub_url(tmp_path):
+    (tmp_path / "fleet.toml").write_text('invalid = true')
+    load(tmp_path)
+
+
+def test_fleet_file_with_own_key_refused(tmp_path):
+    (tmp_path / "fleet.toml").write_text('[queue]\nparallel=4')
+    with pytest.raises(settings.SettingsError, match="own key"):
+        load(tmp_path, '[hub]\nurl="https://alpha"')
+
+
+@pytest.mark.parametrize("name,valid", [("alpha", True), ("a" * 32, True), ("", True), ("Alpha", False), ("-alpha", False), ("a" * 33, False), ("a_b", False)])
+def test_machine_name_pattern(tmp_path, name, valid):
+    if valid:
+        load(tmp_path, f'[machine]\nname="{name}"')
+    else:
+        with pytest.raises(settings.SettingsError):
+            load(tmp_path, f'[machine]\nname="{name}"')
+
+
+def test_machine_name_defaults_to_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "Alpha.Example")
+    assert settings.machine_name(load(tmp_path)) == "alpha"
+    assert settings.machine_name(load(tmp_path, '[machine]\nname="beta"')) == "beta"
+
+
+@pytest.mark.parametrize("url,valid", [("", True), ("https://alpha", True), ("http://localhost:1234", True), ("http://127.0.0.1:1234", True), ("http://alpha:1234", False), ("http://localhost", False), ("ftp://alpha", False), ("https://", False)])
+def test_hub_url_scheme(tmp_path, url, valid):
+    if valid:
+        load(tmp_path, f'[hub]\nurl="{url}"')
+    else:
+        with pytest.raises(settings.SettingsError):
+            load(tmp_path, f'[hub]\nurl="{url}"')
+
+
+def test_token_file_relative_to_machine_folder(tmp_path):
+    loaded = load(tmp_path)
+    assert settings.path_of(loaded, "hub.token_file", tmp_path / "machine.toml") == tmp_path / "hub-token"
+
+
+@pytest.mark.parametrize("text", ['[hub]\nlease_ttl=9', '[hub]\npoll_wait=0', '[hub]\njoin_code_ttl=59', '[hub]\nresult_keep=9', '[hub]\nport=65536', '[roles.worker]\nmachines=["Bad"]', '[repositories."owner/app"]\nprefer=["bad_name"]', '[repositories."owner/app".workflows.w]\nmachines=["bad_name"]'])
+def test_invalid_fleet_values(tmp_path, text):
+    with pytest.raises(settings.SettingsError):
+        load(tmp_path, text)

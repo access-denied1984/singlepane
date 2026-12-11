@@ -9,10 +9,12 @@ the value came from.
 import json
 import os
 import re
+import socket
 import string
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..accounts.governor import CREDITS
 from . import machine_file
@@ -28,7 +30,7 @@ SCHEMA_FILE = HERE / "settings.schema.json"
 ENGINE_FILE = "engine.toml"
 REPOSITORY_FOLDER = "engine"
 ENV_CONFIG = "VATAGA_CONFIG"
-SHIPPED, REPOSITORY, MACHINE = "shipped", "repository", "machine"
+SHIPPED, REPOSITORY, FLEET, MACHINE = "shipped", "repository", "fleet", "machine"
 END = "end"
 HANDED = "new"            # the value of `repositories.<name>.engine` that hands a repository over
 WINDOW = re.compile(r"\d\d:\d\d-\d\d:\d\d")
@@ -59,6 +61,8 @@ class Leaf:
     items: str = "str"           # list: the type of its items, str | int | list (a list of lists of strings)
     prefix: str = ""             # str: besides `enum`, a text that starts with this and goes on (`process:<name>`) is accepted
     max_items: int | None = None    # list: at most this many entries
+    own: bool | None = None
+    pattern: str = ""
     max_words: int | None = None    # list of str: each entry has at most this many words
 
 
@@ -233,12 +237,29 @@ SKILL_PLACES = Table({
 
 TAKE = ("status", "order")        # `queue.take`
 BUDGET_PAGES = ("inbox", "tasks", "queue", "report", "settings", "providers")      # the pages `web.budget_kb` names
+NAME_PATTERN = r"^[a-z0-9][a-z0-9-]{0,31}$"
+
 SPEC = Table({
+    "machine": Table({"name": Leaf("str", empty=True, own=True, pattern=NAME_PATTERN)}),
+    "hub": Table({
+        "url": Leaf("str", empty=True, own=True),
+        "port": Leaf("int", minimum=0, maximum=65535, own=True),
+        "token_file": Leaf("str", own=True),
+        "poll_wait": Leaf("int", minimum=1, own=True),
+        "retry_wait": Leaf("int", minimum=1, own=True),
+        "lease_ttl": Leaf("int", minimum=10),
+        "on_lost": Leaf("str", enum=("ask", "wait")),
+        "fallback": Leaf("str", enum=("own", "none", "all"), own=True),
+        "follow": Leaf("bool", own=True),
+        "join_code_ttl": Leaf("int", minimum=60),
+        "update_requires_checks": Leaf("bool"),
+        "result_keep": Leaf("int", minimum=10),
+    }),
     "skills": Table({
         "adapter": Leaf("str", enum=tuple(SKILL_SETS), description="The skill set the roles use: one of the registry's (vataga/engine/skills.py); none = no practices."),
         "superpowers": Table({name: SKILL_PLACES for name in AGENTS}),
     }),
-    "agent": Table({"adapter": Leaf("str", enum=tuple(AGENTS), description="The agent adapter that runs the roles: one of the registry's (vataga/engine/agents.py).")}),
+    "agent": Table({"adapter": Leaf("str", enum=tuple(AGENTS), own=True, description="The agent adapter that runs the roles: one of the registry's (vataga/engine/agents.py).")}),
     "agents": Table({name: ADAPTER for name in AGENTS}),
     "adapter_defaults": Table(PROCESS_KNOBS),
     "adapters": Each(PROCESS),
@@ -301,6 +322,7 @@ SPEC = Table({
     }),
     "workflows": Each(WORKFLOW),
     "roles": Each(Table({
+        "machines": Leaf("list", empty=True, pattern=NAME_PATTERN),
         "instruction": _text(),
         "models": Leaf("list"),
         "effort": _text(enum=("low", "medium", "high", "xhigh")),
@@ -314,6 +336,7 @@ SPEC = Table({
         "tail_lines": Leaf("int", minimum=1, description="A role with a check that shows a command's output: how many of its last lines the prompt holds."),
     })),
     "providers": Each(Table({
+        "account": Leaf("str", own=True),
         "kind": _text(enum=("subscription", "api_key", "local")),
         "agent": _text(enum=tuple(AGENTS)),             # the adapter that runs this provider's models; unset: `[agent] adapter`
         "models": Leaf("list", empty=True, description="The models the settings page offers for this provider; not checked against the roles."),
@@ -353,12 +376,12 @@ SPEC = Table({
                     "options_max": Leaf("int", minimum=1), "question_max": Leaf("int", minimum=1), "label_max": Leaf("int", minimum=1),
                     "detail_max": Leaf("int", minimum=1), "line_max": Leaf("int", minimum=1)}),     # structured questions: most options, and longest texts (characters)
     "queue": Table({
-        "parallel": Leaf("int", minimum=1, description="Agents running at once: a task with two running roles takes two."),
+        "parallel": Leaf("int", minimum=1, own=True, description="Agents running at once: a task with two running roles takes two."),
         "mode": _text(enum=("always", "schedule", "pause")),
-        "schedule": Leaf("list", machine=True, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
-        "order": Leaf("list", machine=True, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics
+        "schedule": Leaf("list", machine=True, own=False, empty=True),     # mode `schedule`: the windows "HH:MM-HH:MM" (local time) work may start in
+        "order": Leaf("list", machine=True, own=False, empty=True),        # the owner's order: "<repository>#<task>", tasks and epics
         "take": Leaf("str", enum=TAKE, description="Which cards make the queue: `status` = every card in the queue status, `order` first; `order` = only the cards `queue.order` names."),
-        "workflow_order": Leaf("list", machine=True, empty=True),   # the workflows in the order their woken references are stepped, whatever the repository
+        "workflow_order": Leaf("list", machine=True, own=False, empty=True),   # the workflows in the order their woken references are stepped, whatever the repository
     }),
     "daemon": Table({
         "poll_interval": Leaf("int", minimum=1),        # seconds between two reads of the trackers and code hosts
@@ -380,7 +403,7 @@ SPEC = Table({
         "launch_grace": Leaf("int", minimum=0, description="Seconds after `daemon.launch_wait` that a run whose process was never recorded still counts as running."),
         "setup_timeout": Leaf("int", minimum=1, description="Seconds the step `setup` may run; after that its process group is killed and the step fails."),
         "output_tail_lines": Leaf("int", minimum=1, description="Lines of a failed command's output kept in its journal entry."),
-        "restart_on_update": Leaf("bool"),              # restart (exit 75) between steps when the base of `code_repository` moved
+        "restart_on_update": Leaf("bool", own=True),              # restart (exit 75) between steps when the base of `code_repository` moved
         "code_repository": Leaf("str", machine=True),   # the repository whose base the daemon's own code runs from (unset: never restarts)
     }),
     **CHECK_TABLES,
@@ -424,6 +447,9 @@ SPEC = Table({
         "reply_template": Leaf("str", description="The text of a reply in a comment thread: {text} of the role, {commit} the short sha it was pushed as."),
     }),
     "repositories": Each(Table({
+        "machines": Leaf("list", empty=True, pattern=NAME_PATTERN),
+        "prefer": Leaf("list", empty=True, pattern=NAME_PATTERN),
+        "on": Leaf("list", empty=True, pattern=NAME_PATTERN),
         "path": Leaf("str", machine=True),
         "queue_take": Leaf("str", enum=TAKE, description="The repository's own `queue.take`."),
         "host_url": Leaf("str", machine=True, description="The Forgejo server (`https://host[:port]`) of a repository whose tracker is `forgejo:owner/name`."),
@@ -439,8 +465,8 @@ SPEC = Table({
         "base": Leaf("str", description="The branch the work is delivered into: a name, or a glob (`release-*`) resolved by `base_order` and `base_date_pattern`; unset: the code host's default branch (remote workflows only)."),
         "base_order": BASE_ORDER,
         "base_date_pattern": Leaf("str", empty=True, description="A regular expression with the named groups `day`, `month` and optionally `year`: the key `name date` of `base_order` reads a branch name by it."),
-        "delivery": Leaf("str", machine=True),
-        "merge_without_owner": Leaf("bool", machine=True),
+        "delivery": Leaf("str", machine=True, own=False),
+        "merge_without_owner": Leaf("bool", machine=True, own=False),
         "token_file": Leaf("str", machine=True),
         "require_up_to_date": Leaf("bool", description="true: a merge needs the target's head in the head it merges; a head that lacks it is `behind` and the target is merged in again first."),
         "merge_message": Leaf("str", description="The message of a local merge commit and of a merge the engine pushes: {number} and {title} of the task."),
@@ -474,9 +500,20 @@ SPEC = Table({
         "worktrees": Leaf("str", machine=True),   # the directory of the worktrees; unset: "<repository folder>-worktrees" beside it
         "remote": _text(),
         "statuses": Each(_text()),      # workflow event (queue, taken, done, ...) -> the tracker's status name
-        "workflows": Each(WORKFLOW),    # the repository's own value of any key of `[workflows.<name>]`, leaf by leaf
+        "workflows": Each(Table({**WORKFLOW.keys, "machines": Leaf("list", empty=True, pattern=NAME_PATTERN)})),    # the repository's own value of any key of `[workflows.<name>]`, leaf by leaf
     })),
 })
+
+
+def _mark_own(node):
+    if isinstance(node, Leaf):
+        return replace(node, own=True)
+    if isinstance(node, Each):
+        return Each(_mark_own(node.value))
+    return Table({key: _mark_own(value) for key, value in node.keys.items()})
+
+
+SPEC.keys["providers"] = _mark_own(SPEC.keys["providers"])
 
 
 def toml_key(segments):
@@ -496,6 +533,15 @@ def leaf_of(segments):
     """The `Leaf` of `SPEC` the segments name, or None (a table, or no such key)."""
     node = _node_of(segments)
     return node if isinstance(node, Leaf) else None
+
+
+def _is_own(segments):
+    leaf = leaf_of(segments)
+    return bool(leaf and (leaf.machine if leaf.own is None else leaf.own))
+
+
+def is_own(path):
+    return _is_own(path.split("."))
 
 
 def is_table(segments):
@@ -588,6 +634,10 @@ def _leaf_problem(leaf, value):
             return "must be a step name or {ask = {option = step}, recommended = option}"
         if "recommended" in value and not (isinstance(value["recommended"], str) and value["recommended"]):
             return "recommended must be the name of an option of ask"
+    if leaf.pattern:
+        entries = value if leaf.kind == "list" else [value]
+        if any(entry and not re.fullmatch(leaf.pattern, entry) for entry in entries):
+            return "must match the machine name pattern"
     return None
 
 
@@ -614,6 +664,17 @@ def flatten(table, spec, layer, file, path="", out=None, segments=None, at=()):
             if sub.machine and layer == REPOSITORY:
                 raise SettingsError(f"{file}: {here} is allowed only in the machine's {ENGINE_FILE}, not in the settings repository", here, toml_key(found))
             why = _leaf_problem(sub, value)
+            if not why and here == "hub.url" and value:
+                try:
+                    url = urlsplit(value)
+                    valid = bool(url.hostname) and not url.username and not url.password and not url.fragment
+                    valid = valid and (url.scheme == "https" or (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1") and url.port is not None and 0 < url.port <= 65535))
+                    if url.port is not None and not 0 < url.port <= 65535:
+                        valid = False
+                except ValueError:
+                    valid = False
+                if not valid:
+                    why = "must be an https URL or an http URL on localhost with a port"
             if why:
                 raise SettingsError(f"{file}: {here} {why}", here, toml_key(found))
             if segments.setdefault(here, found) != found:
@@ -633,7 +694,7 @@ def schema():
     def leaf_type(item):
         if item.kind == "str":
             allowed = ({"anyOf": [{"enum": list(item.enum)}, {"pattern": f"^{re.escape(item.prefix)}."}]} if item.prefix else {"enum": list(item.enum)}) if item.enum else {}
-            return {"type": "string", **({} if item.empty else {"minLength": 1}), **allowed}
+            return {"type": "string", **({} if item.empty else {"minLength": 1}), **({"pattern": ("^(?:" + item.pattern[1:-1] + ")?$") if item.empty else item.pattern} if item.pattern else {}), **allowed}
         if item.kind == "int":
             return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {}),
                                      **({"maximum": item.maximum} if item.maximum is not None else {})}
@@ -641,7 +702,7 @@ def schema():
             return {"type": "boolean"}
         if item.kind == "list":
             inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
-            members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1})
+            members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1, **({"pattern": item.pattern} if item.pattern else {})})
             return {"type": "array", **({} if item.empty else {"minItems": 1}),
                     **({"maxItems": item.max_items} if item.max_items is not None else {}), "items": members}
         if item.kind == "table":
@@ -1225,29 +1286,62 @@ def load(repository=None, machine_file=None, machine_text=None, *, shipped=None)
         raise SettingsError("settings.load needs the shipped data directory: pass shipped=")
     shipped = Path(shipped)
     machine_file = Path(machine_file)
-    repo = settings_repo(machine_file)
+    machine_path = engine_file(machine_file)
+    if machine_text is not None:
+        try:
+            machine_table = tomllib.loads(machine_text)
+        except tomllib.TOMLDecodeError as error:
+            raise SettingsError(f"{machine_path}: not valid TOML: {error}") from error
+    else:
+        machine_table = _read(machine_path) if machine_path.is_file() else {}
+    machine_values = flatten(machine_table, SPEC, MACHINE, machine_path)
+    hub_url = machine_values.get("hub.url", "")
+    repo = None if hub_url else settings_repo(machine_file)
     layers = [(SHIPPED, shipped / "defaults.toml")]
-    if repository and repo is not None:
+    if repository and hub_url:
+        layers.append((REPOSITORY, machine_file.parent / "fleet" / f"{repository}.toml"))
+    elif repository and repo is not None:
         layers.append((REPOSITORY, repo / REPOSITORY_FOLDER / f"{repository}.toml"))
-    layers.append((MACHINE, engine_file(machine_file)))
+    if hub_url:
+        layers.append((FLEET, machine_file.parent / "fleet.toml"))
+    layers.append((MACHINE, machine_path))
     values, files, segments, history = {}, {}, {}, {}
     for layer, file in layers:
         files[layer] = file
-        if layer == MACHINE and machine_text is not None:
-            try:
-                table = tomllib.loads(machine_text)
-            except tomllib.TOMLDecodeError as error:
-                raise SettingsError(f"{file}: not valid TOML: {error}") from error
+        if layer == MACHINE:
+            table = machine_table
         elif file.is_file():
             table = _read(file)
         else:
             continue
-        for path, value in flatten(table, SPEC, layer, file, segments=segments).items():
+        # Hub-sent repository files use fleet ownership rules, not the solo repository restriction.
+        flat = flatten(table, SPEC, FLEET if hub_url and layer == REPOSITORY else layer, file, segments=segments)
+        for path, value in flat.items():
+            own = _is_own(segments[path])
+            key = toml_key(segments[path])
+            if hub_url and layer == MACHINE and not own:
+                raise SettingsError(f"{file}: {path} is decided by the hub ({hub_url}); remove it from this file", path, key)
+            if hub_url and layer in (FLEET, REPOSITORY) and own:
+                raise SettingsError(f"{file}: {path} is this machine's own key; the hub may not send it", path, key)
             values[path] = (value, layer)
             history.setdefault(path, []).append((layer, value))
     found = Settings(values, files, repo, segments, history, shipped)
     found.check()
     return found
+
+
+def machine_name(loaded):
+    name = loaded.value("machine.name")
+    if name:
+        return name
+    host = socket.gethostname().lower()
+    match = re.match(r"[a-z0-9][a-z0-9-]{0,31}", host)
+    return match.group() if match else "0"
+
+
+def path_of(loaded, key: str, machine_file: Path) -> Path:
+    path = Path(loaded.value(key)).expanduser()
+    return path if path.is_absolute() else Path(machine_file).parent / path
 
 
 def validate(machine_file, machine_text):
