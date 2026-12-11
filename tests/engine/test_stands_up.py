@@ -163,13 +163,49 @@ def test_folder_uses_machine_settings(context):
     assert stands.folder(ctx.loaded) == ctx.loaded.files[settings.MACHINE].parent
 
 
-def test_qa_walks_journalled_selection(context, monkeypatch):
-    ctx = context()
-    record = {'scenarios': [{'name': 'original', 'source': 'body', 'steps': [{'keyword': 'Then', 'text': 'ready'}]}]}
-    monkeypatch.setattr(run, 'stands_of_round', lambda ctx: {'check': record})
-    monkeypatch.setattr(walk, 'select', lambda *args: pytest.fail('selection read again'))
-    found = run.check_selection(ctx, 'qa', '/tmp')
-    assert walk.record(found, lambda text: text) == record
+def test_qa_walks_journalled_selection(tmp_path, monkeypatch):
+    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
+    from tests.engine.test_qa_prompt import feature
+
+    nodes = """
+[workflows."probe".nodes."qa gate"]
+kind = "wait"
+until = "true"
+next = "bring up"
+
+[workflows."probe".nodes."bring up"]
+kind = "action"
+do = "stands up"
+args = { role = "qa" }
+passes = ["ok"]
+next = "reviewer"
+"""
+    text = PROBE.replace('next = "reviewer"', 'next = "qa gate"', 1)
+    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
+    text += '\n[stands.app]\nup = ""\ndown = ""\n'
+    repository = 'live_check = { roles = ["qa"], surfaces = { web = { stand = "app" } } }\n'
+    world, agent, engine = probe(tmp_path, text, {"worker": [("done", {})], "qa": [("pass", {})]}, repository)
+    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
+    for _ in range(20):
+        outcome = run.step(engine, REF)
+        if outcome.decision.name == 'worker' and outcome.result == 'started':
+            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
+        if outcome.decision.name == 'bring up' and outcome.result == 'ok':
+            break
+    else:
+        pytest.fail('stand action did not finish')
+    recorded = next(e['data']['check'] for e in journal(engine) if e.get('step') == 'bring up')
+    feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'changed')
+    for _ in range(5):
+        outcome = run.step(engine, REF)
+        if outcome.decision.name == 'reviewer' and outcome.result == 'started':
+            break
+    else:
+        pytest.fail('role did not start')
+    started = next(e for e in journal(engine) if e.get('started') == 'reviewer' and 'check' in e)
+    assert started['check'] == recorded
+    assert 'Scenario: original' in agent.started[-1]['prompt']
+    assert 'Scenario: changed' not in agent.started[-1]['prompt']
 
 
 def test_command_stand_fails_with_explanation(context):
@@ -280,3 +316,16 @@ install = "install browser"
     assert isinstance(result, run.Pending)
     assert "reopens 2026-12-04 14:00 UTC" in result.note
     assert not (stands.folder(ctx.loaded) / "stands.lock").exists()
+
+
+@pytest.mark.parametrize('value', ['scenarios', '1'])
+def test_secret_matching_schema_or_slot_preserves_record_shape(context, tmp_path, value):
+    secret = tmp_path / 'password'
+    secret.write_text(value)
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    result = action(ctx)
+    assert result.result == 'ok'
+    assert result.data['check']['scenarios'][0]['steps'][0]['keyword'] == 'Then'
+    assert result.data['stands'][0]['slot'] == 1
+    assert ctx.journal.entries[0]['check']['scenarios']
+    assert ctx.journal.entries[0]['stands'][0]['slot'] == 1

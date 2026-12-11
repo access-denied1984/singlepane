@@ -19,7 +19,17 @@ def mask(ctx, role):
                     hidden.add(value)
             except (OSError, UnicodeDecodeError):
                 pass
-    return lambda text: settings_view.redact_all(text, list(hidden))
+    def hide(value, output_keys=False):
+        if isinstance(value, str):
+            return settings_view.redact_all(value, list(hidden))
+        if isinstance(value, list):
+            return [hide(item) for item in value]
+        if isinstance(value, dict):
+            return {(hide(key) if output_keys else key):
+                    (item if key == 'keyword' else hide(item, key == 'outputs'))
+                    for key, item in value.items()}
+        return value
+    return hide
 
 
 def up_run(ctx, step):
