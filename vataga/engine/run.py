@@ -1411,21 +1411,24 @@ def role_prompt(ctx, role, folder, selection=None):
 def stands_of_round(ctx):
     """The latest stand result of the current round, or None."""
     for entry in reversed(getattr(ctx, "round", ())):
-        data = entry.get("data")
-        if "step" in entry and "role" not in entry and "result" in entry and isinstance(data, dict) and isinstance(data.get("surfaces"), list):
-            return data
+        if "result" not in entry or "role" in entry:
+            continue
+        action = action_of(getattr(ctx, "flow", None), entry.get("step"))
+        if action and action[0] == "stands up":
+            data = entry.get("data")
+            return data if isinstance(data, dict) else {}
     return None
 
 
 def chosen_surfaces(ctx, result):
     if result is None:
         return []
-    return [surface for surface in surfaces.configured(ctx.loaded, ctx.engine.repository) if surface.name in result["surfaces"]]
+    return [surface for surface in surfaces.configured(ctx.loaded, ctx.engine.repository) if surface.name in result.get("surfaces", [])]
 
 
 def surfaces_of_round(ctx):
     result = stands_of_round(ctx)
-    return [name for name in result["surfaces"] if isinstance(name, str)] if result else []
+    return [name for name in result.get("surfaces", []) if isinstance(name, str)] if result else []
 
 
 def role_ready(ctx, step):
@@ -1838,6 +1841,8 @@ def scrub_stopped(engine, entries, stopping):
     the output of a command node's run is scrubbed here too."""
     from . import command_node          # it imports this module
     scrub = getattr(engine.agent, "scrub", None)
+    pinned = pin.pin_of(entries)
+    flow = SchemeFlow(pin.pinned_scheme(pinned.get("name", ""), pinned), settings.SettingsLive(engine.loaded, engine.repository), True) if pinned else engine.workflow
     found = True
     for item in stopping["stopping"]:
         if runs_of(entries, item["step"], item["handle"]) != "agent":
@@ -1849,7 +1854,7 @@ def scrub_stopped(engine, entries, stopping):
             continue
         role = next((e["role"] for e in reversed(entries) if e.get("handle") == item["handle"] and "role" in e), item["step"])
         try:
-            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine, round=entries[last_ended(entries) + 1:]), role)
+            values = live_check_env(types.SimpleNamespace(loaded=engine.loaded, engine=engine, flow=flow, round=entries[last_ended(entries) + 1:]), role)
         except LiveCheckError:
             values = None
         found = bool(scrub(item["handle"], hidden=list(values.values()) if values else None)) and found

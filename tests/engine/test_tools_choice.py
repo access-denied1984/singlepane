@@ -1,5 +1,6 @@
 """The model choice of a role with tools: `run.role_ready` skips models without a needed tool; the tools reach `Agent.start`."""
 from types import SimpleNamespace
+from dataclasses import replace
 
 from datetime import datetime, timezone
 
@@ -29,7 +30,9 @@ class Engine:
 
 
 def ctx_of(loaded, engine, round_=(), role="qa"):
-    flow = SimpleNamespace(role_of_node=lambda step: role)
+    flow = base.flow("up", role)
+    node = flow.scheme.nodes["up"]
+    flow.scheme.nodes["up"] = replace(node, kind="action", role="", do="stands up")
     return SimpleNamespace(engine=engine, loaded=loaded, flow=flow, round=list(round_), model=None, rules=(), commits=(), tools=())
 
 

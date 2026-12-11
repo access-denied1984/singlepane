@@ -1,9 +1,11 @@
 """Surface instructions and secret variables supplied to live-check roles."""
 from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 
 from vataga.engine import run, surfaces
+from tests.engine import test_run as base, test_live_check as live
 from tests.engine.test_settings import home  # noqa: F401
 
 
@@ -26,7 +28,9 @@ QA_PASSWORD = "{{file:{tmp_path / 'password'}}}"
     loaded = home.load()
     result = {'surfaces': ['web'], 'stands': [{'stand': 'app', 'slot': 1, 'outputs': {'url': 'http://127.0.0.1:41873'}}],
               'unavailable': list(unavailable)}
-    return SimpleNamespace(loaded=loaded, engine=SimpleNamespace(repository='owner/app'),
+    flow = base.shipped_task()
+    flow.scheme.nodes['stand preparation'] = SimpleNamespace(id='stand preparation', kind='action', do='stands up', args={})
+    return SimpleNamespace(loaded=loaded, engine=SimpleNamespace(repository='owner/app'), flow=flow,
                            round=[{'step': 'stand preparation', 'result': 'ok', 'data': result}])
 
 
@@ -82,3 +86,78 @@ def test_role_not_in_live_check_roles_gets_nothing(home, tmp_path):
 def test_result_scrubbed_of_surface_values(home, tmp_path):
     ctx = context(home, tmp_path)
     assert 'password-secret' not in str(run.redacted(ctx, 'worker', {'summary': 'password-secret'}))
+
+
+@pytest.mark.parametrize("word,data", [("no scenario", {"errors": ["bad"]}), ("no tool", {"tools": ["browser"], "install": []})])
+def test_latest_stand_failure_does_not_reuse_older_surfaces(home, tmp_path, word, data):
+    ctx = context(home, tmp_path)
+    ctx.round.append({'step': 'stand preparation', 'result': word, 'data': data})
+    assert run.stands_of_round(ctx) == data
+    assert run.live_check_text(ctx, 'worker', tmp_path) == ''
+    assert run.live_check_env(ctx, 'worker') == {}
+
+
+def test_unrelated_action_does_not_override_stand_result(home, tmp_path):
+    ctx = context(home, tmp_path)
+    expected = ctx.round[0]['data']
+    ctx.flow.scheme.nodes['other'] = SimpleNamespace(id='other', kind='action', do='other action', args={})
+    ctx.round.append({'step': 'other', 'result': 'ok', 'data': {'surfaces': []}})
+    assert run.stands_of_round(ctx) == expected
+
+
+def engine_with_surface(tmp_path, monkeypatch, script=None):
+    monkeypatch.setitem(run.ACTIONS, "stands up", run.ACTIONS["branch"])
+    secret = tmp_path / 'password'
+    secret.write_text('password-secret\n')
+    config = f'''[repositories.demo.live_check]
+roles = ["worker"]
+[repositories.demo.live_check.surfaces.web.env]
+QA_PASSWORD = "{{file:{secret}}}"
+'''
+    found, agent = live.engine(tmp_path, config, script=script)
+    found.workflow = base.flow('take task', 'branch', 'stand preparation', 'worker')
+    node = found.workflow.scheme.nodes['stand preparation']
+    found.workflow.scheme.nodes['stand preparation'] = replace(node, kind='action', role='', do='stands up')
+    base.engine_step(found)
+    base.engine_step(found)
+    base.journal(tmp_path).append({'step': 'stand preparation', 'result': 'ok', 'source': 'engine',
+                                   'data': {'surfaces': ['web'], 'stands': [], 'unavailable': []}})
+    return found, agent
+
+
+def test_surface_secret_absent_from_role_started_entry(tmp_path, monkeypatch):
+    found, agent = engine_with_surface(tmp_path, monkeypatch)
+    assert base.engine_step(found).result == 'started'
+    started = next(e for e in base.journal(tmp_path).read() if e.get('started') == 'worker' and e.get('handle'))
+    assert agent.started[0]['env'] == {'QA_PASSWORD': 'password-secret'}
+    assert 'password-secret' not in agent.started[0]['prompt']
+    assert 'password-secret' not in str(started)
+
+
+def test_surface_secret_scrubbed_from_recorded_role_result(tmp_path, monkeypatch):
+    script = {**base.SCRIPT, 'worker': [('done', {'summary': 'password-secret'})]}
+    found, agent = engine_with_surface(tmp_path, monkeypatch, script)
+    assert base.engine_step(found).result == 'started'
+    received = []
+    read_result = agent.result
+    def result_with_hidden(handle, hidden=()):
+        received.extend(hidden)
+        return read_result(handle, hidden)
+    monkeypatch.setattr(agent, 'result', result_with_hidden)
+    assert base.engine_step(found).result == 'done'
+    assert 'password-secret' in received
+    result = next(e for e in base.journal(tmp_path).read() if e.get('step') == 'worker')
+    assert result['data']['summary'] == '***'
+    assert 'password-secret' not in str(result)
+
+
+def test_stopped_role_scrub_uses_pinned_stand_result(tmp_path, monkeypatch):
+    found, agent = engine_with_surface(tmp_path, monkeypatch)
+    assert base.engine_step(found).result == 'started'
+    entries = base.journal(tmp_path).read()
+    started = next(e for e in entries if e.get('started') == 'worker' and e.get('handle'))
+    received = []
+    monkeypatch.setattr(agent, 'scrub', lambda handle, hidden: received.extend(hidden or []) or True, raising=False)
+    found.workflow = None
+    assert run.scrub_stopped(found, entries, {'stopping': [{'step': 'worker', 'handle': started['handle']}]})
+    assert 'password-secret' in received
