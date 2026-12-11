@@ -346,3 +346,65 @@ def test_token_never_logged(world, hub):
     until(daemon, lambda: Journal(REPOSITORY, 0, world.machine.state).read())
     assert not any(TOKEN in text for text in world.logs)
     assert TOKEN not in json.dumps(Journal(REPOSITORY, 0, world.machine.state).read())
+
+
+def test_poll_answer_does_not_clear_cutoff_before_tick(world, ticking):
+    daemon = world.daemon()
+    reference = lease(world, daemon)
+    fleet = daemon.fleet
+    fleet.publish(daemon)
+    answer = fleet.exchange()
+    assert fleet.place(daemon, reference, True) == Hold("hub unreachable")
+    fleet.answers.put(("answer", answer))
+    daemon.tick()
+    assert fleet.place(daemon, reference, True) == Here()
+
+
+def test_delayed_poll_answer_uses_send_time(world, ticking, monkeypatch):
+    daemon = world.daemon()
+    reference = lease(world, daemon)
+    fleet = daemon.fleet
+    fleet.publish(daemon)
+    real = runner_.urllib.request.urlopen
+
+    def delayed(*args, **kwargs):
+        response = real(*args, **kwargs)
+        ticking.at += daemon.value("hub.lease_ttl") + 1
+        return response
+
+    monkeypatch.setattr(runner_.urllib.request, "urlopen", delayed)
+    fleet.answers.put(("answer", fleet.exchange()))
+    daemon.tick()
+    assert fleet.place(daemon, reference, True) == Hold("hub unreachable")
+
+
+def test_cutoff_uses_repository_fleet_layer(world):
+    repository_file = world.machine.root / "fleet" / f"{REPOSITORY}.toml"
+    repository_file.parent.mkdir(parents=True, exist_ok=True)
+    repository_file.write_text(f'repositories.{REPOSITORY}.machines = ["alpha", "beta"]\n')
+    (world.machine.root / "fleet.toml").write_text(BASE.replace(f'repositories.{REPOSITORY}.machines = ["alpha", "beta"]\n', ''))
+    daemon = world.daemon()
+    reference = lease(world, daemon)
+    assert daemon.fleet.place(daemon, reference, True) == Hold("hub unreachable")
+
+
+def test_release_waits_when_leased_task_is_not_known(world):
+    daemon = world.daemon()
+    reference = lease(world, daemon)
+    daemon.known.pop(reference)
+    daemon.woken.pop(reference, None)
+    daemon.fleet.answers.put(("answer", {"commands": [command("release", reference=reference)]}))
+    daemon.tick()
+    assert daemon.fleet.results == []
+    assert reference in daemon.fleet.leases
+
+
+def test_release_records_empty_journal(world):
+    daemon = world.daemon()
+    reference = lease(world, daemon)
+    journal = Journal(REPOSITORY, 1, world.machine.state)
+    assert journal.read() == []
+    daemon.fleet.answers.put(("answer", {"commands": [command("release", reference=reference)]}))
+    daemon.tick()
+    assert daemon.fleet.results[0]["outcome"] == "ok"
+    assert journal.read()[-1]["action"] == "released"

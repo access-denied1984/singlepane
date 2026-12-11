@@ -66,9 +66,10 @@ def handle_release(daemon, args):
     from ..rounds import last_ended
     runner, reference = daemon.fleet, args.get("reference")
     known = daemon.known.get(reference)
-    if reference not in runner.leases or known is None:
-        runner.forget(reference)
+    if reference not in runner.leases and known is None:
         return "ok", {}
+    if known is None:
+        raise Pending()
     engine = daemon.engine(known.repository)
     if engine is None:
         raise Pending()
@@ -82,8 +83,7 @@ def handle_release(daemon, args):
             except inbox.AnswerError:
                 pass
         raise Pending()
-    if entries:
-        journal.append({"action": "released", "source": "engine"})
+    journal.append({"action": "released", "source": "engine"})
     runner.forget(reference)
     daemon.known.pop(reference, None)
     daemon.woken.pop(reference, None)
@@ -129,8 +129,14 @@ class Runner:
             return Hold("no lease")
         if reference in self.releasing:
             return Hold("released")
-        if self.cut_off(daemon.loaded) and self.shared(daemon.loaded, reference.rpartition("#")[0]):
-            return Hold("hub unreachable")
+        if self.cut_off(daemon.loaded):
+            repository = reference.rpartition("#")[0]
+            try:
+                loaded = daemon.load(repository, daemon.machine_file)
+            except Exception:
+                return Hold("hub unreachable")
+            if self.shared(loaded, repository):
+                return Hold("hub unreachable")
         return Here()
 
     # the clock rule (C9)
@@ -194,7 +200,12 @@ class Runner:
             if kind == "revoked":
                 self.revoke(daemon)
             else:
-                self.apply(daemon, answer)
+                if isinstance(answer, tuple):
+                    answer, began = answer
+                    self.apply(daemon, answer)
+                    self.sent = began
+                else:
+                    self.apply(daemon, answer)
         if self.revoked and not self.noticed:
             self.notice(daemon)
         for id, (kind, args) in list(self.waiting.items()):
@@ -339,8 +350,7 @@ class Runner:
             raise
         if not isinstance(answer, dict):
             raise ValueError("the hub's answer is not an object")
-        self.sent = began
         with self.lock:
             done = {one["id"] for one in sent}
             self.results = [one for one in self.results if one["id"] not in done]
-        return answer
+        return answer, began
