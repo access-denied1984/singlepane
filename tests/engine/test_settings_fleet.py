@@ -1,4 +1,5 @@
 import socket
+import json
 
 import pytest
 import jsonschema
@@ -148,3 +149,18 @@ def test_ipv6_url_schema_and_loader_agree(tmp_path, url, valid):
     else:
         with pytest.raises(settings.SettingsError):
             load(tmp_path, f'[hub]\nurl="{url}"')
+
+
+@pytest.mark.parametrize('table,key,value,document', [
+    ('machine', 'name', 'alpha\n', {'machine': {'name': 'alpha\n'}}),
+    ('hub', 'url', 'https://alpha\n', {'hub': {'url': 'https://alpha\n'}}),
+    ('repositories."owner/app"', 'machines', ['alpha\n'], {'repositories': {'owner/app': {'machines': ['alpha\n']}}}),
+    ('repositories."owner/app"', 'prefer', ['alpha\n'], {'repositories': {'owner/app': {'prefer': ['alpha\n']}}}),
+    ('repositories."owner/app"', 'on', ['alpha\n'], {'repositories': {'owner/app': {'on': ['alpha\n']}}}),
+    ('repositories."owner/app".workflows.w', 'machines', ['alpha\n'], {'repositories': {'owner/app': {'workflows': {'w': {'machines': ['alpha\n']}}}}}),
+    ('roles.worker', 'machines', ['alpha\n'], {'roles': {'worker': {'machines': ['alpha\n']}}}),
+])
+def test_schema_and_loader_reject_trailing_newline(tmp_path, table, key, value, document):
+    with pytest.raises(settings.SettingsError):
+        load(tmp_path, f'[{table}]\n{key}={json.dumps(value)}')
+    assert not jsonschema.Draft202012Validator(settings.schema()).is_valid(document)

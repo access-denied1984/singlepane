@@ -707,16 +707,20 @@ def flatten(table, spec, layer, file, path="", out=None, segments=None, at=()):
 
 def schema():
     """The JSON Schema of one layer file, derived from `SPEC` (`settings.schema.json` is this, written out)."""
+    def whole(pattern):
+        # JSON Schema patterns search; `$` alone also matches before a final newline.
+        return pattern + r"(?![\s\S])"
+
     def leaf(item):
         found = leaf_type(item)
         if item is SPEC.keys["hub"].keys["url"]:
-            found["pattern"] = HUB_URL_PATTERN
+            found["pattern"] = whole(HUB_URL_PATTERN)
         return {**found, "description": item.description} if item.description else found
 
     def leaf_type(item):
         if item.kind == "str":
             allowed = ({"anyOf": [{"enum": list(item.enum)}, {"pattern": f"^{re.escape(item.prefix)}."}]} if item.prefix else {"enum": list(item.enum)}) if item.enum else {}
-            return {"type": "string", **({} if item.empty else {"minLength": 1}), **({"pattern": ("^(?:" + item.pattern[1:-1] + ")?$") if item.empty else item.pattern} if item.pattern else {}), **allowed}
+            return {"type": "string", **({} if item.empty else {"minLength": 1}), **({"pattern": whole(("^(?:" + item.pattern[1:-1] + ")?$") if item.empty else item.pattern)} if item.pattern else {}), **allowed}
         if item.kind == "int":
             return {"type": "integer", **({"minimum": item.minimum} if item.minimum is not None else {}),
                                      **({"maximum": item.maximum} if item.maximum is not None else {})}
@@ -724,7 +728,7 @@ def schema():
             return {"type": "boolean"}
         if item.kind == "list":
             inner = {"int": {"type": "integer"}, "list": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}}
-            members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1, **({"pattern": item.pattern} if item.pattern else {})})
+            members = {"type": "string", "enum": list(item.enum)} if item.enum else inner.get(item.items, {"type": "string", "minLength": 1, **({"pattern": whole(item.pattern)} if item.pattern else {})})
             return {"type": "array", **({} if item.empty else {"minItems": 1}),
                     **({"maxItems": item.max_items} if item.max_items is not None else {}), "items": members}
         if item.kind == "table":
