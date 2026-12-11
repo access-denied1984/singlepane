@@ -348,7 +348,7 @@ class Runner:
         request = urllib.request.Request(loaded.value("hub.url").rstrip("/") + "/api/hub/poll", data=json.dumps(body).encode("utf-8"),
                                          method="POST", headers={"Authorization": f"Machine {token}", "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=None) as reply:
+            with urllib.request.urlopen(request, timeout=loaded.value("hub.request_timeout")) as reply:
                 answer = json.loads(reply.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             if error.code == 401:

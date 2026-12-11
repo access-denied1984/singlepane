@@ -40,6 +40,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "request_timeout": {
+          "type": "integer",
+          "minimum": 1
+        },
         "lease_ttl": {
           "type": "integer",
           "minimum": 10

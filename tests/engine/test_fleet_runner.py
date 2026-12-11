@@ -433,3 +433,19 @@ def test_heartbeat_reports_local_checks(world, hub):
     daemon.fleet.start(daemon)
     until(daemon, lambda: hub.polls)
     assert hub.polls[0][1]["capabilities"]["local"]["p2"] == {"up": True, "at": "2026-01-01T00:00:00+00:00"}
+
+
+def test_silent_poll_times_out_and_retries(world, hub, monkeypatch):
+    daemon = world.daemon()
+    fleet = daemon.fleet
+    original = fleet.loaded.value
+    monkeypatch.setattr(fleet.loaded, "value", lambda path: 1 if path == "hub.request_timeout" else original(path))
+    hub.delay = 4
+    fleet.start(daemon)
+    end = time.monotonic() + 3.5
+    while len(hub.polls) < 2 and time.monotonic() < end:
+        time.sleep(0.02)
+    assert len(hub.polls) >= 2
+    assert hub.times[1] - hub.times[0] >= 2
+    hub.delay = 0
+    until(daemon, lambda: fleet.sent is not None)
