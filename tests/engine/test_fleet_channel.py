@@ -178,3 +178,16 @@ def test_keys_write_atomic_and_prunes(tmp_path):
     assert keys.write(tmp_path, {"": ""}) is True
     assert not (tmp_path / "fleet").exists() or not list((tmp_path / "fleet").rglob("*"))
     assert not [p for p in tmp_path.rglob("*") if p.name.endswith(".tmp")]
+
+
+def test_hub_commit_and_version_filled(server):
+    token = joined(server)
+    _, body = hub(server, "/api/hub/poll", {"machine": "beta"}, token)
+    by = {r["name"]: r for r in owner(server, "/api/machines")[1]}
+    assert body["hub_commit"] and by["alpha"]["commit"] == body["hub_commit"] and by["alpha"]["version"]
+
+
+def test_poll_malformed_term_or_slots_400(server):
+    token = joined(server)
+    assert hub(server, "/api/hub/poll", {"machine": "beta", "term": ["a", 1]}, token)[0] == 400
+    assert hub(server, "/api/hub/poll", {"machine": "beta", "slots_free": "x"}, token)[0] == 400

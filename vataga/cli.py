@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from .common import versions, pathinstall
@@ -490,6 +491,24 @@ def run_engine_adapter(args):
     return 1 if any(one.outcome == adapter_check.FAILED for one in lines) else 0
 
 
+def run_engine_tools(args):
+    """`engine tools check`: one line per adapter and tool, `ready` or `not ready: <install>` (exit 1 when one is not ready)."""
+    from .engine import journal, settings, tools
+    try:
+        loaded = settings.load(None, args.config, shipped=shipped.DIR)
+    except settings.SettingsError as error:
+        print(f"engine: {error}", file=sys.stderr)
+        return 2
+    state, code = journal.state_root(), 0
+    for adapter, tool in tools.configured(loaded):
+        if tools.ready(loaded, adapter, tool, time.time(), state):
+            print(f"{adapter}/{tool}: ready")
+        else:
+            code = 1
+            print(f"{adapter}/{tool}: not ready: {tools.install(loaded, adapter, tool)}")
+    return code
+
+
 def run_engine_webhook(args):
     """`engine webhook on|off|status <repository>`: the repository's webhook on its code host (the owner's command; the daemon never runs it).
     `on` also sets `repositories.<name>.webhooks.<provider>` in the machine's engine.toml, `off` resets it."""
@@ -748,6 +767,8 @@ def run_engine_command(args):
             return run_engine_webhook(args)
         if args.action == "adapter":
             return run_engine_adapter(args)
+        if args.action == "tools":
+            return run_engine_tools(args)
         if args.action == "setup":
             return run_engine_setup(args)
         if args.action in ("queue", "tasks", "inbox", "report"):
@@ -837,6 +858,8 @@ def run(argv=None):
     eng_adapter.add_argument("--task", type=int, default=None, help="the task the reads use (default: the first of the queue)")
     eng_adapter.add_argument("--pr", type=int, default=None, help="the pull request the reads use (default: the first open one)")
     eng_adapter.add_argument("--write", action="store_true", help="in a sandbox repository: split the task, set the child's status, close it")
+    eng_tools = eng_actions.add_parser("tools", help="the tools the agent adapters give a role (agents.<a>.tools)")
+    eng_tools.add_argument("tools_action", choices=["check"])
     eng_webhook = eng_actions.add_parser("webhook", help="the repository's webhook on its code host that wakes the daemon: on, off or status")
     eng_webhook.add_argument("webhook_action", choices=["on", "off", "status"])
     eng_webhook.add_argument("repository")

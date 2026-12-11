@@ -203,6 +203,33 @@
                 "minLength": 1
               }
             },
+            "tools": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": "The words `{tool_args}` of `command` becomes for this tool: `{folder}`, `{run_dir}`, `{secrets_file}` are replaced."
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A command; exit 0 = the tool is ready."
+                  },
+                  "install": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text shown to the owner when the tool is not ready."
+                  }
+                }
+              }
+            },
             "models": {
               "type": "object",
               "additionalProperties": {
@@ -248,6 +275,33 @@
               "additionalProperties": {
                 "type": "string",
                 "minLength": 1
+              }
+            },
+            "tools": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": "The words `{tool_args}` of `command` becomes for this tool: `{folder}`, `{run_dir}`, `{secrets_file}` are replaced."
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A command; exit 0 = the tool is ready."
+                  },
+                  "install": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text shown to the owner when the tool is not ready."
+                  }
+                }
               }
             },
             "models": {
@@ -297,6 +351,33 @@
                 "minLength": 1
               }
             },
+            "tools": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": "The words `{tool_args}` of `command` becomes for this tool: `{folder}`, `{run_dir}`, `{secrets_file}` are replaced."
+                  },
+                  "check": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A command; exit 0 = the tool is ready."
+                  },
+                  "install": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text shown to the owner when the tool is not ready."
+                  }
+                }
+              }
+            },
             "models": {
               "type": "object",
               "additionalProperties": {
@@ -312,6 +393,73 @@
               }
             }
           }
+        }
+      }
+    },
+    "stands": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "up": {
+            "type": "string",
+            "description": "The command that brings the stand up; empty: nothing to start."
+          },
+          "down": {
+            "type": "string",
+            "description": "The command that takes the stand down; empty: nothing to stop."
+          },
+          "outputs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A fixed output of the stand (the name matches `[a-z][a-z0-9_]*`); a line `name=value` the `up` prints overrides it."
+            }
+          },
+          "slots": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many rounds may hold the stand at once."
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Seconds one `up` or `down` may take."
+          }
+        }
+      }
+    },
+    "stand_defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slots": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "`stands.<s>.slots` of a stand that sets none."
+        },
+        "timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "`stands.<s>.timeout` of a stand that sets none."
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "check_ttl": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds a tool's readiness answer is reused."
+        },
+        "check_timeout": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Seconds a tool's `check` may take."
         }
       }
     },
@@ -1222,6 +1370,14 @@
             "minLength": 1,
             "description": "The result check of the role: a key of the registry `CHECKS` (checks.py); unset: none."
           },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "The tools the role is given: keys of `tools.TOOLS`."
+          },
           "tail_lines": {
             "type": "integer",
             "minimum": 1,
@@ -1829,6 +1985,44 @@
                 "minLength": 1
               },
               "description": "The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."
+            },
+            "surfaces": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "stand": {
+                    "type": "string",
+                    "description": "The stand the surface runs on: a key of `stands`; empty: none."
+                  },
+                  "when": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "A condition over live facts (`touched('web/**') || 'web' in scenario_tags`); unset: the surface is always chosen."
+                  },
+                  "tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": "The tools the live check needs on this surface: keys of `tools.TOOLS`."
+                  },
+                  "instructions": {
+                    "type": "string",
+                    "description": "The surface's instructions: `worktree:<relative path>`, or a path in the settings repository or the machine folder."
+                  },
+                  "env": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "`{file:PATH}`: the variable the live check gets on this surface, read from the file when the role starts."
+                    }
+                  }
+                }
+              }
             }
           }
         },
@@ -2200,6 +2394,44 @@
                   "minLength": 1
                 },
                 "description": "The roles that get the instructions and the environment (the reviewer, `setup`, `checks`, chat and process adapters get none)."
+              },
+              "surfaces": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "stand": {
+                      "type": "string",
+                      "description": "The stand the surface runs on: a key of `stands`; empty: none."
+                    },
+                    "when": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "A condition over live facts (`touched('web/**') || 'web' in scenario_tags`); unset: the surface is always chosen."
+                    },
+                    "tools": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "description": "The tools the live check needs on this surface: keys of `tools.TOOLS`."
+                    },
+                    "instructions": {
+                      "type": "string",
+                      "description": "The surface's instructions: `worktree:<relative path>`, or a path in the settings repository or the machine folder."
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "`{file:PATH}`: the variable the live check gets on this surface, read from the file when the role starts."
+                      }
+                    }
+                  }
+                }
               }
             }
           },

@@ -395,6 +395,22 @@ under its token, so launch, ownership, Stop and recovery are those of any run. S
 SIGTERM, SIGKILL after `daemon.stop_grace`; nothing is recorded and nothing is retried or cleaned up until none is left (the
 daemon's start does the same on its first look), then the step fails with "the output capture ended before the agent".
 
+## `stands` and `live_check.surfaces`: what the live check runs against
+
+All keys here are machine-layer keys and the machine's own: a settings-repository file that holds one is refused.
+
+- `stands.<s>`: `up` and `down` (commands, may be empty), `outputs.<name>` (fixed outputs; `<name>` matches `[a-z][a-z0-9_]*`),
+  `slots` (shipped `[stand_defaults] slots = 1`) and `timeout` (seconds one `up` or `down` may take, shipped
+  `[stand_defaults] timeout = 900`). No stand is shipped.
+- `repositories.<r>.live_check.surfaces.<f>` (also of `repository_defaults`): `stand` (empty or a key of `stands`; checked on the
+  merge, the error names `surfaces.<f>.stand` and `stands`), `when` (a condition over live facts only, single quotes, e.g.
+  `touched('web/**') || 'web' in scenario_tags`; an unknown name, a wrong number of arguments or a journal fact is refused, naming
+  the key and the name; unset: always), `tools` (keys of `tools.TOOLS`, shipped `[]`), `instructions` (`worktree:<relative path>`
+  without `..`, or a path in the settings repository or the machine folder, as `live_check.instructions`) and `env.<NAME>` (only
+  `{file:PATH}`, as `live_check.env`).
+- `roles.<r>.tools` (shipped `[]`): keys of `tools.TOOLS`. `agents.<a>.tools.<t>` (`args`, `check`, `install`) says how an adapter
+  starts and checks a tool; `tools.check_ttl` (shipped `600`) and `tools.check_timeout` (shipped `60`) bound the readiness check.
+
 ## Stopping a task: what the engine can see
 
 A Stop finds the processes of a run by a token, `VATAGA_RUN=<run_token>`, that every launch puts in its environment and
