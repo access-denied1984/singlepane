@@ -215,7 +215,6 @@ def test_install_calls_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(cli, "install_version", lambda source, command, config=None: ("a" * 40, True, tmp_path / "root"))
     monkeypatch.setattr(cli, "link_plugins", lambda plugins: 0)
-    monkeypatch.setattr(cli, "link_gateway_hooks", lambda hooks: 0)
     monkeypatch.setattr(cli.pathinstall, "have_pip", lambda python: False)
     machine = tmp_path / "config" / "machine.toml"
     code = cli.run(["--config", str(machine), "install", "--from-worktree"])

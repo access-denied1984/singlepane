@@ -10,8 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Isolated mode drops the working directory and PYTHONPATH from the import path: name the repository.
 ENTRY = f"import sys; sys.path.insert(0, {str(ROOT)!r}); from vataga.cli import main; sys.exit(main())"
 PYTHONS = sorted({sys.executable, *glob.glob(str(Path.home() / ".hermes/tools/python-*/bin/python3"))})
-COMMANDS = [[], ["status"], ["report"], ["tick"], ["reconcile"], ["timer"], ["mode", "set"], ["mode", "show"], ["notify"], ["controls"], ["controls", "show"],
-            ["controls", "set"], ["stop"], ["start"], ["tracker", "epics"], ["tracker", "cards"], ["kanban"], ["kanban", "start"], ["kanban", "list"], ["board-requeue"], ["weekly-report"], ["hook"]]
+COMMANDS = [[], ["engine"], ["engine", "queue"], ["engine", "scheme"], ["hook"], ["path"], ["install"], ["update"]]
 
 
 class Help(unittest.TestCase):

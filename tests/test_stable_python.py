@@ -2,10 +2,9 @@
 environment that ran the install does not break them (SP-384)."""
 from vataga import shipped
 import os
-import stat
 from pathlib import Path
 
-from vataga.core import doctor, pathinstall
+from vataga.common import pathinstall
 from vataga.engine import daemon, settings
 
 
@@ -49,28 +48,9 @@ def test_the_setting_is_shipped_with_a_default_that_is_a_name():
     assert settings.load(None, Path("/nonexistent/machine.toml"), shipped=shipped.DIR).value("daemon.python") == "python3"
 
 
-def test_doctor_flags_a_launcher_and_a_unit_whose_interpreter_is_gone(tmp_path):
-    launcher = tmp_path / "bin" / "vataga"
-    launcher.parent.mkdir()
-    launcher.write_text(pathinstall.wrapper_text("/clone", "/gone/venv/bin/python3"))
-    unit = tmp_path / "vataga-engine.service"
-    unit.write_text(daemon.unit_text(Path("/m.toml"), python="/gone2/bin/python3", path="/usr/bin", clone=Path("/c")))
-    ok, why = doctor.interpreters([launcher, unit])
-    assert not ok
-    assert str(launcher) in why and "/gone/venv/bin/python3" in why and str(unit) in why and "/gone2/bin/python3" in why
-
-
-def test_doctor_passes_when_the_interpreters_exist(tmp_path):
-    exe = fake_python(tmp_path / "usr" / "bin")
-    launcher = tmp_path / "vataga"
-    launcher.write_text(pathinstall.wrapper_text("/clone", str(exe)))
-    assert doctor.interpreters([launcher, tmp_path / "absent"]) == (True, "")
-
-
 def test_a_version_venv_is_built_from_the_stable_interpreter_not_the_installing_one(tmp_path, monkeypatch):
-    import subprocess
     import sys
-    from vataga.core import versions
+    from vataga.common import versions
     log = tmp_path / "builder.log"
     builder = tmp_path / "usr" / "bin" / "python3"
     builder.parent.mkdir(parents=True)
@@ -87,7 +67,7 @@ def test_a_version_venv_is_built_from_the_stable_interpreter_not_the_installing_
 
 def test_the_setting_reaches_the_version_venv_build(tmp_path):
     import sys
-    from vataga.core import versions
+    from vataga.common import versions
     log = tmp_path / "chosen.log"
     chosen = tmp_path / "opt" / "py" / "bin" / "python3"
     chosen.parent.mkdir(parents=True)
@@ -103,7 +83,7 @@ def test_the_setting_reaches_the_version_venv_build(tmp_path):
 def test_the_unit_pythonpath_is_the_source_clone_not_the_running_version(tmp_path, monkeypatch):
     """Run through the installed launcher, `__file__` is `versions/<commit>/src`, which prune removes."""
     import json
-    from vataga.core import versions
+    from vataga.common import versions
     root = tmp_path / "share"
     root.mkdir()
     (root / "layout.json").write_text(json.dumps({"source": "/home/x/sp", "command": "vataga", "bin_dir": "/b"}))

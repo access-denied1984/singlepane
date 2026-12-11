@@ -1,6 +1,6 @@
 """No tracked file outside `extras/` names a private project, machine or host.
 
-The list of names lives on the machine (`vataga.core.deny_terms`), never in the repository. Without the file the
+The list of names lives on the machine (`vataga.common.deny_terms`), never in the repository. Without the file the
 checks are skipped, unless `VATAGA_DENY_TERMS_REQUIRED=1` makes a missing file a failure. The same test runs on
 the public tree, where `extras/` no longer exists."""
 import os
@@ -8,7 +8,7 @@ import re
 import unittest
 from pathlib import Path
 
-from vataga.core import deny_terms
+from vataga.common import deny_terms
 
 ROOT = Path(__file__).resolve().parents[1]
 LIST = deny_terms.path()

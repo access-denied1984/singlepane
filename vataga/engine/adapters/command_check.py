@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from ...core import legacy
+from ...common import legacy
 from .. import processes
 from ..processes import LAUNCH_GRACE, LAUNCH_WAIT, TOKEN_ENV, alive, launching, new_launch, stop_run, wrapper, write_json
 

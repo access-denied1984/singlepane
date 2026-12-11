@@ -151,65 +151,17 @@
           "6",
           "--dist",
           "loadfile",
-          "tests/test_batch_strategy.py",
-          "tests/test_card_read.py",
-          "tests/test_colleague_detection.py",
-          "tests/test_forgejo_issues.py",
-          "tests/test_forgejo_relations.py",
-          "tests/test_forgejo_workflow.py",
-          "tests/test_github_writes.py",
-          "tests/test_history_view.py",
-          "tests/test_item_collection.py",
-          "tests/test_item_gates.py",
-          "tests/test_kanban_run.py",
-          "tests/test_local_delivery.py",
-          "tests/test_qa_role.py",
-          "tests/test_queue_tick.py",
-          "tests/test_review_limit.py",
-          "tests/test_run_events.py",
-          "tests/test_status_journal.py",
-          "tests/test_task_history.py",
-          "tests/test_tick_reexec.py",
-          "tests/test_usage.py",
           "{files}"
         ],
         "except": [
-          "tests/test_batch_strategy.py",
-          "tests/test_card_read.py",
-          "tests/test_colleague_detection.py",
-          "tests/test_forgejo_issues.py",
-          "tests/test_forgejo_relations.py",
-          "tests/test_forgejo_workflow.py",
-          "tests/test_github_writes.py",
-          "tests/test_history_view.py",
-          "tests/test_item_collection.py",
-          "tests/test_item_gates.py",
-          "tests/test_kanban_run.py",
-          "tests/test_local_delivery.py",
-          "tests/test_qa_role.py",
-          "tests/test_queue_tick.py",
-          "tests/test_review_limit.py",
-          "tests/test_run_events.py",
-          "tests/test_status_journal.py",
-          "tests/test_task_history.py",
-          "tests/test_tick_reexec.py",
-          "tests/test_usage.py"
         ]
       },
       "comment_only": {
         "readers": {
-          "tests/test_public_surface.py": ["*"],
-          "tests/test_old_paths_removed.py": ["*"],
           "tests/test_versions.py": ["*"],
           "tests/test_package.py": ["vataga/*"],
-          "tests/test_notify_routing.py": ["vataga/*"],
-          "tests/test_roles.py": ["vataga/*"],
-          "tests/test_retro_collect.py": ["vataga/retro/*"],
           "tests/test_install_without_pip.py": ["vataga/*"],
-          "tests/test_without_extras.py": ["tests/*"],
-          "tests/test_group_shared.py": ["vataga/*", "tests/*"],
-          "tests/test_run_steps.py": ["vataga/core/*"],
-          "tests/test_planning.py": ["vataga/*"]
+          "tests/test_without_extras.py": ["tests/*"]
         }
       },
       "coverage": {"collector": "python", "whole": ["tools/coverage/*"]}
@@ -225,7 +177,7 @@
         "readers": {
           "plugins/vataga/tests/test_package.py": ["plugins/*"],
           "plugins/vataga/tests/test_telegram_taps.py": ["plugins/*"],
-          "plugins/vataga/tests/test_vataga_core.py": ["plugins/*"]
+          "plugins/vataga/tests/test_plugin_api.py": ["plugins/*"]
         }
       },
       "coverage": {"collector": "python", "whole": ["tools/coverage/*"]}
@@ -327,26 +279,12 @@
     {"glob": "product/*", "suites": ["product"]},
     {"glob": "plugins/*", "suites": ["plugins"]},
     {
-      "glob": "plugins/vataga/desktop/plugin.js",
-      "suites": ["core"],
-      "files": ["tests/test_capacity_ui.py", "tests/test_controls_scope_ui.py"]
-    },
-    {
       "glob": "scripts/*",
       "suites": ["engine"],
       "files": ["tests/engine/test_mini_app.py", "tests/engine/test_web_vendor.py"]
     },
     {"glob": "examples/*", "suites": ["engine"], "despite_ignore": true},
     {"glob": "schemas/*", "suites": ["core"], "files": ["tests/test_schemas.py"]},
-    {"glob": "gateway_hooks/*", "suites": ["client", "core"]},
-    {"glob": "skills/*", "suites": ["client", "core"], "despite_ignore": true},
-    {"glob": "defaults/*", "suites": ["client", "core"], "despite_ignore": true},
-    {
-      "glob": "docs/machine.example.toml",
-      "suites": ["core"],
-      "files": ["tests/test_config.py"],
-      "despite_ignore": true
-    },
     {"glob": ".gitignore", "suites": ["core"], "files": ["tests/test_package.py"], "despite_ignore": true},
     {"glob": ".githooks/*", "suites": ["githooks"]},
     {

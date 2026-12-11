@@ -10,7 +10,7 @@ import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
 
-from ...adapters.github.issues_client import gh_token, repo_slug
+from ...adapters.github.gh_login import gh_token, repo_slug
 from ...adapters.github.issues_transport import GitHubError, Stats, Transport
 from ...ports.tracker import close_reason
 from ..ports import Comment, Epic, IncompleteRead, Mention, Pr, QueueEntry, StaleHead, Task, Thread, host_methods

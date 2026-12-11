@@ -1,7 +1,7 @@
 {
   "name": "vataga",
   "label": "Vataga",
-  "description": "The agent harness: epics, queue, controls and the limit windows of every subscription account",
+  "description": "The engine's page in one desktop tab",
   "version": "0.1.0",
   "tab": { "hidden": true },
   "api": "plugin_api.py"

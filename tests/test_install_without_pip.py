@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from vataga import cli  # noqa: E402
-from vataga.core import pathinstall, versions  # noqa: E402
+from vataga.common import pathinstall, versions  # noqa: E402
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
 
@@ -34,7 +34,6 @@ class Home:
         (self.clone / "vataga" / "__init__.py").write_text("VERSION = 1\n")
         (self.clone / "vataga" / "__main__.py").write_text("from . import VERSION\nprint('version', VERSION)\n")
         (self.clone / "plugins").mkdir()
-        (self.clone / "gateway_hooks").mkdir()
         self.commit("one")
         monkeypatch.setattr(cli, "CLONE_DIR", self.clone)
         monkeypatch.setattr(versions, "default_root", lambda: self.root)
@@ -137,18 +136,16 @@ def test_a_later_run_installs_the_next_version_and_leaves_the_command_alone(home
         later = home.commit("a later commit")
         code, out = home.run()
     assert code == 0 and versions.current(home.root) == first and versions.pending(home.root) == later
-    assert "until vataga is idle" in out and (home.root / "versions" / later).is_dir()
+    assert "until `vataga update` switches it" in out and (home.root / "versions" / later).is_dir()
 
 
-def test_the_plugins_and_hooks_are_linked_through_current(home):
+def test_the_plugins_are_linked_through_current(home):
     linked = []
     with mock.patch.object(pathinstall, "have_pip", return_value=False), \
             mock.patch.object(cli, "link_plugins", side_effect=lambda path: linked.append(("plugins", path)) or 0), \
-            mock.patch.object(cli, "link_gateway_hooks", side_effect=lambda path: linked.append(("hooks", path)) or 0), \
             mock.patch.object(cli, "run_engine_setup", return_value=0):
         assert home.run(no_plugins=False)[0] == 0
-    assert linked == [("plugins", str(home.root / "current" / "src" / "plugins")),
-                      ("hooks", str(home.root / "current" / "src" / "gateway_hooks"))]
+    assert linked == [("plugins", str(home.root / "current" / "src" / "plugins"))]
 
 
 def test_no_plugins_links_nothing(home):
@@ -188,9 +185,9 @@ def test_a_worktree_is_refused_without_the_flag(home, capsys):
 
 
 def test_have_pip_asks_the_python():
-    with mock.patch("vataga.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
+    with mock.patch("vataga.common.pathinstall.subprocess.run", return_value=mock.Mock(returncode=1)):
         assert pathinstall.have_pip("python3") is False
-    with mock.patch("vataga.core.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
+    with mock.patch("vataga.common.pathinstall.subprocess.run", return_value=mock.Mock(returncode=0)):
         assert pathinstall.have_pip("python3") is True
 
 

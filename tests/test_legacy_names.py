@@ -1,5 +1,5 @@
 """The project was renamed from `singlepane` to `vataga`: the old command, environment names and folders still work for one transition
-period (vataga/core/legacy.py)."""
+period (vataga/common/legacy.py)."""
 import logging
 import subprocess
 import sys
@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 
 from vataga import cli
-from vataga.core import deny_terms, legacy
+from vataga.common import deny_terms, legacy
 from vataga.engine import journal
-from vataga.settings import config, names
+from vataga.settings import names
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -72,9 +72,9 @@ def test_neither_folder_gives_the_new_one(tmp_path):
 
 
 def test_the_machine_folder_falls_back_to_the_old_one(tmp_path):
-    assert config.machine_dir(tmp_path) == tmp_path / ".config" / "vataga"
+    assert names.machine_dir(tmp_path) == tmp_path / ".config" / "vataga"
     (tmp_path / ".config" / "singlepane").mkdir(parents=True)
-    assert config.machine_dir(tmp_path) == tmp_path / ".config" / "singlepane"
+    assert names.machine_dir(tmp_path) == tmp_path / ".config" / "singlepane"
 
 
 def test_the_state_root_falls_back_to_the_old_one(tmp_path, monkeypatch):
@@ -94,10 +94,6 @@ def test_a_wrapper_of_the_old_name_still_names_the_command():
     assert "singlepane" in names.REPLACED_COMMANDS
 
 
-def test_the_config_repository_is_named_by_the_old_variable_too(tmp_path):
-    (tmp_path / "repo" / "projects").mkdir(parents=True)
-    (tmp_path / "repo" / "harness.toml").write_text("")
-    assert Path(config.resolve_repo(None, tmp_path / "none.toml", {"SINGLEPANE_CONFIG": str(tmp_path / "repo")})) == tmp_path / "repo"
 
 
 def test_the_old_command_says_it_is_deprecated_and_runs_the_new_one(capsys, monkeypatch):
@@ -110,11 +106,11 @@ def test_the_old_command_says_it_is_deprecated_and_runs_the_new_one(capsys, monk
 def test_the_project_installs_both_commands():
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     assert scripts["vataga"] == "vataga.cli:main"
-    assert scripts["singlepane"] == "vataga.core.legacy:deprecated_main"
+    assert scripts["singlepane"] == "vataga.common.legacy:deprecated_main"
 
 
 def test_the_old_command_works_as_a_module_with_the_notice():
-    done = subprocess.run([sys.executable, "-c", "from vataga.core.legacy import deprecated_main; raise SystemExit(deprecated_main(['--help']))"],
+    done = subprocess.run([sys.executable, "-c", "from vataga.common.legacy import deprecated_main; raise SystemExit(deprecated_main(['--help']))"],
                           cwd=ROOT, capture_output=True, text=True)
     assert done.returncode == 0 and "deprecated" in done.stderr and "usage" in done.stdout.lower()
 

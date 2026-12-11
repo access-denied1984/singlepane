@@ -14,7 +14,7 @@ test = ["pytest", "pytest-xdist", "pytest-timeout", "jsonschema>=4", "pytest-bdd
 
 [project.scripts]
 vataga = "vataga.cli:main"
-singlepane = "vataga.core.legacy:deprecated_main"
+singlepane = "vataga.common.legacy:deprecated_main"
 
 [tool.setuptools.packages.find]
 include = ["vataga*"]
@@ -34,4 +34,4 @@ timeout = 120                    # seconds per test; a machine overrides it with
 timeout_method = "signal"        # fails only that test; also stops a long regex, which `thread` cannot interrupt
 
 [tool.setuptools.package-data]
-vataga = ["client/*.json", "ports/schemas/*.json", "defaults/*.toml", "defaults/roles/*.md", "engine/*.json", "shipped/*.toml", "shipped/roles/*.md", "web/*", "web/*/*", "web/vendor/*/*", "web/vendor/ionic/svg/*"]
+vataga = ["client/*.json", "engine/*.json", "shipped/*.toml", "shipped/roles/*.md", "web/*", "web/*/*", "web/vendor/*/*", "web/vendor/ionic/svg/*"]

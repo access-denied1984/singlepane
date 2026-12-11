@@ -2,7 +2,7 @@ name: vataga
 kind: standalone
 version: 0.1.0
 manifest_version: 2
-description: The agent harness in one desktop tab - epics, queue, controls and the limit windows of every subscription account; a status chip for each, and a live card in the chat
+description: The engine's page in one desktop tab, and the Telegram buttons of its questions
 author: anon
 license: MIT
-tags: [desktop, harness, limits]
+tags: [desktop, telegram]

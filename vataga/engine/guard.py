@@ -7,7 +7,7 @@ over the terms of the machine's deny list (`core/deny_terms.path`, read again at
 is never repeated in a message or the journal: only what held it. A deny list that cannot be read refuses every write: without
 it nothing can be said to be clean.
 """
-from ..core import deny_terms
+from ..common import deny_terms
 
 SOURCE = "guard"
 ASK = "forbidden word"

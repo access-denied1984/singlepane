@@ -64,7 +64,7 @@ from itertools import count
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from ..core import pathinstall, versions
+from ..common import pathinstall, versions
 from . import api, api_json, bridge, chat, events, funnel, inbox, notify, orphans, queue_tree, refs, run, settings, store, take, watch, webhooks
 from .agent import FAILED, RUNNING
 from .decisions import Ask, End, Step, Wait
