@@ -32,11 +32,13 @@ def test_runner_refuses_fleet_key_in_own_file(tmp_path):
 def test_runner_layers_order(tmp_path):
     folder = tmp_path / "fleet" / "owner"
     folder.mkdir(parents=True)
-    (folder / "app.toml").write_text('[queue]\nmode="always"')
+    (folder / "app.toml").write_text('[queue]\nmode="always"\norder=[]')
     (tmp_path / "fleet.toml").write_text('[queue]\nmode="pause"')
     loaded = load(tmp_path, '[hub]\nurl="https://alpha"\n[queue]\nparallel=4', "owner/app")
     assert loaded.value("queue.mode") == "pause"
     assert loaded.value("queue.parallel") == 4
+    assert loaded.value("queue.order") == []
+    assert loaded.layer("queue.order") == settings.REPOSITORY
     assert loaded.values["queue.mode"][1] == settings.FLEET
 
 
@@ -92,3 +94,8 @@ def test_token_file_relative_to_machine_folder(tmp_path):
 def test_invalid_fleet_values(tmp_path, text):
     with pytest.raises(settings.SettingsError):
         load(tmp_path, text)
+
+
+@pytest.mark.parametrize("path", ['providers."p.example".kind', "providers.'p.example'.kind"])
+def test_own_classification_parses_quoted_names(path):
+    assert settings.is_own(path)

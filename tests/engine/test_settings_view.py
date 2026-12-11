@@ -237,3 +237,12 @@ def test_without_rules_the_role_entry_only_gains_empty_rules_and_notes(tmp_path)
     for entry in found["roles"]:
         assert entry["rules"] == [] and entry["notes"] == []
         assert set(entry) == {"name", "models", "picks", "waits_until", "error", "rules", "notes"}
+
+
+def test_runner_view_reads_hub_repository_layer(tmp_path):
+    folder = tmp_path / "fleet" / "owner"
+    folder.mkdir(parents=True)
+    (folder / "app.toml").write_text('[queue]\nmode = "pause"\n')
+    (tmp_path / "fleet.toml").write_text('[repositories."owner/app"]\npublic = true\n')
+    found = make(tmp_path, '[hub]\nurl = "https://alpha"\n', repository="owner/app")
+    assert (section(found, "queue.mode")["value"], section(found, "queue.mode")["layer"]) == ("pause", "repository")

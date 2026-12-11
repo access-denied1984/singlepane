@@ -541,7 +541,11 @@ def _is_own(segments):
 
 
 def is_own(path):
-    return _is_own(path.split("."))
+    try:
+        segments = parse_key(path)
+    except ValueError:
+        segments = path.split(".")
+    return _is_own(segments)
 
 
 def is_table(segments):
