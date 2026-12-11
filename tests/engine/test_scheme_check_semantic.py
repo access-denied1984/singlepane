@@ -433,3 +433,9 @@ def test_a_list_setting_is_a_list_of_strings_for_in():
     t["edges"]["review: go"]["when"] = "data('review', 'k') in setting('known') && result == 'go'"
     assert not [p for p in run(t, Lists()) if "`in`" in p.message]
     assert [p for p in run(t, FakeLive(settings=("known",))) if "`in`" in p.message]      # a setting that is no list stays a string
+
+
+def test_scheme_condition_names_scenario_tags():
+    t = table()
+    t["edges"]["review: go"]["when"] = "'web' in scenario_tags"
+    assert run(t) == []
