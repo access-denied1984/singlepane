@@ -207,7 +207,9 @@ def run_in_version(root, commit, code, tmp_path):
                           cwd=tmp_path, env={"PATH": os.environ["PATH"], "PYTHONPATH": str(version / "src")})
 
 
-BUILD = ("from vataga.ports.registry import Registry; found = Registry().build('tracker', {'adapter': 'real', 'option': 7}, None); "
+BUILD = ("from importlib.metadata import entry_points; "
+         "found = list(entry_points(group='harness.adapters', name='tracker.real')); "
+         "found or exit('unknown adapter'); found = found[0].load()({'option': 7}, None); "
          "print(type(found).__module__, found.settings, found.answer)")
 
 
@@ -246,16 +248,6 @@ def test_the_sites_default_to_those_of_the_installing_python_and_are_recorded(wo
     assert recorded and str(Path(importlib.util.find_spec("pytest").origin).parent.parent) in recorded
     pth = next((world.root / "versions" / commit / "venv").glob("lib/python*/site-packages/vataga-adapters.pth")).read_text()
     assert all(site in pth for site in recorded)
-
-
-# ─── no process starts between the check and the switch ──────────────────────
-
-CHILD = "import sys; from vataga.common import versions; versions.enter_activity(sys.argv[1]); print('entered', flush=True)"
-
-
-def child(path, tmp_path):
-    return subprocess.Popen([sys.executable, "-c", CHILD, str(path)], stdout=subprocess.PIPE, text=True, cwd=tmp_path,
-                            env={**os.environ, "PYTHONPATH": str(REPO)})
 
 
 # ─── what starts a process starts the installed command ──────────────────────
