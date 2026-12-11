@@ -142,3 +142,10 @@ def test_touched_cost_per_decision():
     assert entry.cost == Cost(1, "per_decision")
     assert entry.read(facts(changed_paths=("a/b.py",)), "a/**") is True
     assert entry.read(facts(), "a/**") is False
+
+
+def test_registry_lists_scenario_tags():
+    entry = FACTS["scenario_tags"]
+    assert entry.type == "list<string>" and not entry.args and entry.kind == "live"
+    assert entry.read(facts(scenario_tags=("web",))) == ["web"]
+    assert entry.read(facts()) == []
