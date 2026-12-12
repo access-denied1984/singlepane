@@ -96,6 +96,38 @@ next = "reviewer"
     assert any(item['role'] == 'qa' for item in agent.started)
 
 
+def test_unlisted_role_allows_next_role_with_engine_secret(tmp_path, monkeypatch):
+    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
+    from tests.engine.test_qa_prompt import feature
+
+    secret = tmp_path / 'password'
+    secret.write_text('engine')
+    nodes = '''
+[workflows."probe".nodes."bring up"]
+kind = "action"
+do = "stands up"
+args = { role = "qa" }
+passes = ["none"]
+next = "reviewer"
+'''
+    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1)
+    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
+    repository = f'live_check = {{ roles = [], surfaces = {{ web = {{ env = {{ PASSWORD = "{{file:{secret}}}" }} }} }} }}\n'
+    world, agent, engine = probe(tmp_path, text, {'worker': [('done', {})], 'qa': [('pass', {})]}, repository)
+    original_start = agent.start
+    monkeypatch.setattr(agent, 'start', lambda *args, env=None, **kwargs: original_start(*args, **kwargs))
+    for _ in range(20):
+        outcome = run.step(engine, REF)
+        if getattr(outcome.decision, 'name', None) == 'worker' and outcome.result == 'started':
+            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
+        if getattr(outcome.decision, 'name', None) == 'reviewer' and outcome.result == 'started':
+            break
+    else:
+        pytest.fail(f'role did not start: {outcome}')
+    assert any(e.get('step') == 'bring up' and e.get('result') == 'none' for e in journal(engine))
+    assert any(item['role'] == 'qa' for item in agent.started)
+
+
 def test_role_not_listed_is_none(context, monkeypatch):
     ctx = context(CONFIG.replace('roles = ["qa"]', 'roles = []'))
     monkeypatch.setattr(walk, "select", lambda *args: pytest.fail("read scenarios"))

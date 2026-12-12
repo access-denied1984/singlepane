@@ -1467,7 +1467,9 @@ def stands_of_round(ctx):
 
 
 def protect_stand_role(ctx):
-    return stands_of_round(ctx) is not None and bool(surfaces.configured(ctx.loaded, ctx.engine.repository))
+    result = stands_of_round(ctx)
+    return (result is not None and not (result.get("surfaces") == [] and "check" not in result)
+            and bool(surfaces.configured(ctx.loaded, ctx.engine.repository)))
 
 
 def chosen_surfaces(ctx, result):
