@@ -1280,14 +1280,39 @@ def marks(ctx, step):
     return {**({"role": role} if role else {}), **({"via": ctx.via} if ctx.via else {}), **token}
 
 
+ANSWERED_HEADING = "Recorded since the run whose question you are deciding (your later questions to the owner and the owner's answers included):"
+
+
+def answered_run(journal, mine, k):
+    """Whether the run of the role at `mine[k]` is answered: among the entries after it up to the next index of `mine` (or the
+    end), the first entry that is not an engine entry without `asked` asks the step of the run, after that question an entry
+    with that step and `source: owner` answers it, and every other entry of the interval is an engine entry."""
+    step = journal[mine[k]]["step"]
+    end = mine[k + 1] if k + 1 < len(mine) else len(journal)
+    interval = journal[mine[k] + 1:end]
+    first = next((i for i, e in enumerate(interval) if e.get("source") != "engine" or "asked" in e), None)
+    if first is None or interval[first].get("asked") != step:
+        return False
+    answer = next((i for i in range(first + 1, len(interval)) if interval[i].get("step") == step and interval[i].get("source") == "owner"), None)
+    return answer is not None and all(e.get("source") == "engine" for i, e in enumerate(interval) if i != first and i != answer)
+
+
 def history(journal, role):
     """What was recorded since this role last ran (its last entry of `source: role`): the other steps' findings and
-    reasons, and the owner's answers, with their text, to this role's own questions."""
+    reasons, and the owner's answers, with their text, to this role's own questions.
+
+    The window reaches back while the runs of the role are answered, from the last one (see `answered_run`): while the run
+    at `mine[k]` is answered, `k -= 1`. The window starts at `mine[k] + 1` (0 when `k < 0`), under the heading of the
+    question being decided when it reaches back, under `Recorded since you last ran` otherwise."""
     mine = [i for i, e in enumerate(journal) if entries_module.role_of(e, [role]) == role and entries_module.is_role_source(e)]
-    seen = journal[mine[-1] + 1:] if mine else journal
+    k = len(mine) - 1
+    while k >= 0 and answered_run(journal, mine, k):
+        k -= 1
+    seen = journal[mine[k] + 1:] if k >= 0 else journal
+    heading = ANSWERED_HEADING if k < len(mine) - 1 else "Recorded since you last ran:"
     lines = [f"- {e['step']}: {e.get('result') or e.get('answer')}" + (f" {json.dumps(e['data'], ensure_ascii=False)}" if e.get("data") else "")
              for e in seen if e.get("step") and (e.get("data") or e.get("source") == "owner")]
-    return "Recorded since you last ran:\n" + "\n".join(lines) + "\n" if lines else ""
+    return heading + "\n" + "\n".join(lines) + "\n" if lines else ""
 
 
 def role_skills(loaded, role):
