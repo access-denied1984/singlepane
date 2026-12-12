@@ -848,3 +848,29 @@ next = "reviewer"
         pytest.fail('role did not start')
     started = next(e for e in journal(engine) if e.get('started') == 'reviewer' and 'check' in e)
     assert started['check'] == {}
+
+
+def test_masked_stand_records_preserve_answered_role_history(context, tmp_path, monkeypatch):
+    secret = tmp_path / 'password'
+    secret.write_text('engine')
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.fresh_head = lambda: ctx.facts.head
+    ctx.per = lambda head: {}
+    def executor(ctx, step):
+        ctx.do = 'stands up'
+        return run.KINDS['action']
+    monkeypatch.setattr(run, 'executor', executor)
+    outcome = run.run_step(ctx, 'bring up')
+    assert outcome.result == 'ok'
+    recorded = ctx.journal.entries
+    assert all(entry['source'] == '***' for entry in recorded)
+    assert 'engine' not in str(recorded)
+    entries = [
+        {'step': 'reviewer', 'role': 'qa', 'source': 'role', 'result': 'ask', 'data': {'question': 'Which option?'}},
+        *recorded,
+        {'asked': 'reviewer', 'source': 'engine'},
+        {'step': 'reviewer', 'source': 'owner', 'result': 'yes', 'data': {'text': 'Proceed'}},
+    ]
+    history = run.history(entries, 'qa')
+    assert 'Which option?' in history
+    assert 'Proceed' in history

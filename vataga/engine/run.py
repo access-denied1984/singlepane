@@ -469,7 +469,7 @@ def run_close(ctx, node):      # a task the code host closed with the merge is l
 def linked_tasks(entries):
     """The numbers of the tasks the last entry of the engine that made or named some holds (`tasks` of its data)."""
     for entry in reversed(entries):
-        found = (entry.get("data") or {}).get("tasks") if entry.get("source") == "engine" and isinstance(entry.get("data"), dict) else None
+        found = (entry.get("data") or {}).get("tasks") if is_engine_entry(entry) and isinstance(entry.get("data"), dict) else None
         if isinstance(found, list) and found:
             return found
     return []
@@ -1283,6 +1283,10 @@ def marks(ctx, step):
 ANSWERED_HEADING = "Recorded since the run whose question you are deciding (your later questions to the owner and the owner's answers included):"
 
 
+def is_engine_entry(entry):
+    return entry.get("source") == "engine" or entry.get("origin") == 1
+
+
 def answered_run(journal, mine, k):
     """Whether the run of the role at `mine[k]` is answered: among the entries after it up to the next index of `mine` (or the
     end), the first entry that is not an engine entry without `asked` asks the step of the run, after that question an entry
@@ -1290,11 +1294,11 @@ def answered_run(journal, mine, k):
     step = journal[mine[k]]["step"]
     end = mine[k + 1] if k + 1 < len(mine) else len(journal)
     interval = journal[mine[k] + 1:end]
-    first = next((i for i, e in enumerate(interval) if e.get("source") != "engine" or "asked" in e), None)
+    first = next((i for i, e in enumerate(interval) if not is_engine_entry(e) or "asked" in e), None)
     if first is None or interval[first].get("asked") != step:
         return False
     answer = next((i for i in range(first + 1, len(interval)) if interval[i].get("step") == step and interval[i].get("source") == "owner"), None)
-    return answer is not None and all(e.get("source") == "engine" for i, e in enumerate(interval) if i != first and i != answer)
+    return answer is not None and all(is_engine_entry(e) for i, e in enumerate(interval) if i != first and i != answer)
 
 
 def history(journal, role):
@@ -1614,7 +1618,7 @@ def role_run(ctx, step):
         identity = {key: value for key, value in entry.items() if key != 'source'}
         if hide(identity) != identity or any(hide(identifier) != identifier for identifier in identifiers):
             return Pending(hide('Sensitive configuration collision'))
-        entry = hide(entry)
+        entry = stand_actions.mask_record(hide, entry)
     ctx.journal.append(entry)
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:
@@ -1972,7 +1976,7 @@ def record(ctx, step, done):
     if done.model:
         entry["model"] = done.model
     if stand_action:
-        entry = stand_actions.mask(ctx, ctx.args["role"])(entry)
+        entry = stand_actions.mask_record(stand_actions.mask(ctx, ctx.args["role"]), entry)
     ctx.journal.append(entry)
     return Outcome(Step(step), done.result, done.note)
 
@@ -2001,7 +2005,7 @@ def journal_waiting(ctx, step, note):
     hide = (stand_actions.mask(ctx, ctx.args["role"])
             if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx)
             and surfaces.configured(ctx.loaded, ctx.engine.repository) else lambda value: value)
-    entry = hide({"waiting": step, "reason": note, "source": "engine"})
+    entry = stand_actions.mask_record(hide, {"waiting": step, "reason": note, "source": "engine"})
     last = next((e for e in reversed(ctx.journal.read()) if e.get("waiting") == step), None)
     if note and (last is None or last["reason"] != entry["reason"]):
         ctx.journal.append(entry)
@@ -2054,8 +2058,8 @@ def run_step(ctx, step):
             identity = {key: value for key, value in entry.items() if key != 'source'}
             if role_hide(identity) != identity:
                 return Outcome(Wait(role_hide('configuration')), None, role_hide('Sensitive configuration collision'))
-            entry = role_hide(entry)
-        ctx.journal.append(hide(entry))
+            entry = stand_actions.mask_record(role_hide, entry)
+        ctx.journal.append(stand_actions.mask_record(hide, entry))
         found = kind.run(ctx, step)
     except LiveCheckError as error:
         if not stand_action:

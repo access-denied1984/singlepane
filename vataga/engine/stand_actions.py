@@ -36,6 +36,14 @@ def mask(ctx, role):
     return hide
 
 
+def mask_record(hide, entry):
+    """Preserve the origin of a record when its source must be redacted."""
+    masked = hide(entry)
+    if entry.get("source") == "engine" and masked.get("source") != "engine":
+        masked["origin"] = 1
+    return masked
+
+
 def validate_words(ctx, step, hide):
     from . import run
     if any(hide(word) != word for word in (step, getattr(ctx, 'token', ''), *run.ACTIONS["stands up"].results)):
@@ -148,7 +156,7 @@ def up_run(ctx, step):
             return run.Pending('waiting for stand')
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)
              if fact != 'head' and not PER[fact].at_end and PER[fact].applies(ctx.facts)}
-    ctx.journal.append(hide({'started': step, 'handle': None, 'runs': 'command',
+    ctx.journal.append(mask_record(hide, {'started': step, 'handle': None, 'runs': 'command',
                         'stands': [{'stand': c.stand, 'slot': c.slot} for c in claims],
                         'surfaces': data['surfaces'], 'check': check, 'folder': str(folder),
                         'head': ctx.facts.head, 'source': 'engine', **run.marks(ctx, step),
