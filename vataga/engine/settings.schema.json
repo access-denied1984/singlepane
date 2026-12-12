@@ -1966,6 +1966,32 @@
             "both"
           ]
         },
+        "languages": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "The language the code the worker writes is in: its comments and docstrings; \"\": the clause is dropped."
+            },
+            "commits": {
+              "type": "string",
+              "description": "The language of the commit messages; \"\": the clause is dropped."
+            },
+            "tracker": {
+              "type": "string",
+              "description": "The language of the text the engine writes on the tracker: task and issue bodies and comments; \"\": the clause is dropped."
+            },
+            "pull_requests": {
+              "type": "string",
+              "description": "The language of the pull requests the engine writes: title and body; \"\": the clause is dropped."
+            },
+            "owner": {
+              "type": "string",
+              "description": "The language of the messages the engine sends the owner; \"\": the clause is dropped."
+            }
+          }
+        },
         "setup": {
           "type": "string",
           "description": "A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."
@@ -2374,6 +2400,32 @@
               "command",
               "both"
             ]
+          },
+          "languages": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "The language the code the worker writes is in: its comments and docstrings; \"\": the clause is dropped."
+              },
+              "commits": {
+                "type": "string",
+                "description": "The language of the commit messages; \"\": the clause is dropped."
+              },
+              "tracker": {
+                "type": "string",
+                "description": "The language of the text the engine writes on the tracker: task and issue bodies and comments; \"\": the clause is dropped."
+              },
+              "pull_requests": {
+                "type": "string",
+                "description": "The language of the pull requests the engine writes: title and body; \"\": the clause is dropped."
+              },
+              "owner": {
+                "type": "string",
+                "description": "The language of the messages the engine sends the owner; \"\": the clause is dropped."
+              }
+            }
           },
           "setup": {
             "type": "string",
