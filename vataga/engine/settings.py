@@ -951,14 +951,14 @@ class Settings:
             return seen
         return list(self.derived(("names", table), find))
 
-    def where(self, path):
-        return self.files[self.layer(path)]
+    def where(self, path, layer=None):
+        return self.files[self.layer(path) if layer is None else layer]
 
     def is_scheme(self, repository, workflow):
         return self.derived(("is_scheme", repository, workflow), lambda: self.scheme_table(repository, workflow) is not None)
 
-    def fail(self, path, message, repository=None):
-        raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
+    def fail(self, path, message, repository=None, layer=None):
+        raise SettingsError(f"{self.where(path, layer)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
 
     def check_check_templates(self):
         """The templates of a check's table hold only the fields its registry entry fills; a role names a check that exists."""
@@ -1131,15 +1131,16 @@ class Settings:
 
     def check_languages(self):
         """Every value of `repository_defaults.languages.<key>` and `repositories.<name>.languages.<key>` is `\"\"` or a tag of
-        `languages.names()` — the value of every layer, not only the effective one; the error names the key and the value."""
+        `languages.names()` — the value of every layer, not only the effective one; the error names the key, the value and
+        the file of the layer that holds it."""
         from . import languages      # languages reads the shipped data directory only
         known = languages.names()
         for path, layers in self.history.items():
             parts = self.segments.get(path) or tuple(path.split("."))
             if len(parts) in (3, 4) and parts[-2] == "languages" and parts[0] in ("repository_defaults", "repositories"):
-                for _, value in layers:
+                for layer, value in layers:
                     if value and value not in known:
-                        self.fail(path, f"is {value!r}, which is no language tag (known: {', '.join(known)})")
+                        self.fail(path, f"is {value!r}, which is no language tag (known: {', '.join(known)})", layer=layer)
 
     def check_ports(self):
         if self.value("api.port") == self.value("api.public_port"):

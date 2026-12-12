@@ -55,12 +55,15 @@ def test_an_unknown_tag_is_refused_naming_the_key(home):
 
 def test_an_unknown_tag_in_a_lower_layer_is_refused_naming_the_key(home):
     # The settings repository holds "xx"; the machine's engine.toml overrides it with "en". Every layer's value is
-    # checked, so the overridden "xx" refuses the load too.
-    (home.root / "cfg" / "engine" / "demo.toml").write_text('[repository_defaults.languages]\ntracker = "xx"\n')
+    # checked, so the overridden "xx" refuses the load too, and the error names the file that holds it, not the
+    # overriding one.
+    held = home.root / "cfg" / "engine" / "demo.toml"
+    held.write_text('[repository_defaults.languages]\ntracker = "xx"\n')
     home.machine_layer('[repository_defaults.languages]\ntracker = "en"\n')
     with pytest.raises(settings.SettingsError) as error:
         home.load()
     assert "languages.tracker" in str(error.value) and "'xx'" in str(error.value)
+    assert str(held) in str(error.value) and str(home.engine) not in str(error.value)
 
 
 def test_empty_is_allowed(home):
