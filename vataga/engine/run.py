@@ -1593,14 +1593,19 @@ def role_run(ctx, step):
         return Done("failed", {"reason": str(error)})
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
              if fact != "head" and not PER[fact].at_end and PER[fact].applies(ctx.facts)}             # however long it runs
-    ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
+    entry = {"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         **({"rules": list(ctx.rules)} if ctx.rules else {}),
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
                         **({"check": (stands_of_round(ctx) or {}).get("check") if role in live_check_roles(ctx) and (stands_of_round(ctx) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
-                        **({"per": bound} if bound else {})})        # known before the agent exists
+                        **({"per": bound} if bound else {})}        # known before the agent exists
+    if stands_of_round(ctx) is not None:
+        hide = stand_actions.mask(ctx, role)
+        if hide(entry) != entry:
+            return Pending(hide('Sensitive configuration collision'))
+    ctx.journal.append(entry)
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:
         ctx.agent.start(role, ctx.model, folder, prompt,
@@ -2027,11 +2032,15 @@ def run_step(ctx, step):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
     stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
+    role = ctx.flow.role_of_node(step) if kind is KINDS['role'] else None
+    role_hide = stand_actions.mask(ctx, role) if role and stands_of_round(ctx) is not None else None
     hide = stand_actions.mask(ctx, ctx.args["role"]) if stand_action else lambda value: value
     try:
         if stand_action:
             stand_actions.validate_words(ctx, step, hide)
         entry = {"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)}
+        if role_hide and role_hide(entry) != entry:
+            return Outcome(Wait(role_hide('configuration')), None, role_hide('Sensitive configuration collision'))
         ctx.journal.append(hide(entry))
         found = kind.run(ctx, step)
     except LiveCheckError as error:

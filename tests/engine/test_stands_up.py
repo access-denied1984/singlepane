@@ -313,10 +313,13 @@ install = "install browser"
 
 
 @pytest.mark.parametrize('value', ['scenarios', '1'])
-def test_secret_matching_schema_or_slot_preserves_record_shape(context, tmp_path, value):
+def test_secret_matching_schema_or_slot_preserves_record_shape(context, tmp_path, value, monkeypatch):
     secret = tmp_path / 'password'
     secret.write_text(value)
     ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.ref = SimpleNamespace(text=lambda: 'owner/app#two')
+    ctx.branch = 'task/two'
+    monkeypatch.setattr(run, 'workspace', lambda ctx: '/tmp/safe')
     result = action(ctx)
     assert result.result == 'ok'
     assert result.data['check']['scenarios'][0]['steps'][0]['keyword'] == 'Then'
@@ -491,10 +494,67 @@ def test_engine_masks_general_started_fields(context, tmp_path, monkeypatch):
         return run.KINDS['action']
     monkeypatch.setattr(run, 'executor', executor)
     outcome = run.run_step(ctx, 'bring up')
-    assert outcome.result == 'ok'
+    assert outcome.result is None
     assert 'private-value' not in str(ctx.journal.entries)
-    assert ctx.journal.entries[0]['started'] == 'bring up'
-    assert not run.unfinished(ctx.journal.entries)
+    path = stands.folder(ctx.loaded) / 'stands.json'
+    assert not path.exists() or 'private-value' not in path.read_text()
+
+
+@pytest.mark.parametrize('field', ['branch', 'head', 'down', 'ref'])
+def test_secret_in_claim_context_refuses_before_write(context, tmp_path, field):
+    secret = tmp_path / 'password'
+    secret.write_text('private-value')
+    config = CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n'
+    if field == 'down':
+        config = config.replace('down = ""', 'down = "private-value"')
+    ctx = context(config)
+    if field == 'branch':
+        ctx.branch = 'task/private-value'
+    elif field == 'head':
+        ctx.facts = facts(head='head-private-value')
+    elif field == 'ref':
+        ctx.ref = SimpleNamespace(text=lambda: 'owner/app#private-value')
+    with pytest.raises(run.LiveCheckError):
+        action(ctx)
+    path = stands.folder(ctx.loaded) / 'stands.json'
+    assert not path.exists() or 'private-value' not in path.read_text()
+    assert not ctx.journal.entries
+
+
+def test_role_started_record_refuses_surface_secret(tmp_path, monkeypatch):
+    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
+    from tests.engine.test_qa_prompt import feature
+
+    secret = tmp_path / 'password'
+    secret.write_text('private-value')
+    nodes = '''
+[workflows."probe".nodes."bring up"]
+kind = "action"
+do = "stands up"
+args = { role = "qa" }
+passes = ["ok"]
+next = "reviewer"
+'''
+    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1)
+    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
+    text += '\n[stands.app]\nup = ""\ndown = ""\n'
+    repository = f'live_check = {{ roles = ["qa"], surfaces = {{ web = {{ stand = "app", env = {{ PASSWORD = "{{file:{secret}}}" }} }} }} }}\n'
+    world, agent, engine = probe(tmp_path, text, {'worker': [('done', {})], 'qa': [('pass', {})]}, repository)
+    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
+    for _ in range(20):
+        outcome = run.step(engine, REF)
+        if outcome.decision.name == 'worker' and outcome.result == 'started':
+            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
+        if outcome.decision.name == 'bring up' and outcome.result == 'ok':
+            break
+    else:
+        pytest.fail('stand action did not finish')
+    monkeypatch.setattr(run, 'remote_head', lambda ctx: 'remote-private-value')
+    outcome = run.step(engine, REF)
+    assert outcome.result is None
+    assert 'private-value' not in str(journal(engine))
+    assert not any(e.get('started') == 'reviewer' and e.get('runs') == 'agent' for e in journal(engine))
+    assert not any(item['role'] == 'qa' for item in agent.started)
 
 
 def test_engine_recovery_waits_on_identifier_collision(context, tmp_path, monkeypatch):

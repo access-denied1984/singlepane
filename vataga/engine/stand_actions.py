@@ -122,6 +122,8 @@ def up_run(ctx, step):
     context = {name: {'folder': str(folder), 'head': ctx.facts.head, 'branch': ctx.branch, 'ref': ref,
                       'checkout': ctx.loaded.repository_value(repository, 'path'),
                       'down': ctx.loaded.value(f'stands.{name}.down')} for name in names}
+    if wanted and (hide(list(owner)) != list(owner) or hide(context) != context):
+        raise run.LiveCheckError(hide('Sensitive configuration collision'))
     where = stands.folder(ctx.loaded)
     claims = stands.take(where, wanted, owner, context, stamp) if wanted else []
     if claims is None:
