@@ -368,6 +368,23 @@ none is open (`members_open == 0 && members != ''`). `qa gate` then sends an epi
   and a second `invalid verdict` (`qa: invalid verdict`, after `qa again` ran once).
 - Known limit: the tracker has no conditional write, so a task added between the last read and the close is not covered by the walk.
 
+## `repository_defaults.languages`: the language each kind of writing is in
+
+`repository_defaults.languages` (also a table of `repositories.<r>`) says the language each kind of writing the engine does
+is in. Each key is `""` or a tag of the shipped list `vataga/shipped/language_names.toml` (`en`, `ru`, `de`, `fr`, `es`,
+`it`, `pt`, `uk`, `pl`, `nl`, `tr`, `zh`, `ja`, `ko`); any other value stops the load, naming the key. Read it with
+`loaded.repository_value(repository, "languages.<key>")`.
+
+- `code`: the language the code the worker writes is in — its comments and docstrings.
+- `commits`: the language of the commit messages.
+- `tracker`: the language of the text the engine writes on the tracker — task and issue bodies and comments.
+- `pull_requests`: the language of the pull requests the engine writes — title and body.
+- `owner`: the language of the messages the engine sends the owner.
+
+`""` drops the clause: a role is told nothing about that kind of writing, and every key `""` gives no line at all. The
+shipped value of each key is `en`; a repository overrides one or more keys under `[repositories.<r>.languages]`, and the
+others keep the default.
+
 ## `live_check`: instructions and environment for the roles that make the live check
 
 `repositories.<r>.live_check` (machine layer; also a table of `repository_defaults`) says what the roles get for the project's

@@ -135,6 +135,16 @@ QUESTIONS = Table({
     "always_owner": Leaf("list", empty=True, description="The kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says."),
 })
 
+# `repository_defaults.languages` and `repositories.<r>.languages`: the language each kind of writing is in (docs/engine-settings.md,
+# "repository_defaults.languages"); every value is "" or a tag of `languages.names()`.
+LANGUAGES = Table({
+    "code": Leaf("str", empty=True, description="The language the code the worker writes is in: its comments and docstrings; \"\": the clause is dropped."),
+    "commits": Leaf("str", empty=True, description="The language of the commit messages; \"\": the clause is dropped."),
+    "tracker": Leaf("str", empty=True, description="The language of the text the engine writes on the tracker: task and issue bodies and comments; \"\": the clause is dropped."),
+    "pull_requests": Leaf("str", empty=True, description="The language of the pull requests the engine writes: title and body; \"\": the clause is dropped."),
+    "owner": Leaf("str", empty=True, description="The language of the messages the engine sends the owner; \"\": the clause is dropped."),
+})
+
 def _declared(spec):
     """The settings table a registry entry of `checks.CHECKS` declares: a dict of `name: (kind, empty, description)` or of a sub-table."""
     return Table({name: _declared(item) if isinstance(item, dict) else Leaf(item[0], empty=item[1], description=item[2]) for name, item in spec.items()})
@@ -481,6 +491,7 @@ SPEC = Table({
         "merge_method": _text(enum=MERGE_METHODS),
         "close_reason": _text(),        # why the engine closes a merged task (step `close task`); the tracker's own word
         "checks_from": _text(enum=CHECKS_FROM),     # where the step `checks` reads its result: codehost | command | both
+        "languages": LANGUAGES,
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
         "questions": QUESTIONS,
@@ -532,6 +543,7 @@ SPEC = Table({
         "stack_on_blockers": Leaf("bool"),
         "wait_for_blockers": Leaf("bool"),
         "checks_from": _text(enum=CHECKS_FROM),
+        "languages": LANGUAGES,
         "setup": Leaf("str", machine=True, empty=True, description="A shell command run in the new worktree before any role (step `setup`); unset or empty: no step."),
         "live_check": LIVE_CHECK,
         "questions": QUESTIONS,
@@ -939,14 +951,14 @@ class Settings:
             return seen
         return list(self.derived(("names", table), find))
 
-    def where(self, path):
-        return self.files[self.layer(path)]
+    def where(self, path, layer=None):
+        return self.files[self.layer(path) if layer is None else layer]
 
     def is_scheme(self, repository, workflow):
         return self.derived(("is_scheme", repository, workflow), lambda: self.scheme_table(repository, workflow) is not None)
 
-    def fail(self, path, message, repository=None):
-        raise SettingsError(f"{self.where(path)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
+    def fail(self, path, message, repository=None, layer=None):
+        raise SettingsError(f"{self.where(path, layer)}: {path} {message}", path, toml_key(self.segments.get(path) or path.split(".")), repository)
 
     def check_check_templates(self):
         """The templates of a check's table hold only the fields its registry entry fills; a role names a check that exists."""
@@ -1117,6 +1129,19 @@ class Settings:
         if language and language not in look.languages(folder):
             self.fail("look.language", f"is {language!r}, which has no table (known: {', '.join(look.languages(folder))})")
 
+    def check_languages(self):
+        """Every value of `repository_defaults.languages.<key>` and `repositories.<name>.languages.<key>` is `\"\"` or a tag of
+        `languages.names()` — the value of every layer, not only the effective one; the error names the key, the value and
+        the file of the layer that holds it."""
+        from . import languages      # languages reads the shipped data directory only
+        known = languages.names()
+        for path, layers in self.history.items():
+            parts = self.segments.get(path) or tuple(path.split("."))
+            if len(parts) in (3, 4) and parts[-2] == "languages" and parts[0] in ("repository_defaults", "repositories"):
+                for layer, value in layers:
+                    if value and value not in known:
+                        self.fail(path, f"is {value!r}, which is no language tag (known: {', '.join(known)})", layer=layer)
+
     def check_ports(self):
         if self.value("api.port") == self.value("api.public_port"):
             self.fail("api.public_port", f"must differ from api.port ({self.value('api.port')})")
@@ -1145,6 +1170,7 @@ class Settings:
         self.check_schedule()
         self.check_web()
         self.check_look()
+        self.check_languages()
         self.check_ports()
         self.check_chat_send()
         self.check_adapters()
