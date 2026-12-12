@@ -432,8 +432,10 @@ def test_engine_refuses_node_collision_before_started(context, tmp_path, monkeyp
         ctx.do = 'stands up'
         return run.KINDS['action']
     monkeypatch.setattr(run, 'executor', executor)
-    with pytest.raises(run.LiveCheckError):
-        run.run_step(ctx, 'bring up')
+    outcome = run.run_step(ctx, 'bring up')
+    assert isinstance(outcome.decision, run.Wait)
+    assert 'configuration' in outcome.note.lower()
+    assert 'bring' not in outcome.note
     assert not ctx.journal.entries
     assert not (stands.folder(ctx.loaded) / 'stands.lock').exists()
 
@@ -474,3 +476,40 @@ def test_changed_claim_is_not_marked_held(context, monkeypatch, change):
         assert claims[0].ref == 'owner/app#13' and claims[0].state == 'starting'
     if change == 'stopping':
         assert claims[0].state == 'stopping'
+
+
+def test_engine_masks_general_started_fields(context, tmp_path, monkeypatch):
+    secret = tmp_path / 'password'
+    secret.write_text('private-value')
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.branch = 'task/private-value'
+    ctx.facts = facts(head='head-private-value')
+    ctx.fresh_head = lambda: ctx.facts.head
+    ctx.per = lambda head: {}
+    def executor(ctx, step):
+        ctx.do = 'stands up'
+        return run.KINDS['action']
+    monkeypatch.setattr(run, 'executor', executor)
+    outcome = run.run_step(ctx, 'bring up')
+    assert outcome.result == 'ok'
+    assert 'private-value' not in str(ctx.journal.entries)
+    assert ctx.journal.entries[0]['started'] == 'bring up'
+    assert not run.unfinished(ctx.journal.entries)
+
+
+def test_engine_recovery_waits_on_identifier_collision(context, tmp_path, monkeypatch):
+    secret = tmp_path / 'password'
+    secret.write_text('web')
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.entries = [{'started': 'bring up', 'surfaces': ['web'], 'check': {}, 'stands': []}]
+    ctx.journal.entries = list(ctx.entries)
+    ctx.token = ''
+    def executor(ctx, step):
+        ctx.do = 'stands up'
+        return run.KINDS['action']
+    monkeypatch.setattr(run, 'executor', executor)
+    outcome = run.recover(ctx)
+    assert outcome.pending is not None
+    assert 'configuration' in outcome.pending.note.lower()
+    assert 'web' not in outcome.pending.note
+    assert len(ctx.journal.entries) == 1

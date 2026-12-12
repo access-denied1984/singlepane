@@ -1955,6 +1955,8 @@ def record(ctx, step, done):
         entry["usage"] = done.usage
     if done.model:
         entry["model"] = done.model
+    if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository):
+        entry = stand_actions.mask(ctx, ctx.args["role"])(entry)
     ctx.journal.append(entry)
     return Outcome(Step(step), done.result, done.note)
 
@@ -2014,11 +2016,18 @@ def run_step(ctx, step):
     if kind.ready and (stop := kind.ready(ctx, step)):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
-    if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository):
-        stand_actions.validate_words(ctx, step, stand_actions.mask(ctx, ctx.args["role"]))
-    ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)})
+    stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
+    hide = stand_actions.mask(ctx, ctx.args["role"]) if stand_action else lambda value: value
     try:
+        if stand_action:
+            stand_actions.validate_words(ctx, step, hide)
+        entry = {"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)}
+        ctx.journal.append(hide(entry))
         found = kind.run(ctx, step)
+    except LiveCheckError as error:
+        if not stand_action:
+            raise
+        return Outcome(Wait(hide("configuration")), None, hide(str(error)))
     except guard.Forbidden as error:
         return refuse(ctx, step, error)
     return settle(ctx, step, found)
@@ -2044,6 +2053,12 @@ def recover(ctx):
             found = kind.recover(ctx, node, started) if kind and kind.recover else None
         except guard.Forbidden as error:
             return Recovery(refuse(ctx, node, error), pending, tuple(running))
+        except LiveCheckError as error:
+            if ctx.do != "stands up":
+                raise
+            hide = stand_actions.mask(ctx, ctx.args["role"])
+            found = Pending(hide(str(error)))
+            return Recovery(None, found, tuple([*running, (hide("configuration"), token)]))
         if isinstance(found, Pending):
             journal_waiting(ctx, node, found.note)
             pending = pending or found
