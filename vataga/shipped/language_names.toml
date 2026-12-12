@@ -1,0 +1,16 @@
+# The languages an engine text may be written in: tag = its English name. The values of
+# `repository_defaults.languages.*` and `repositories.<r>.languages.*` (read by vataga/engine/languages.py).
+en = "English"
+ru = "Russian"
+de = "German"
+fr = "French"
+es = "Spanish"
+it = "Italian"
+pt = "Portuguese"
+uk = "Ukrainian"
+pl = "Polish"
+nl = "Dutch"
+tr = "Turkish"
+zh = "Chinese"
+ja = "Japanese"
+ko = "Korean"

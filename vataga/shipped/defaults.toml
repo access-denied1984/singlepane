@@ -3859,6 +3859,13 @@ checks_from = "codehost"           # codehost: the code host's checks | command:
 answered_by = "owner"              # owner: every question of a task is the owner's | the name of a role (say `orchestrator`, see [roles.orchestrator]): that role answers first
 always_owner = ["money", "keys", "infrastructure", "product"]   # the kinds a role marks on its question (`kind` in its data) that go to the owner whatever `answered_by` says
 
+[repository_defaults.languages]
+code = "en"                # the language the code the worker writes is in: its comments and docstrings; "" = the clause is dropped
+commits = "en"             # the language of the commit messages; "" = the clause is dropped
+tracker = "en"             # the language of the text the engine writes on the tracker: task and issue bodies and comments; "" = the clause is dropped
+pull_requests = "en"       # the language of the pull requests the engine writes: title and body; "" = the clause is dropped
+owner = "en"               # the language of the messages the engine sends the owner; "" = the clause is dropped
+
 [repository_defaults.cards]
 confirm = "owner"                 # owner: the owner confirms the cards a role proposes before they are filed | none: they are filed without asking; schemes read it as `setting('cards.confirm')`
 
