@@ -1466,6 +1466,10 @@ def stands_of_round(ctx):
     return None
 
 
+def protect_stand_role(ctx):
+    return stands_of_round(ctx) is not None and bool(surfaces.configured(ctx.loaded, ctx.engine.repository))
+
+
 def chosen_surfaces(ctx, result):
     if result is None:
         return []
@@ -1585,7 +1589,7 @@ def role_run(ctx, step):
         if selection is not None and (errors := role_check(ctx, role).refusal(ctx, selection)):       # nothing is started
             return Done(role_check(ctx, role).NONE, {"errors": errors}, ctx.facts.head)
         prompt = role_prompt(ctx, role, folder, selection)
-        if stands_of_round(ctx) is not None:
+        if protect_stand_role(ctx):
             prompt = stand_actions.mask(ctx, role)(prompt)
     except inputs.InputUnavailable as error:        # nothing is journalled: the step is tried again
         return Pending(str(error))
@@ -1601,7 +1605,7 @@ def role_run(ctx, step):
                         **({"snapshot": snapshot} if snapshot else {}),
                         **({"check": (stands_of_round(ctx) or {}).get("check") if role in live_check_roles(ctx) and (stands_of_round(ctx) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
                         **({"per": bound} if bound else {})}        # known before the agent exists
-    if stands_of_round(ctx) is not None:
+    if protect_stand_role(ctx):
         hide = stand_actions.mask(ctx, role)
         identifiers = [identifier for thread, comments in snapshot.items() for identifier in (thread, *comments)]
         if hide(entry) != entry or any(hide(identifier) != identifier for identifier in identifiers):
@@ -2035,7 +2039,7 @@ def run_step(ctx, step):
         return Outcome(Wait(step), None, stop.note)
     stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
     role = ctx.flow.role_of_node(step) if kind is KINDS['role'] else None
-    role_hide = stand_actions.mask(ctx, role) if role and stands_of_round(ctx) is not None else None
+    role_hide = stand_actions.mask(ctx, role) if role and protect_stand_role(ctx) else None
     hide = stand_actions.mask(ctx, ctx.args["role"]) if stand_action else lambda value: value
     try:
         if stand_action:
