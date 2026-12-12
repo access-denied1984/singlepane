@@ -27,7 +27,7 @@ def mask(ctx, role):
             return [hide(item) for item in value]
         if isinstance(value, dict):
             return {(hide(key) if output_keys else key):
-                    (item if key == 'keyword' else hide(item, key == 'outputs'))
+                    hide(item, key == 'outputs')
                     for key, item in value.items()}
         return value
     return hide
@@ -45,7 +45,8 @@ def finish(ctx, data, claims, hide):
             return run.Done("failed", hide({**data, "failed": [], "reason": "stand commands arrive with #765"}))
         stands.update(where, claim.stand, claim.slot, state="held")
         outputs = ctx.loaded.table(f"stands.{claim.stand}.outputs")
-        data["stands"].append({"stand": claim.stand, "slot": claim.slot, "outputs": outputs})
+        name = claim.stand if hide(claim.stand) == claim.stand else surface_id(claim.stand)
+        data["stands"].append({"stand": name, "slot": claim.slot, "outputs": outputs})
     return run.Done("ok", hide(data))
 
 
@@ -74,7 +75,7 @@ def up_run(ctx, step):
     errors = walk.refusal(ctx, selection)
     if errors:
         return done('no scenario', {'errors': [hide(e) for e in errors]})
-    check = walk.record(selection, hide)
+    check = walk.record(selection, hide, mask_keywords=True)
     chosen, reasons = surfaces.choose(ctx, selection)
     names_chosen = [s.name for s in chosen]
     data = {'surfaces': [surface_id(name) if hide(name) != name else name for name in names_chosen], 'check': check, 'stands': [], 'unavailable': []}

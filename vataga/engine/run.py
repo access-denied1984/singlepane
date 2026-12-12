@@ -1402,7 +1402,7 @@ def check_selection(ctx, role, folder):
         recorded = result.get("check")
         if recorded is not None:
             return walk.scenarios.Selection([walk.scenarios.Scenario(
-                row["name"], row["source"], [walk.scenarios.Step(**step) for step in row["steps"]])
+                row["name"], row["source"], [walk.recorded_step(step) for step in row["steps"]])
                 for row in recorded["scenarios"]])
     return check.select(ctx, role, folder) if check else None
 
@@ -1575,7 +1575,7 @@ def role_run(ctx, step):
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
-                        **({"check": role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
+                        **({"check": (stands_of_round(ctx) or {}).get("check") if role in live_check_roles(ctx) and (stands_of_round(ctx) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
                         **({"per": bound} if bound else {})})        # known before the agent exists
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:

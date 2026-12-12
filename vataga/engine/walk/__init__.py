@@ -101,15 +101,22 @@ def prompt(ctx, selection, last_checks, tail_lines):
     return f"\nScenarios to walk:\n\n{text}\n\n{checks}Preview: {preview_address(ctx)}\n"
 
 
-def record(selection, mask):
+def record(selection, mask, mask_keywords=False):
     """The scenarios a role is started with, as its start journals them: its report is checked against these. `mask` hides the live
     check values in the names, sources and step texts only: the keys and keywords are what `problems` reads."""
     return {"scenarios": [{"name": mask(s.name), "source": mask(s.source),
-                           "steps": [{"keyword": step.keyword, "text": mask(step.text)} for step in s.steps]}
+                           "steps": [{"keyword": mask(step.keyword) if mask_keywords else step.keyword, "text": mask(step.text),
+                                      **({"kind": ("Given", "When", "Then", "*").index(step.keyword)} if mask_keywords and mask(step.keyword) != step.keyword else {})}
+                                     for step in s.steps]}
                           for s in selection.scenarios]}
 
 
 def problems(verdict_word, data, journalled):
     """What makes `data` of a role that answered `verdict_word` invalid for the scenarios of a journalled `record`; [] when valid."""
-    walked = [scenarios.Scenario(s["name"], s["source"], [scenarios.Step(**step) for step in s["steps"]]) for s in journalled["scenarios"]]
+    walked = [scenarios.Scenario(s["name"], s["source"], [recorded_step(step) for step in s["steps"]]) for s in journalled["scenarios"]]
     return verdict.problems(verdict_word, data, walked)
+
+
+def recorded_step(step):
+    keyword = ("Given", "When", "Then", "*")[step["kind"]] if "kind" in step else step["keyword"]
+    return scenarios.Step(keyword, step["text"])
