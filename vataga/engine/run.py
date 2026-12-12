@@ -47,7 +47,7 @@ from functools import partial
 from pathlib import Path
 
 from ..adapters.github.git_tools import git as run_git
-from . import agents, checks, epics, guard, inputs, model_rules, probe, processes, providers, refs, settings, settings_view, skills, targets, tools
+from . import agents, checks, epics, guard, inputs, languages, model_rules, probe, processes, providers, refs, settings, settings_view, skills, targets, tools
 from . import pr_body as pr_body_text
 from .agent import FINISHED, RESULT_FILE, UNKNOWN, AgentError
 from . import entries as entries_module
@@ -1254,7 +1254,7 @@ metadata, the task and the answer below are what count.
 {about}
 {inputs}
 Your folder is {folder}, on the branch {branch}; the base is {base_ref}. {work}
-{history}{skills}{live_check}{qa}
+{history}{languages}{skills}{live_check}{qa}
 When you have finished, write the file {result} in the folder (create .vataga/) with exactly
 {{"verdict": "<one of: {verdicts}>", "data": {{...}}}} and nothing else in it. Never commit that file."""
 MERGE = ("The worktree holds an unfinished merge of the base with conflicts: resolve it. Edit the conflicting files so the "
@@ -1449,6 +1449,7 @@ def role_prompt(ctx, role, folder, selection=None):
     return PROMPT.format(brief=probe.brief_text(role, loaded), about=ctx.works.describe(ctx.engine, ctx.facts), inputs=inputs.blocks(ctx, role),
                          folder=folder, branch=ctx.branch or DETACHED, work=work, history=history(ctx.entries, role),
                          result=RESULT_FILE, verdicts=", ".join(loaded.value(f"roles.{role}.verdicts", ["done"])),
+                         languages=languages.prompt_line(loaded, ctx.engine.repository),
                          skills=skills.connect(loaded).prompt(role_skills(loaded, role)), live_check=live_check_text(ctx, role, folder),
                          qa=check_text(ctx, role, selection),
                          **words)

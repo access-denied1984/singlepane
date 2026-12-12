@@ -98,7 +98,11 @@ def test_the_prompt_of_a_task_is_todays_text_without_format_notes(tmp_path):
         "\n\nYou are run by the vataga engine, not by a board: where the instructions above speak of boards, cards or\n"
         "metadata, the task and the answer below are what count.\n\nTask #7: calc: add power\nhttps://t/7\nthe body\n\n"
         "Your folder is /f, on the branch feat/sp-7/calc-add-power; the base is origin/main. Commit your work in the folder; "
-        "do not push it and do not touch the tracker.\n\nWhen you have finished, write the file .vataga/result.json in the "
+        "do not push it and do not touch the tracker.\n"
+        "Write code, code comments and repository documentation in English; commit messages in English; "
+        "tracker text (tasks, their comments, tasks you create) in English; "
+        "pull request titles, bodies and review replies in English; questions and answers to the owner in English.\n\n"
+        "When you have finished, write the file .vataga/result.json in the "
         'folder (create .vataga/) with exactly\n{"verdict": "<one of: done, split, ask_owner>", "data": {...}} and nothing '
         'else in it. Never commit that file.')
 
