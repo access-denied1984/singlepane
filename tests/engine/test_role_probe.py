@@ -45,6 +45,10 @@ def test_effort_option_reaches_the_command(tmp_path, monkeypatch):
 
 
 def test_probe_prompt_contains_default_languages(tmp_path, monkeypatch):
-    prompt = " ".join(probe_args(tmp_path, monkeypatch))
-    assert "commit messages in English" in prompt
-    assert "questions and answers to the owner in English" in prompt
+    probe_args(tmp_path, monkeypatch)
+    prompt = (tmp_path / "log").read_text()
+    assert (
+        "Write code, code comments and repository documentation in English; commit messages in English; "
+        "tracker text (tasks, their comments, tasks you create) in English; "
+        "pull request titles, bodies and review replies in English; questions and answers to the owner in English.\n"
+    ) in prompt

@@ -194,5 +194,8 @@ def test_role_prompt_contains_repository_languages(tmp_path):
     outcome, agent = reviewer_run(tmp_path, BODY)
     assert outcome.result == "started"
     for started in agent.started:
-        assert "commit messages in English" in started["prompt"]
-        assert "questions and answers to the owner in English" in started["prompt"]
+        assert (
+            "Write code, code comments and repository documentation in English; commit messages in English; "
+            "tracker text (tasks, their comments, tasks you create) in English; "
+            "pull request titles, bodies and review replies in English; questions and answers to the owner in English.\n"
+        ) in started["prompt"]
