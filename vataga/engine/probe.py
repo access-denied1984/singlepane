@@ -2,10 +2,11 @@
 import json
 import time
 
-from . import agents, settings, skills
+from . import agents, languages, settings, skills
 from .agent import FINISHED
 
 PROMPT = """{brief}
+{languages}
 
 You are run by a probe, not by a task: there is no card and no diff. Check that you can work as this role and
 answer. Then write the file .vataga/result.json in your working folder (create the folder) with exactly
@@ -31,7 +32,8 @@ def run(role, model, folder, loaded, effort=None, state=None, timeout=900, out=p
     line, practices = report_skills(role, model, loaded)
     out(line)
     verdicts = ", ".join(loaded.value(f"roles.{role}.verdicts", ["done"]))
-    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role, loaded) + "\n" + practices, verdicts=verdicts),
+    handle = adapter.start(role, model, folder, PROMPT.format(brief=brief_text(role, loaded) + "\n" + practices,
+                                                            languages=languages.prompt_line(loaded, None), verdicts=verdicts),
                            effort or loaded.value(f"roles.{role}.effort", "medium"))
     out(f"agent {handle} started")
     deadline = time.monotonic() + timeout
