@@ -1459,10 +1459,10 @@ def role_prompt(ctx, role, folder, selection=None):
                          **words)
 
 
-def stands_of_round(ctx, role=None):
-    """The latest stand result of the current round, or None."""
+def stands_of_round(ctx, role=None, result=None):
+    """The latest matching stand result of the current round, or None."""
     for entry in reversed(getattr(ctx, "round", ())):
-        if "result" not in entry or "role" in entry:
+        if "result" not in entry or "role" in entry or (result is not None and entry['result'] != result):
             continue
         action = action_of(getattr(ctx, "flow", None), entry.get("step"))
         if action and action[0] == "stands up" and (role is None or action[1].get("role") == role):

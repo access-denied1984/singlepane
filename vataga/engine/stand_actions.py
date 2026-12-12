@@ -85,7 +85,7 @@ def up_run(ctx, step):
         return run.Done(result, hide(data))
 
     if ctx.args.get('without'):
-        previous = run.stands_of_round(ctx, role) or {}
+        previous = run.stands_of_round(ctx, role, result='failed') or {}
         owner = (repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
         selected = {surface.stand for surface in run.chosen_surfaces(ctx, previous) if surface.stand}
         held = [claim for claim in stands.claims_of(stands.folder(ctx.loaded), owner)

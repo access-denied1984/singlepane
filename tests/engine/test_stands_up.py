@@ -330,7 +330,7 @@ def test_without_uses_previous_failed_stands(context, monkeypatch):
     previous = {'surfaces': ['web'], 'check': {'scenarios': []}, 'stands': [],
                 'failed': [{'stand': 'api', 'slot': 1, 'exit': 1, 'tail': ''}]}
     ctx.args['without'] = True
-    monkeypatch.setattr(run, 'stands_of_round', lambda ctx, role=None: previous)
+    monkeypatch.setattr(run, 'stands_of_round', lambda ctx, role=None, result=None: previous)
     monkeypatch.setattr(walk, 'select', lambda *args: pytest.fail('selection read again'))
     result = action(ctx)
     assert result.result == 'ok'
@@ -955,3 +955,24 @@ def test_recovery_rejects_missing_or_changed_recorded_claim(context, change):
         assert stands.read(where)[0].ref == 'owner/app#13'
     if change == 'stopping':
         assert stands.read(where)[0].state == 'stopping'
+
+
+@pytest.mark.parametrize('intervening', ['no tool', 'no scenario'])
+def test_without_uses_latest_failed_result_after_retry(context, monkeypatch, intervening):
+    ctx = context()
+    where = stands.folder(ctx.loaded)
+    owner = ('owner/app', 'owner/app#12', 0)
+    stands.take(where, {'app': 1}, owner, {}, 1)
+    stands.update(where, 'app', 1, state='held')
+    failed = {'surfaces': ['web'], 'check': {'scenarios': [{'name': 'recorded'}]},
+              'stands': [{'stand': 'app', 'slot': 1, 'outputs': {'url': 'saved'}}],
+              'failed': [{'stand': 'api', 'slot': 1, 'exit': 1, 'tail': ''}]}
+    ctx.round = [{'step': 'bring up', 'result': 'failed', 'data': failed},
+                 {'step': 'bring up', 'result': intervening, 'data': {}}]
+    monkeypatch.setattr(run, 'action_of', lambda flow, node: ('stands up', {'role': 'qa'}))
+    ctx.args['without'] = True
+    result = action(ctx)
+    assert result.result == 'ok'
+    assert result.data == {'surfaces': ['web'], 'check': {'scenarios': [{'name': 'recorded'}]},
+                           'stands': [{'stand': 'app', 'slot': 1, 'outputs': {'url': 'saved'}}],
+                           'unavailable': ['api']}
