@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .. import settings
+from . import settings
 
 FILE = "stands.json"
 LOCK = "stands.lock"
@@ -144,17 +144,18 @@ def _row(data: dict, stand: str, slot: int) -> dict | None:
     return next((row for row in data["claims"] if row["stand"] == stand and row["slot"] == slot), None)
 
 
-def update(where: Path, stand: str, slot: int, **fields) -> None:
+def update(where: Path, stand: str, slot: int, *, owner: Owner | None = None, states: tuple[str, ...] | None = None, **fields) -> bool:
     with _locked(where):
         data = _load(where)
         row = _row(data, stand, slot)
-        if row is None:
-            return
+        if row is None or (owner is not None and not _owned(row, owner)) or (states is not None and row['state'] not in states):
+            return False
         unknown = set(fields) - set(row)
         if unknown:
             raise StandsError(f"a claim has no field {sorted(unknown)}")
         row.update(fields)
         _save(where, data)
+        return True
 
 
 def launch(where: Path, stand: str, slot: int, kind: str, start: Callable[[str], None]) -> str | None:

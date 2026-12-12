@@ -469,7 +469,7 @@ def run_close(ctx, node):      # a task the code host closed with the merge is l
 def linked_tasks(entries):
     """The numbers of the tasks the last entry of the engine that made or named some holds (`tasks` of its data)."""
     for entry in reversed(entries):
-        found = (entry.get("data") or {}).get("tasks") if entry.get("source") == "engine" and isinstance(entry.get("data"), dict) else None
+        found = (entry.get("data") or {}).get("tasks") if is_engine_entry(entry) and isinstance(entry.get("data"), dict) else None
         if isinstance(found, list) and found:
             return found
     return []
@@ -1283,6 +1283,10 @@ def marks(ctx, step):
 ANSWERED_HEADING = "Recorded since the run whose question you are deciding (your later questions to the owner and the owner's answers included):"
 
 
+def is_engine_entry(entry):
+    return entry.get("source") == "engine" or entry.get("origin") == 1
+
+
 def answered_run(journal, mine, k):
     """Whether the run of the role at `mine[k]` is answered: among the entries after it up to the next index of `mine` (or the
     end), the first entry that is not an engine entry without `asked` asks the step of the run, after that question an entry
@@ -1290,11 +1294,11 @@ def answered_run(journal, mine, k):
     step = journal[mine[k]]["step"]
     end = mine[k + 1] if k + 1 < len(mine) else len(journal)
     interval = journal[mine[k] + 1:end]
-    first = next((i for i, e in enumerate(interval) if e.get("source") != "engine" or "asked" in e), None)
+    first = next((i for i, e in enumerate(interval) if not is_engine_entry(e) or "asked" in e), None)
     if first is None or interval[first].get("asked") != step:
         return False
     answer = next((i for i in range(first + 1, len(interval)) if interval[i].get("step") == step and interval[i].get("source") == "owner"), None)
-    return answer is not None and all(e.get("source") == "engine" for i, e in enumerate(interval) if i != first and i != answer)
+    return answer is not None and all(is_engine_entry(e) for i, e in enumerate(interval) if i != first and i != answer)
 
 
 def history(journal, role):
@@ -1334,8 +1338,9 @@ def live_check_text(ctx, role, folder=None):
     name = loaded.repository_value(ctx.engine.repository, "live_check.instructions")
     if role not in live_check_roles(ctx):
         return ""
-    result = stands_of_round(ctx)
+    result = stands_of_round(ctx, role)
     extra = surfaces.text(ctx, chosen_surfaces(ctx, result), result.get("stands", []), result.get("unavailable", []), folder) if result else ""
+    extra = stand_actions.mask(ctx, role)(extra) if extra else extra
     if not name:
         return extra
     return "\nHow to make the live check:\n" + read_live_instructions(ctx, name, "live_check.instructions") + "\n" + extra
@@ -1388,7 +1393,7 @@ def live_check_env(ctx, role):
     if role not in live_check_roles(ctx):
         return {}
     table = {**ctx.loaded.table("repository_defaults.live_check.env"), **ctx.loaded.table(f"repositories.{ctx.engine.repository}.live_check.env")}
-    chosen = chosen_surfaces(ctx, stands_of_round(ctx))
+    chosen = chosen_surfaces(ctx, stands_of_round(ctx, role))
     conflicts = surfaces.env_conflicts(chosen, table)
     if conflicts:
         raise LiveCheckError("conflicting live-check variables: " + ", ".join(conflicts))
@@ -1420,6 +1425,14 @@ def role_check(ctx, role):
 def check_selection(ctx, role, folder):
     """What the check of `role` reads to start it (the items it checks); None for a role with no check."""
     check = role_check(ctx, role)
+    from . import walk
+    if check is walk and role in live_check_roles(ctx):
+        result = stands_of_round(ctx, role) or {}
+        recorded = result.get("check")
+        if recorded is not None:
+            return walk.scenarios.Selection([walk.scenarios.Scenario(
+                row["name"], row["source"], [walk.recorded_step(step) for step in row["steps"]])
+                for row in recorded["scenarios"]])
     return check.select(ctx, role, folder) if check else None
 
 
@@ -1446,32 +1459,49 @@ def role_prompt(ctx, role, folder, selection=None):
                          **words)
 
 
-def stands_of_round(ctx):
-    """The latest stand result of the current round, or None."""
+def stands_of_round(ctx, role=None, result=None):
+    """The latest matching stand result of the current round, or None."""
     for entry in reversed(getattr(ctx, "round", ())):
-        if "result" not in entry or "role" in entry:
+        if "result" not in entry or "role" in entry or (result is not None and entry['result'] != result):
             continue
         action = action_of(getattr(ctx, "flow", None), entry.get("step"))
-        if action and action[0] == "stands up":
+        if action and action[0] == "stands up" and (role is None or action[1].get("role") == role):
             data = entry.get("data")
             return data if isinstance(data, dict) else {}
     return None
 
 
+def protect_stand_role(ctx, role):
+    result = stands_of_round(ctx, role)
+    return (result is not None and not (result.get("surfaces") == [] and "check" not in result)
+            and bool(surfaces.configured(ctx.loaded, ctx.engine.repository)))
+
+
 def chosen_surfaces(ctx, result):
     if result is None:
         return []
-    return [surface for surface in surfaces.configured(ctx.loaded, ctx.engine.repository) if surface.name in result.get("surfaces", [])]
+    configured = surfaces.configured(ctx.loaded, ctx.engine.repository)
+    chosen = []
+    for identifier in result.get("surfaces", []):
+        matches = [surface for surface in configured if surface.name == identifier]
+        if len(matches) != 1:
+            raise LiveCheckError("cannot identify a selected surface")
+        chosen.append(matches[0])
+    return chosen
 
 
 def surfaces_of_round(ctx):
     result = stands_of_round(ctx)
-    return [name for name in result.get("surfaces", []) if isinstance(name, str)] if result else []
+    return result.get("surfaces", []) if result else []
 
 
 def role_ready(ctx, step):
     role = ctx.flow.role_of_node(step)
-    ctx.tools = tools.needed(ctx.loaded, role, surfaces_of_round(ctx), ctx.engine.repository)
+    try:
+        selected = [surface.name for surface in chosen_surfaces(ctx, stands_of_round(ctx, role))]
+    except LiveCheckError as error:
+        return Pending(str(error))
+    ctx.tools = tools.needed(ctx.loaded, role, selected, ctx.engine.repository)
     if ctx.tools:
         state = Path(ctx.engine.state) if ctx.engine.state is not None else state_root()
         now = ctx.engine.now()
@@ -1566,20 +1596,30 @@ def role_run(ctx, step):
         if selection is not None and (errors := role_check(ctx, role).refusal(ctx, selection)):       # nothing is started
             return Done(role_check(ctx, role).NONE, {"errors": errors}, ctx.facts.head)
         prompt = role_prompt(ctx, role, folder, selection)
+        if protect_stand_role(ctx, role):
+            prompt = stand_actions.mask(ctx, role)(prompt)
     except inputs.InputUnavailable as error:        # nothing is journalled: the step is tried again
         return Pending(str(error))
     except LiveCheckError as error:        # nothing is started: the role would run without what the live check needs
         return Done("failed", {"reason": str(error)})
     bound = {fact: recorded_value(fact, ctx.facts, ctx.round) for fact in ctx.flow.per_of(step)      # what its result counts for,
              if fact != "head" and not PER[fact].at_end and PER[fact].applies(ctx.facts)}             # however long it runs
-    ctx.journal.append({"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
+    entry = {"started": step, "handle": handle, "runs": "agent", "model": ctx.model, "folder": folder, "remote": remote,
                         **({"rules": list(ctx.rules)} if ctx.rules else {}),
                         "head": ctx.facts.head, "branch": ctx.branch, "source": "engine",
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
-                        **({"check": role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
-                        **({"per": bound} if bound else {})})        # known before the agent exists
+                        **({"check": (stands_of_round(ctx, role) or {}).get("check") if role_check(ctx, role) is checks.CHECKS["walk"] and role in live_check_roles(ctx) and (stands_of_round(ctx, role) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
+                        **({"per": bound} if bound else {})}        # known before the agent exists
+    if protect_stand_role(ctx, role):
+        hide = stand_actions.mask(ctx, role)
+        identifiers = [identifier for thread, comments in snapshot.items() for identifier in (thread, *comments)]
+        identity = {key: value for key, value in entry.items() if key != 'source'}
+        if hide(identity) != identity or any(hide(identifier) != identifier for identifier in identifiers):
+            return Pending(hide('Sensitive configuration collision'))
+        entry = stand_actions.mask_record(hide, entry)
+    ctx.journal.append(entry)
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:
         ctx.agent.start(role, ctx.model, folder, prompt,
@@ -1782,7 +1822,10 @@ def action(kind, run, *results, recover=None, needs_host=(), approved_by="", con
 
 
 _MERGE_BEHIND = ("behind", "changed")       # `epic_delivery` stops a delivering step with `changed`
+from . import stand_actions
+
 ACTIONS = {      # the actions a node's `do` names
+    "stands up": action("command", stand_actions.up_run, "ok", "none", "no scenario", "no tool", "failed", recover=stand_actions.up_recover),
     "set status": action("tracker", run_set_status, "ok"),
     "close task": action("tracker", run_close, "ok"),
     "split task": action("tracker", run_split, "ok"),
@@ -1911,6 +1954,7 @@ def redacted(ctx, role, data):
 
 
 def record(ctx, step, done):
+    stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
     head = done.head if done.head is not None else ctx.fresh_head()
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
     if done.commit is not None:
@@ -1924,13 +1968,15 @@ def record(ctx, step, done):
     if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
         entry["per"] = per
     if done.data:
-        entry["data"] = redacted(ctx, entry.get("role", step), done.data)
+        entry["data"] = done.data if stand_action else redacted(ctx, entry.get("role", step), done.data)
     if done.session:
         entry["session"] = done.session
     if done.usage:
         entry["usage"] = done.usage
     if done.model:
         entry["model"] = done.model
+    if stand_action:
+        entry = stand_actions.mask_record(stand_actions.mask(ctx, ctx.args["role"]), entry)
     ctx.journal.append(entry)
     return Outcome(Step(step), done.result, done.note)
 
@@ -1938,6 +1984,12 @@ def record(ctx, step, done):
 def settle(ctx, step, found):
     """The outcome of a step's `Done`, `Pending` or `Aborted`, journalled."""
     if isinstance(found, Done):
+        if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository):
+            hide = stand_actions.mask(ctx, ctx.args["role"])
+            try:
+                stand_actions.validate_words(ctx, step, hide)
+            except LiveCheckError as error:
+                return Outcome(Wait(hide("configuration")), None, hide(str(error)))
         return record(ctx, step, found)
     if isinstance(found, Aborted):
         ctx.journal.append({"aborted": step, "reason": found.reason, "source": "engine", **marks_token(ctx)})
@@ -1950,9 +2002,13 @@ def settle(ctx, step, found):
 
 def journal_waiting(ctx, step, note):
     """A step held back with a `note` (a wait for a model, a busy lock) is journalled once per change of the note."""
+    hide = (stand_actions.mask(ctx, ctx.args["role"])
+            if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx)
+            and surfaces.configured(ctx.loaded, ctx.engine.repository) else lambda value: value)
+    entry = stand_actions.mask_record(hide, {"waiting": step, "reason": note, "source": "engine"})
     last = next((e for e in reversed(ctx.journal.read()) if e.get("waiting") == step), None)
-    if note and (last is None or last["reason"] != note):
-        ctx.journal.append({"waiting": step, "reason": note, "source": "engine"})
+    if note and (last is None or last["reason"] != entry["reason"]):
+        ctx.journal.append(entry)
 
 
 def refuse(ctx, step, error):
@@ -1990,9 +2046,25 @@ def run_step(ctx, step):
     if kind.ready and (stop := kind.ready(ctx, step)):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
-    ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)})
+    stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
+    role = ctx.flow.role_of_node(step) if kind is KINDS['role'] else None
+    role_hide = stand_actions.mask(ctx, role) if role and protect_stand_role(ctx, role) else None
+    hide = stand_actions.mask(ctx, ctx.args["role"]) if stand_action else lambda value: value
     try:
+        if stand_action:
+            stand_actions.validate_words(ctx, step, hide)
+        entry = {"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)}
+        if role_hide:
+            identity = {key: value for key, value in entry.items() if key != 'source'}
+            if role_hide(identity) != identity:
+                return Outcome(Wait(role_hide('configuration')), None, role_hide('Sensitive configuration collision'))
+            entry = stand_actions.mask_record(role_hide, entry)
+        ctx.journal.append(stand_actions.mask_record(hide, entry))
         found = kind.run(ctx, step)
+    except LiveCheckError as error:
+        if not stand_action:
+            raise
+        return Outcome(Wait(hide("configuration")), None, hide(str(error)))
     except guard.Forbidden as error:
         return refuse(ctx, step, error)
     return settle(ctx, step, found)
@@ -2018,6 +2090,12 @@ def recover(ctx):
             found = kind.recover(ctx, node, started) if kind and kind.recover else None
         except guard.Forbidden as error:
             return Recovery(refuse(ctx, node, error), pending, tuple(running))
+        except LiveCheckError as error:
+            if ctx.do != "stands up":
+                raise
+            hide = stand_actions.mask(ctx, ctx.args["role"])
+            found = Pending(hide(str(error)))
+            return Recovery(None, found, tuple([*running, (hide("configuration"), token)]))
         if isinstance(found, Pending):
             journal_waiting(ctx, node, found.note)
             pending = pending or found
