@@ -521,7 +521,8 @@ def test_secret_in_claim_context_refuses_before_write(context, tmp_path, field):
     assert not ctx.journal.entries
 
 
-def test_role_started_record_refuses_surface_secret(tmp_path, monkeypatch):
+@pytest.mark.parametrize('collision', ['remote', 'thread', 'comment'])
+def test_role_started_record_refuses_surface_secret(tmp_path, monkeypatch, collision):
     from tests.engine.test_scheme_run import PROBE, REF, journal, probe
     from tests.engine.test_qa_prompt import feature
 
@@ -549,7 +550,13 @@ next = "reviewer"
             break
     else:
         pytest.fail('stand action did not finish')
-    monkeypatch.setattr(run, 'remote_head', lambda ctx: 'remote-private-value')
+    if collision == 'remote':
+        monkeypatch.setattr(run, 'remote_head', lambda ctx: 'remote-private-value')
+    else:
+        snapshot = {'thread-private-value': {'comment': 'updated'}} if collision == 'thread' else {'thread': {'comment-private-value': 'updated'}}
+        monkeypatch.setattr(run, 'snapshot_of', lambda ctx, role: snapshot)
+    original_start = agent.start
+    monkeypatch.setattr(agent, 'start', lambda *args, env=None, **kwargs: original_start(*args, **kwargs))
     outcome = run.step(engine, REF)
     assert outcome.result is None
     assert 'private-value' not in str(journal(engine))

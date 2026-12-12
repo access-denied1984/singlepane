@@ -1603,7 +1603,8 @@ def role_run(ctx, step):
                         **({"per": bound} if bound else {})}        # known before the agent exists
     if stands_of_round(ctx) is not None:
         hide = stand_actions.mask(ctx, role)
-        if hide(entry) != entry:
+        identifiers = [identifier for thread, comments in snapshot.items() for identifier in (thread, *comments)]
+        if hide(entry) != entry or any(hide(identifier) != identifier for identifier in identifiers):
             return Pending(hide('Sensitive configuration collision'))
     ctx.journal.append(entry)
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
