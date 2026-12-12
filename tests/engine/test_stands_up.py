@@ -142,6 +142,40 @@ def test_no_scenario_fails_closed(context, monkeypatch):
     assert not (stands.folder(ctx.loaded) / "stands.lock").exists()
 
 
+def test_no_then_in_qa_section_fails_closed(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
+
+    nodes = '''
+[workflows."probe".nodes."bring up"]
+kind = "action"
+do = "stands up"
+args = { role = "qa" }
+passes = ["ok"]
+next = "reviewer"
+'''
+    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1) + nodes
+    text += '\n[stands.app]\nup = ""\ndown = ""\n'
+    repository = 'live_check = { roles = ["qa"], surfaces = { web = { stand = "app" } } }\n'
+    world, agent, engine = probe(tmp_path, text, repository=repository)
+    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
+    task = engine.tracker.task
+    monkeypatch.setattr(engine.tracker, 'task', lambda number: replace(
+        task(number), body='## QA\nScenario: incomplete\n  Given a running service\n  When a request arrives\n'))
+
+    for _ in range(20):
+        outcome = run.step(engine, REF)
+        if outcome.decision.name == 'bring up':
+            break
+    else:
+        pytest.fail('stand action did not run')
+
+    assert outcome.result == 'no scenario'
+    result = next(e for e in journal(engine) if e.get('step') == 'bring up')
+    assert any('has no Then step' in error for error in result['data']['errors'])
+    assert not (stands.folder(engine.loaded) / 'stands.lock').exists()
+
+
 def test_env_conflict_takes_nothing(context):
     ctx = context(CONFIG + '\n[repositories."owner/app".live_check.env]\nPASSWORD = "{file:/tmp/a}"\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{file:/tmp/b}"\n')
     result = action(ctx)
