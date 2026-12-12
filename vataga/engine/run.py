@@ -1472,8 +1472,7 @@ def chosen_surfaces(ctx, result):
     configured = surfaces.configured(ctx.loaded, ctx.engine.repository)
     chosen = []
     for identifier in result.get("surfaces", []):
-        matches = [surface for surface in configured if
-                   (stand_actions.surface_id(surface.name) == identifier if type(identifier) is int else surface.name == identifier)]
+        matches = [surface for surface in configured if surface.name == identifier]
         if len(matches) != 1:
             raise LiveCheckError("cannot identify a selected surface")
         chosen.append(matches[0])
@@ -2015,6 +2014,8 @@ def run_step(ctx, step):
     if kind.ready and (stop := kind.ready(ctx, step)):
         journal_waiting(ctx, step, stop.note)
         return Outcome(Wait(step), None, stop.note)
+    if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository):
+        stand_actions.validate_words(ctx, step, stand_actions.mask(ctx, ctx.args["role"]))
     ctx.journal.append({"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)})
     try:
         found = kind.run(ctx, step)

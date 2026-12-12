@@ -93,7 +93,7 @@ def env_conflicts(chosen, general):
 
 def text(ctx, chosen, stands, unavailable, folder):
     """Describe the chosen surfaces without exposing their environment values."""
-    from . import run, stand_actions
+    from . import run
     sections = []
     for surface in chosen:
         lines = [f"### Surface {surface.name}"]
@@ -103,7 +103,7 @@ def text(ctx, chosen, stands, unavailable, folder):
             lines.append(f"unavailable: {surface.stand} did not come up")
         else:
             for stand in stands:
-                if stand.get("stand") == surface.stand or stand.get("stand") == stand_actions.surface_id(surface.stand):
+                if stand.get("stand") == surface.stand:
                     lines.append(f"stand {surface.stand}, slot {stand['slot']}")
                     lines.extend(f"{key}={value}" for key, value in sorted(stand.get("outputs", {}).items()))
         if surface.env:

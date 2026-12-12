@@ -253,12 +253,6 @@ def test_release_during_waiter_registration_retries_claim(context, monkeypatch):
     assert stands.read(where)[0].ref == "owner/app#12"
 
 
-def test_masks_names_and_output_keys(context, tmp_path):
-    secret = tmp_path / "password"
-    secret.write_text("app")
-    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
-    result = action(ctx)
-    assert "app" not in str((result.data, ctx.journal.entries))
 
 
 def test_masks_output_key(context, tmp_path):
@@ -331,14 +325,6 @@ def test_secret_matching_schema_or_slot_preserves_record_shape(context, tmp_path
     assert ctx.journal.entries[0]['stands'][0]['slot'] == 1
 
 
-def test_secret_surface_name_reaches_role(context, tmp_path):
-    secret = tmp_path / 'password'
-    secret.write_text('web')
-    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
-    result = action(ctx)
-    assert 'web' not in str((result.data, ctx.journal.entries))
-    assert [s.name for s in run.chosen_surfaces(ctx, result.data)] == ['web']
-    assert surfaces.env(ctx, run.chosen_surfaces(ctx, result.data)) == {'PASSWORD': 'web'}
 
 
 def test_recover_after_started_uses_original_selection_and_claim(context, monkeypatch):
@@ -360,47 +346,6 @@ def test_recover_after_started_uses_original_selection_and_claim(context, monkey
     assert len(stands.read(stands.folder(ctx.loaded))) == 1
 
 
-def test_secret_surface_name_reaches_started_role(tmp_path, monkeypatch):
-    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
-    from tests.engine.test_qa_prompt import feature
-
-    secret = tmp_path / 'password'
-    secret.write_text('web')
-    nodes = '''
-[workflows."probe".nodes."bring up"]
-kind = "action"
-do = "stands up"
-args = { role = "qa" }
-passes = ["ok"]
-next = "reviewer"
-'''
-    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1)
-    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
-    text += '\n[stands.app]\nup = ""\ndown = ""\n'
-    repository = f'live_check = {{ roles = ["qa"], surfaces = {{ web = {{ stand = "app", tools = ["browser"], env = {{ PASSWORD = "{{file:{secret}}}" }} }} }} }}\n'
-    world, agent, engine = probe(tmp_path, text, {'worker': [('done', {})], 'qa': [('pass', {})]}, repository)
-    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
-    monkeypatch.setattr(tools, 'lacking', lambda *args: lambda model: None)
-    choose = engine.choose
-    engine.choose = lambda role, loaded, now, lacks=None: choose(role, loaded, now)
-    start = agent.start
-    received = []
-    def capture(*args, env=None, tools=(), **kwargs):
-        received.append((env, tools))
-        return start(*args, **kwargs)
-    agent.start = capture
-    for _ in range(20):
-        outcome = run.step(engine, REF)
-        if outcome.decision.name == 'worker' and outcome.result == 'started':
-            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
-        if outcome.decision.name == 'reviewer' and outcome.result == 'started':
-            break
-    else:
-        pytest.fail('role did not start')
-    assert received[-1] == ({'PASSWORD': 'web'}, ['browser'])
-    assert 'web' not in agent.started[-1]['prompt']
-    entries = [entry for entry in journal(engine) if entry.get('started') == 'bring up' or entry.get('step') == 'bring up']
-    assert 'web' not in str(entries)
 
 
 def test_engine_recovers_started_after_scenario_change(tmp_path, monkeypatch):
@@ -451,15 +396,6 @@ next = "reviewer"
     assert 'Scenario: changed' not in agent.started[-1]['prompt']
 
 
-def test_secret_stand_name_keeps_outputs_in_live_check(context, tmp_path):
-    secret = tmp_path / 'password'
-    secret.write_text('app')
-    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
-    result = action(ctx)
-    chosen = run.chosen_surfaces(ctx, result.data)
-    text = surfaces.text(ctx, chosen, result.data['stands'], [], tmp_path)
-    assert 'url=ready' in text
-    assert 'app' not in str((result.data, ctx.journal.entries))
 
 
 def test_secret_keyword_is_masked_and_verdict_remains_checkable(context, tmp_path):
@@ -473,54 +409,30 @@ def test_secret_keyword_is_masked_and_verdict_remains_checkable(context, tmp_pat
     assert walk.problems('pass', report, record) == []
 
 
-def test_secret_node_name_recovers_after_started(tmp_path, monkeypatch):
-    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
-    from tests.engine.test_qa_prompt import feature
 
+
+
+@pytest.mark.parametrize('value', ['web', 'app', 'bring', 'failed'])
+def test_identifier_secret_collision_refuses_without_claim(context, tmp_path, value):
+    secret = tmp_path / 'password'
+    secret.write_text(value)
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    with pytest.raises(run.LiveCheckError) as error:
+        action(ctx)
+    assert value not in str(error.value)
+    assert not ctx.journal.entries
+    assert not (stands.folder(ctx.loaded) / 'stands.lock').exists()
+
+
+def test_engine_refuses_node_collision_before_started(context, tmp_path, monkeypatch):
     secret = tmp_path / 'password'
     secret.write_text('bring')
-    nodes = '''
-[workflows."probe".nodes."bring up"]
-kind = "action"
-do = "stands up"
-args = { role = "qa" }
-passes = ["ok"]
-next = "reviewer"
-'''
-    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1)
-    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
-    text += '\n[stands.app]\nup = ""\ndown = ""\n'
-    repository = f'live_check = {{ roles = ["qa"], surfaces = {{ web = {{ stand = "app", env = {{ PASSWORD = "{{file:{secret}}}" }} }} }} }}\n'
-    world, agent, engine = probe(tmp_path, text, {'worker': [('done', {})], 'qa': [('pass', {})]}, repository)
-    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
-    update = stands.update
-    def crash(*args, **kwargs):
-        raise RuntimeError('crash after started')
-    for _ in range(20):
-        try:
-            outcome = run.step(engine, REF)
-        except RuntimeError as error:
-            assert str(error) == 'crash after started'
-            break
-        if outcome.decision.name == 'worker' and outcome.result == 'started':
-            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
-            monkeypatch.setattr(stands, 'update', crash)
-    else:
-        pytest.fail('stand action did not crash')
-    entries = journal(engine)
-    assert all('bring' not in str(e) for e in entries if 'started' in e and ('check' in e or e.get('started') == 'bring up'))
-    recorded = next(e['check'] for e in entries if 'check' in e)
-    feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'changed')
-    monkeypatch.setattr(stands, 'update', update)
-    monkeypatch.setattr(surfaces, 'choose', lambda *args: pytest.fail('chose again'))
-    outcome = run.step(engine, REF)
-    assert outcome.result == 'ok'
-    result = next(e for e in journal(engine) if e.get('result') == 'ok' and 'check' in e.get('data', {}))
-    assert result['data']['check'] == recorded
-    for _ in range(5):
-        outcome = run.step(engine, REF)
-        if outcome.decision.name == 'reviewer' and outcome.result == 'started':
-            break
-    assert 'Scenario: original' in agent.started[-1]['prompt']
-    assert 'Scenario: changed' not in agent.started[-1]['prompt']
-
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    def executor(ctx, step):
+        ctx.do = 'stands up'
+        return run.KINDS['action']
+    monkeypatch.setattr(run, 'executor', executor)
+    with pytest.raises(run.LiveCheckError):
+        run.run_step(ctx, 'bring up')
+    assert not ctx.journal.entries
+    assert not (stands.folder(ctx.loaded) / 'stands.lock').exists()
