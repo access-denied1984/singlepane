@@ -330,6 +330,32 @@ def test_secret_matching_schema_or_slot_preserves_record_shape(context, tmp_path
 
 
 
+
+@pytest.mark.parametrize('value', ['scenarios', '1'])
+def test_record_preserves_selection_when_node_is_role(context, tmp_path, monkeypatch, value):
+    secret = tmp_path / 'password'
+    secret.write_text(value)
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.ref = SimpleNamespace(text=lambda: 'owner/app#two')
+    ctx.branch = 'task/two'
+    ctx.do = 'stands up'
+    ctx.fresh_head = lambda: ctx.facts.head
+    ctx.per = lambda head: {}
+    monkeypatch.setattr(run, 'workspace', lambda ctx: '/tmp/safe')
+    monkeypatch.setattr(walk, 'select', lambda *args: Selection([Scenario('original', 'body', [Step('Then', f'ready {value}')])]))
+    result = run.ACTIONS['stands up'].run(ctx, 'qa')
+    run.record(ctx, 'qa', result)
+    entry = ctx.journal.entries[-1]
+    assert entry['data']['stands'][0]['slot'] == 1
+    assert entry['data']['check']['scenarios'][0]['steps'][0]['text'] == 'ready ***'
+    ctx.round = ctx.journal.entries
+    monkeypatch.setattr(run, 'action_of', lambda flow, node: ('stands up', {}) if node == 'qa' else None)
+    monkeypatch.setattr(walk, 'select', lambda *args: pytest.fail('selected again'))
+    selected = run.check_selection(ctx, 'qa', '/tmp/safe')
+    assert selected.scenarios[0].name == 'original'
+    assert selected.scenarios[0].steps[0].text == 'ready ***'
+
+
 def test_recover_after_started_uses_original_selection_and_claim(context, monkeypatch):
     ctx = context()
     update = stands.update

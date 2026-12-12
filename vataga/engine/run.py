@@ -1941,6 +1941,7 @@ def redacted(ctx, role, data):
 
 
 def record(ctx, step, done):
+    stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
     head = done.head if done.head is not None else ctx.fresh_head()
     entry = {"step": step, "result": done.result, "head": head, "source": done.source}
     if done.commit is not None:
@@ -1954,14 +1955,14 @@ def record(ctx, step, done):
     if per := {**ctx.per(head), **bound}:        # what a role was started with, read from the journal: it survives a restart
         entry["per"] = per
     if done.data:
-        entry["data"] = redacted(ctx, entry.get("role", step), done.data)
+        entry["data"] = done.data if stand_action else redacted(ctx, entry.get("role", step), done.data)
     if done.session:
         entry["session"] = done.session
     if done.usage:
         entry["usage"] = done.usage
     if done.model:
         entry["model"] = done.model
-    if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository):
+    if stand_action:
         entry = stand_actions.mask(ctx, ctx.args["role"])(entry)
     ctx.journal.append(entry)
     return Outcome(Step(step), done.result, done.note)
