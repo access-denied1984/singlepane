@@ -41,12 +41,23 @@ def validate_words(ctx, step, hide):
 def finish(ctx, data, claims, hide):
     from . import run
     where = stands.folder(ctx.loaded)
+    owner = (ctx.engine.repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
+    failed = []
+    changed = False
     for claim in claims:
         if ctx.loaded.value(f"stands.{claim.stand}.up"):
-            return run.Done("failed", hide({**data, "failed": [], "reason": "stand commands arrive with #765"}))
-        stands.update(where, claim.stand, claim.slot, state="held")
+            if not stands.update(where, claim.stand, claim.slot, owner=owner, states=('starting',), state='stopping'):
+                changed = True
+            failed.append({'stand': claim.stand, 'slot': claim.slot, 'exit': None, 'tail': ''})
+            continue
+        if not stands.update(where, claim.stand, claim.slot, owner=owner, states=('starting', 'held'), state="held"):
+            changed = True
+            continue
         outputs = ctx.loaded.table(f"stands.{claim.stand}.outputs")
         data["stands"].append({"stand": claim.stand, "slot": claim.slot, "outputs": outputs})
+    if failed or changed:
+        reason = 'stand claims changed during acquisition' if changed else 'stand commands arrive with #765'
+        return run.Done('failed', hide({**data, 'failed': failed, 'reason': reason}))
     return run.Done("ok", hide(data))
 
 

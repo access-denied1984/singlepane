@@ -436,3 +436,41 @@ def test_engine_refuses_node_collision_before_started(context, tmp_path, monkeyp
         run.run_step(ctx, 'bring up')
     assert not ctx.journal.entries
     assert not (stands.folder(ctx.loaded) / 'stands.lock').exists()
+
+
+def test_multiple_command_stands_all_leave_starting(context):
+    config = CONFIG.replace('up = ""', 'up = "start"') + '''
+[stands.api]
+up = "start-api"
+down = ""
+[repositories."owner/app".live_check.surfaces.api]
+stand = "api"
+'''
+    ctx = context(config)
+    result = action(ctx)
+    assert result.result == 'failed'
+    assert {item['stand'] for item in result.data['failed']} == {'app', 'api'}
+    assert {claim.state for claim in stands.read(stands.folder(ctx.loaded))} == {'stopping'}
+
+
+@pytest.mark.parametrize('change', ['released', 'replaced', 'stopping'])
+def test_changed_claim_is_not_marked_held(context, monkeypatch, change):
+    ctx = context()
+    where = stands.folder(ctx.loaded)
+    append = ctx.journal.append
+    def change_after_take(entry):
+        append(entry)
+        if change != 'stopping':
+            stands.release(where, 'app', 1)
+            if change == 'replaced':
+                stands.take(where, {'app': 1}, ('owner/app', 'owner/app#13', 0), {}, 1)
+        else:
+            stands.update(where, 'app', 1, state='stopping')
+    monkeypatch.setattr(ctx.journal, 'append', change_after_take)
+    result = action(ctx)
+    assert result.result != 'ok'
+    claims = stands.read(where)
+    if change == 'replaced':
+        assert claims[0].ref == 'owner/app#13' and claims[0].state == 'starting'
+    if change == 'stopping':
+        assert claims[0].state == 'stopping'
