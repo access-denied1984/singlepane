@@ -1487,13 +1487,13 @@ def chosen_surfaces(ctx, result):
 
 def surfaces_of_round(ctx):
     result = stands_of_round(ctx)
-    return [surface.name for surface in chosen_surfaces(ctx, result)] if result else []
+    return result.get("surfaces", []) if result else []
 
 
 def role_ready(ctx, step):
     role = ctx.flow.role_of_node(step)
     try:
-        selected = surfaces_of_round(ctx)
+        selected = [surface.name for surface in chosen_surfaces(ctx, stands_of_round(ctx))]
     except LiveCheckError as error:
         return Pending(str(error))
     ctx.tools = tools.needed(ctx.loaded, role, selected, ctx.engine.repository)
