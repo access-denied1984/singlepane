@@ -289,6 +289,7 @@ SPEC = Table({
         "join_code_ttl": Leaf("int", minimum=60),
         "update_requires_checks": Leaf("bool"),
         "result_keep": Leaf("int", minimum=10),
+        "replica_batch": Leaf("int", minimum=4096),
     }),
     "skills": Table({
         "adapter": Leaf("str", enum=tuple(SKILL_SETS), description="The skill set the roles use: one of the registry's (vataga/engine/skills.py); none = no practices."),

@@ -191,3 +191,11 @@ def test_poll_malformed_term_or_slots_400(server):
     token = joined(server)
     assert hub(server, "/api/hub/poll", {"machine": "beta", "term": ["a", 1]}, token)[0] == 400
     assert hub(server, "/api/hub/poll", {"machine": "beta", "slots_free": "x"}, token)[0] == 400
+
+
+def test_poll_appends_journal_and_acknowledges(server):
+    token = joined(server)
+    batch = [{'repository': 'owner/app', 'name': '0', 'offset': 0, 'lines': ['{"asked":"help"}\n']}]
+    status, body = hub(server, '/api/hub/poll', {'machine': 'beta', 'journal': batch}, token)
+    assert status == 200 and body['acks']['journal'] == {'owner/app#0': 17}
+    assert (server.state / 'fleet/replica/beta/journal/owner/app/0.jsonl').read_bytes() == b'{"asked":"help"}\n'

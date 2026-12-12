@@ -3901,3 +3901,4 @@ follow = false
 join_code_ttl = 600
 update_requires_checks = true
 result_keep = 200
+replica_batch = 262144

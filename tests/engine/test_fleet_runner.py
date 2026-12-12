@@ -490,3 +490,29 @@ def test_silent_poll_times_out_and_retries(world, hub, monkeypatch):
     assert hub.times[1] - hub.times[0] >= 2
     hub.delay = 0
     until(daemon, lambda: fleet.sent is not None)
+
+
+def test_exchange_sends_journal_and_persists_ack(world, hub, monkeypatch):
+    daemon = world.daemon()
+    journal = Journal(REPOSITORY, 0, world.machine.state)
+    journal.append({'asked': 'help'})
+    fleet = daemon.fleet
+    fleet.publish(daemon)
+    real = runner_.urllib.request.urlopen
+
+    def reply(*args, **kwargs):
+        response = real(*args, **kwargs)
+        body = json.loads(response.read())
+        body['acks']['journal'] = {f'{REPOSITORY}#0': journal.path.stat().st_size}
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self): return json.dumps(body).encode()
+        return Response()
+
+    monkeypatch.setattr(runner_.urllib.request, 'urlopen', reply)
+    fleet.exchange()
+    assert hub.polls[-1][1]['journal'][0]['name'] == '0'
+    assert json.loads((world.machine.state / 'fleet/offsets.json').read_text()) == {f'{REPOSITORY}#0': journal.path.stat().st_size}
+    fleet.exchange()
+    assert hub.polls[-1][1]['journal'] == []
