@@ -1605,7 +1605,7 @@ def role_run(ctx, step):
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
-                        **({"check": (stands_of_round(ctx) or {}).get("check") if role in live_check_roles(ctx) and (stands_of_round(ctx) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
+                        **({"check": (stands_of_round(ctx) or {}).get("check") if role_check(ctx, role) is checks.CHECKS["walk"] and role in live_check_roles(ctx) and (stands_of_round(ctx) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
                         **({"per": bound} if bound else {})}        # known before the agent exists
     if protect_stand_role(ctx):
         hide = stand_actions.mask(ctx, role)

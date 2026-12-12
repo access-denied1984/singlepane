@@ -763,3 +763,47 @@ def test_result_refuses_token_collision_after_secret_changes(context, tmp_path, 
     assert isinstance(outcome.decision, run.Wait)
     assert len(ctx.journal.entries) == 1
     assert run.unfinished(ctx.journal.entries)
+
+
+def test_masked_output_keys_keep_all_outputs(context, tmp_path):
+    first = tmp_path / 'first'
+    second = tmp_path / 'second'
+    first.write_text('foo')
+    second.write_text('bar')
+    config = CONFIG.replace('url = "ready"', 'foo = "one"\nbar = "two"')
+    config += f'\n[repositories."owner/app".live_check.surfaces.web.env]\nFIRST = "{{file:{first}}}"\nSECOND = "{{file:{second}}}"\n'
+    ctx = context(config)
+    result = action(ctx)
+    outputs = result.data['stands'][0]['outputs']
+    assert sorted(outputs.values()) == ['one', 'two']
+    assert 'foo' not in str(outputs) and 'bar' not in str(outputs)
+
+
+def test_non_walk_role_records_its_own_check(tmp_path, monkeypatch):
+    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
+    from tests.engine.test_qa_prompt import feature
+
+    nodes = '''
+[workflows."probe".nodes."bring up"]
+kind = "action"
+do = "stands up"
+args = { role = "qa" }
+passes = ["ok"]
+next = "reviewer"
+'''
+    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1)
+    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
+    text += '\n[stands.app]\nup = ""\ndown = ""\n[roles.qa]\ncheck = "cards"\n'
+    repository = 'live_check = { roles = ["qa"], surfaces = { web = { stand = "app" } } }\n'
+    world, agent, engine = probe(tmp_path, text, {'worker': [('done', {})], 'qa': [('pass', {})]}, repository)
+    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
+    for _ in range(20):
+        outcome = run.step(engine, REF)
+        if outcome.decision.name == 'worker' and outcome.result == 'started':
+            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
+        if outcome.decision.name == 'reviewer' and outcome.result == 'started':
+            break
+    else:
+        pytest.fail('role did not start')
+    started = next(e for e in journal(engine) if e.get('started') == 'reviewer' and 'check' in e)
+    assert started['check'] == {}

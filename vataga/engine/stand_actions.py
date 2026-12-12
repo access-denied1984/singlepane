@@ -25,9 +25,13 @@ def mask(ctx, role):
         if isinstance(value, list):
             return [hide(item) for item in value]
         if isinstance(value, dict):
-            return {(hide(key) if output_keys else key):
-                    hide(item, key == 'outputs')
-                    for key, item in value.items()}
+            found = {}
+            for key, item in value.items():
+                masked_key = hide(key) if output_keys else key
+                while masked_key in found:
+                    masked_key += '_'
+                found[masked_key] = hide(item, key == 'outputs')
+            return found
         return value
     return hide
 
