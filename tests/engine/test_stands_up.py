@@ -523,6 +523,47 @@ next = "reviewer"
     assert 'Scenario: changed' not in agent.started[-1]['prompt']
 
 
+def test_role_starts_after_stand_with_source_secret(tmp_path, monkeypatch):
+    from tests.engine.test_scheme_run import PROBE, REF, journal, probe
+    from tests.engine.test_qa_prompt import feature
+
+    secret = tmp_path / 'password'
+    secret.write_text('engine')
+    nodes = '''
+[workflows."probe".nodes."bring up"]
+kind = "action"
+do = "stands up"
+args = { role = "qa" }
+passes = ["ok"]
+next = "reviewer"
+'''
+    text = PROBE.replace('next = "reviewer"', 'next = "bring up"', 1)
+    text = text.replace('role = "reviewer"', 'role = "qa"', 1).replace("result == 'no_go'", "result == 'fail'") + nodes
+    text += '\n[stands.app]\nup = ""\ndown = ""\n'
+    repository = f'live_check = {{ roles = ["qa"], surfaces = {{ web = {{ stand = "app", env = {{ PASSWORD = "{{file:{secret}}}" }} }} }} }}\n'
+    world, agent, engine = probe(tmp_path, text, {'worker': [('done', {})], 'qa': [('pass', {})]}, repository)
+    monkeypatch.setattr(tools, 'pick', lambda *args: 'ok')
+    original_start = agent.start
+    monkeypatch.setattr(agent, 'start', lambda *args, env=None, **kwargs: original_start(*args, **kwargs))
+    for _ in range(20):
+        outcome = run.step(engine, REF)
+        if getattr(outcome.decision, 'name', None) == 'worker' and outcome.result == 'started':
+            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'original')
+        if getattr(outcome.decision, 'name', None) == 'bring up' and outcome.result == 'ok':
+            recorded = next(e['data']['check'] for e in journal(engine) if e.get('step') == 'bring up')
+            feature(tmp_path / 'sp-7', 'product/a.feature', 'task-7', 'changed')
+        if getattr(outcome.decision, 'name', None) == 'reviewer' and outcome.result == 'started':
+            break
+    else:
+        pytest.fail('role did not start after stand')
+    started = next(e for e in journal(engine) if e.get('started') == 'reviewer' and e.get('runs') == 'agent')
+    assert started['check'] == recorded
+    assert started['source'] == '***'
+    assert 'Scenario: original' in agent.started[-1]['prompt']
+    assert 'Scenario: changed' not in agent.started[-1]['prompt']
+    assert 'engine' not in str(started)
+
+
 
 
 def test_secret_keyword_is_masked_and_verdict_remains_checkable(context, tmp_path):

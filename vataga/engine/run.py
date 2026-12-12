@@ -1611,8 +1611,10 @@ def role_run(ctx, step):
     if protect_stand_role(ctx):
         hide = stand_actions.mask(ctx, role)
         identifiers = [identifier for thread, comments in snapshot.items() for identifier in (thread, *comments)]
-        if hide(entry) != entry or any(hide(identifier) != identifier for identifier in identifiers):
+        identity = {key: value for key, value in entry.items() if key != 'source'}
+        if hide(identity) != identity or any(hide(identifier) != identifier for identifier in identifiers):
             return Pending(hide('Sensitive configuration collision'))
+        entry = hide(entry)
     ctx.journal.append(entry)
     model_rules.commit_holds(ctx.engine.state if ctx.engine.state is not None else state_root(), role, ctx.commits, ctx.engine.now())
     try:
@@ -2048,8 +2050,11 @@ def run_step(ctx, step):
         if stand_action:
             stand_actions.validate_words(ctx, step, hide)
         entry = {"started": step, "head": ctx.facts.head, "branch": ctx.branch, "source": "engine", **marks(ctx, step)}
-        if role_hide and role_hide(entry) != entry:
-            return Outcome(Wait(role_hide('configuration')), None, role_hide('Sensitive configuration collision'))
+        if role_hide:
+            identity = {key: value for key, value in entry.items() if key != 'source'}
+            if role_hide(identity) != identity:
+                return Outcome(Wait(role_hide('configuration')), None, role_hide('Sensitive configuration collision'))
+            entry = role_hide(entry)
         ctx.journal.append(hide(entry))
         found = kind.run(ctx, step)
     except LiveCheckError as error:
