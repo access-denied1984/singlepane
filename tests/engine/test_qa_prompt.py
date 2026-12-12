@@ -188,3 +188,11 @@ def test_a_feature_path_that_glob_refuses_is_an_error(tmp_path):
     selection = run.check_selection(context(tmp_path, LISTED + 'feature_paths = ["."]\n'), "reviewer", tmp_path / "work")
     assert any(error.startswith(".: ") for error in selection.errors)
     assert [s.name for s in selection.scenarios] == ["body walk"]
+
+
+def test_role_prompt_contains_repository_languages(tmp_path):
+    outcome, agent = reviewer_run(tmp_path, BODY)
+    assert outcome.result == "started"
+    for started in agent.started:
+        assert "commit messages in English" in started["prompt"]
+        assert "questions and answers to the owner in English" in started["prompt"]

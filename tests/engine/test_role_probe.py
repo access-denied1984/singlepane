@@ -42,3 +42,9 @@ def test_model_and_default_effort_reach_the_command(tmp_path, monkeypatch):
 def test_effort_option_reaches_the_command(tmp_path, monkeypatch):
     argv = probe_args(tmp_path, monkeypatch, "--effort", "high")
     assert argv[argv.index("--reasoning") + 1] == "high"
+
+
+def test_probe_prompt_contains_default_languages(tmp_path, monkeypatch):
+    prompt = " ".join(probe_args(tmp_path, monkeypatch))
+    assert "commit messages in English" in prompt
+    assert "questions and answers to the owner in English" in prompt

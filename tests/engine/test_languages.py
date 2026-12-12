@@ -77,3 +77,26 @@ def test_names_has_english_and_russian():
     from vataga.engine import languages
     found = languages.names()
     assert found["en"] == "English" and found["ru"] == "Russian"
+
+def test_prompt_line_uses_shipped_languages(home):
+    from vataga.engine import languages
+    assert languages.prompt_line(home.load(), None) == (
+        "Write code, code comments and repository documentation in English; commit messages in English; "
+        "tracker text (tasks, their comments, tasks you create) in English; "
+        "pull request titles, bodies and review replies in English; questions and answers to the owner in English.\n"
+    )
+
+
+def test_prompt_line_uses_repository_override(home):
+    from vataga.engine import languages
+    home.machine_layer('[repositories.demo.languages]\nowner = "ru"\ncode = ""\n')
+    line = languages.prompt_line(home.load(), "demo")
+    assert "to the owner in Russian" in line
+    assert "code comments" not in line
+    assert line.startswith("Write commit messages in English;")
+
+
+def test_prompt_line_omits_all_empty_values(home):
+    from vataga.engine import languages
+    home.machine_layer('[repository_defaults.languages]\n' + ''.join(f'{key} = ""\n' for key in KEYS))
+    assert languages.prompt_line(home.load(), None) == ""
