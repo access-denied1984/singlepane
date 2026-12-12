@@ -1131,14 +1131,15 @@ class Settings:
 
     def check_languages(self):
         """Every value of `repository_defaults.languages.<key>` and `repositories.<name>.languages.<key>` is `\"\"` or a tag of
-        `languages.names()`; the error names the key and the value."""
+        `languages.names()` — the value of every layer, not only the effective one; the error names the key and the value."""
         from . import languages      # languages reads the shipped data directory only
         known = languages.names()
-        for path, (value, _) in self.values.items():
+        for path, layers in self.history.items():
             parts = self.segments.get(path) or tuple(path.split("."))
             if len(parts) in (3, 4) and parts[-2] == "languages" and parts[0] in ("repository_defaults", "repositories"):
-                if value and value not in known:
-                    self.fail(path, f"is {value!r}, which is no language tag (known: {', '.join(known)})")
+                for _, value in layers:
+                    if value and value not in known:
+                        self.fail(path, f"is {value!r}, which is no language tag (known: {', '.join(known)})")
 
     def check_ports(self):
         if self.value("api.port") == self.value("api.public_port"):
