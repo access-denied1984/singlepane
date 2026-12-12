@@ -22,7 +22,8 @@ def prompt_line(loaded, repository):
     )
     clauses = []
     for key, description in parts:
-        value = loaded.repository_value(repository, f"languages.{key}")
+        value = (loaded.value(f"repository_defaults.languages.{key}") if repository is None
+                 else loaded.repository_value(repository, f"languages.{key}"))
         if value:
             clauses.append(f"{description} in {labels[value]}")
     return "Write " + "; ".join(clauses) + ".\n" if clauses else ""

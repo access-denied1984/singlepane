@@ -96,6 +96,14 @@ def test_prompt_line_uses_repository_override(home):
     assert line.startswith("Write commit messages in English;")
 
 
+def test_prompt_line_without_repository_ignores_repository_named_none(home):
+    from vataga.engine import languages
+    home.machine_layer('[repository_defaults.languages]\nowner = "en"\n[repositories.None.languages]\nowner = "ru"\n')
+    loaded = home.load()
+    assert "to the owner in English" in languages.prompt_line(loaded, None)
+    assert "to the owner in Russian" in languages.prompt_line(loaded, "None")
+
+
 def test_prompt_line_omits_all_empty_values(home):
     from vataga.engine import languages
     home.machine_layer('[repository_defaults.languages]\n' + ''.join(f'{key} = ""\n' for key in KEYS))
