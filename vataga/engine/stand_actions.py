@@ -34,7 +34,7 @@ def mask(ctx, role):
 
 def validate_words(ctx, step, hide):
     from . import run
-    if any(hide(word) != word for word in (step, *run.ACTIONS["stands up"].results)):
+    if any(hide(word) != word for word in (step, getattr(ctx, 'token', ''), *run.ACTIONS["stands up"].results)):
         raise run.LiveCheckError(hide("Sensitive configuration collision"))
 
 

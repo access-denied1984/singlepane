@@ -1964,6 +1964,12 @@ def record(ctx, step, done):
 def settle(ctx, step, found):
     """The outcome of a step's `Done`, `Pending` or `Aborted`, journalled."""
     if isinstance(found, Done):
+        if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository):
+            hide = stand_actions.mask(ctx, ctx.args["role"])
+            try:
+                stand_actions.validate_words(ctx, step, hide)
+            except LiveCheckError as error:
+                return Outcome(Wait(hide("configuration")), None, hide(str(error)))
         return record(ctx, step, found)
     if isinstance(found, Aborted):
         ctx.journal.append({"aborted": step, "reason": found.reason, "source": "engine", **marks_token(ctx)})
@@ -1976,9 +1982,13 @@ def settle(ctx, step, found):
 
 def journal_waiting(ctx, step, note):
     """A step held back with a `note` (a wait for a model, a busy lock) is journalled once per change of the note."""
+    hide = (stand_actions.mask(ctx, ctx.args["role"])
+            if ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx)
+            and surfaces.configured(ctx.loaded, ctx.engine.repository) else lambda value: value)
+    entry = hide({"waiting": step, "reason": note, "source": "engine"})
     last = next((e for e in reversed(ctx.journal.read()) if e.get("waiting") == step), None)
-    if note and (last is None or last["reason"] != note):
-        ctx.journal.append({"waiting": step, "reason": note, "source": "engine"})
+    if note and (last is None or last["reason"] != entry["reason"]):
+        ctx.journal.append(entry)
 
 
 def refuse(ctx, step, error):

@@ -513,3 +513,62 @@ def test_engine_recovery_waits_on_identifier_collision(context, tmp_path, monkey
     assert 'configuration' in outcome.pending.note.lower()
     assert 'web' not in outcome.pending.note
     assert len(ctx.journal.entries) == 1
+
+
+def test_waiting_record_masks_source_and_deduplicates(context, tmp_path, monkeypatch):
+    secret = tmp_path / 'password'
+    secret.write_text('engine')
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.fresh_head = lambda: ctx.facts.head
+    ctx.per = lambda head: {}
+    def executor(ctx, step):
+        ctx.do = 'stands up'
+        return run.KINDS['action']
+    monkeypatch.setattr(run, 'executor', executor)
+    stands.take(stands.folder(ctx.loaded), {'app': 1}, ('owner/app', 'owner/app#13', 0), {}, 1)
+    run.run_step(ctx, 'bring up')
+    run.run_step(ctx, 'bring up')
+    waiting = [e for e in ctx.journal.entries if e.get('waiting') == 'bring up']
+    assert len(waiting) == 1
+    assert waiting[0]['source'] == '***'
+    assert 'engine' not in str(waiting)
+
+
+@pytest.mark.parametrize('secret_value', ['branch-token', 'token'])
+def test_token_secret_collision_refuses_start_and_recovery(context, tmp_path, monkeypatch, secret_value):
+    secret = tmp_path / 'password'
+    secret.write_text(secret_value)
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.token = 'branch-token'
+    ctx.fresh_head = lambda: ctx.facts.head
+    ctx.per = lambda head: {}
+    def executor(ctx, step):
+        ctx.do = 'stands up'
+        return run.KINDS['action']
+    monkeypatch.setattr(run, 'executor', executor)
+    outcome = run.run_step(ctx, 'bring up')
+    assert isinstance(outcome.decision, run.Wait)
+    assert not ctx.journal.entries
+    assert not (stands.folder(ctx.loaded) / 'stands.lock').exists()
+    ctx.entries = [{'started': 'bring up', 'token': 'branch-token', 'surfaces': ['web'], 'check': {}, 'stands': []}]
+    ctx.journal.entries = list(ctx.entries)
+    recovered = run.recover(ctx)
+    assert recovered.pending is not None
+    assert recovered.running == (('configuration', 'branch-token'),)
+    assert len(ctx.journal.entries) == 1
+
+
+def test_result_refuses_token_collision_after_secret_changes(context, tmp_path, monkeypatch):
+    secret = tmp_path / 'password'
+    secret.write_text('unrelated')
+    ctx = context(CONFIG + f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n')
+    ctx.token = 'branch-token'
+    ctx.do = 'stands up'
+    ctx.fresh_head = lambda: ctx.facts.head
+    ctx.per = lambda head: {}
+    ctx.journal.entries = [{'started': 'bring up', 'token': 'branch-token'}]
+    secret.write_text('token')
+    outcome = run.settle(ctx, 'bring up', run.Done('ok', {}))
+    assert isinstance(outcome.decision, run.Wait)
+    assert len(ctx.journal.entries) == 1
+    assert run.unfinished(ctx.journal.entries)
