@@ -1338,7 +1338,7 @@ def live_check_text(ctx, role, folder=None):
     name = loaded.repository_value(ctx.engine.repository, "live_check.instructions")
     if role not in live_check_roles(ctx):
         return ""
-    result = stands_of_round(ctx)
+    result = stands_of_round(ctx, role)
     extra = surfaces.text(ctx, chosen_surfaces(ctx, result), result.get("stands", []), result.get("unavailable", []), folder) if result else ""
     extra = stand_actions.mask(ctx, role)(extra) if extra else extra
     if not name:
@@ -1393,7 +1393,7 @@ def live_check_env(ctx, role):
     if role not in live_check_roles(ctx):
         return {}
     table = {**ctx.loaded.table("repository_defaults.live_check.env"), **ctx.loaded.table(f"repositories.{ctx.engine.repository}.live_check.env")}
-    chosen = chosen_surfaces(ctx, stands_of_round(ctx))
+    chosen = chosen_surfaces(ctx, stands_of_round(ctx, role))
     conflicts = surfaces.env_conflicts(chosen, table)
     if conflicts:
         raise LiveCheckError("conflicting live-check variables: " + ", ".join(conflicts))
@@ -1427,7 +1427,7 @@ def check_selection(ctx, role, folder):
     check = role_check(ctx, role)
     from . import walk
     if check is walk and role in live_check_roles(ctx):
-        result = stands_of_round(ctx) or {}
+        result = stands_of_round(ctx, role) or {}
         recorded = result.get("check")
         if recorded is not None:
             return walk.scenarios.Selection([walk.scenarios.Scenario(
@@ -1459,20 +1459,20 @@ def role_prompt(ctx, role, folder, selection=None):
                          **words)
 
 
-def stands_of_round(ctx):
+def stands_of_round(ctx, role=None):
     """The latest stand result of the current round, or None."""
     for entry in reversed(getattr(ctx, "round", ())):
         if "result" not in entry or "role" in entry:
             continue
         action = action_of(getattr(ctx, "flow", None), entry.get("step"))
-        if action and action[0] == "stands up":
+        if action and action[0] == "stands up" and (role is None or action[1].get("role") == role):
             data = entry.get("data")
             return data if isinstance(data, dict) else {}
     return None
 
 
-def protect_stand_role(ctx):
-    result = stands_of_round(ctx)
+def protect_stand_role(ctx, role):
+    result = stands_of_round(ctx, role)
     return (result is not None and not (result.get("surfaces") == [] and "check" not in result)
             and bool(surfaces.configured(ctx.loaded, ctx.engine.repository)))
 
@@ -1498,7 +1498,7 @@ def surfaces_of_round(ctx):
 def role_ready(ctx, step):
     role = ctx.flow.role_of_node(step)
     try:
-        selected = [surface.name for surface in chosen_surfaces(ctx, stands_of_round(ctx))]
+        selected = [surface.name for surface in chosen_surfaces(ctx, stands_of_round(ctx, role))]
     except LiveCheckError as error:
         return Pending(str(error))
     ctx.tools = tools.needed(ctx.loaded, role, selected, ctx.engine.repository)
@@ -1596,7 +1596,7 @@ def role_run(ctx, step):
         if selection is not None and (errors := role_check(ctx, role).refusal(ctx, selection)):       # nothing is started
             return Done(role_check(ctx, role).NONE, {"errors": errors}, ctx.facts.head)
         prompt = role_prompt(ctx, role, folder, selection)
-        if protect_stand_role(ctx):
+        if protect_stand_role(ctx, role):
             prompt = stand_actions.mask(ctx, role)(prompt)
     except inputs.InputUnavailable as error:        # nothing is journalled: the step is tried again
         return Pending(str(error))
@@ -1610,9 +1610,9 @@ def role_run(ctx, step):
                         **untouched_start(ctx, role, folder),
                         **marks(ctx, step),
                         **({"snapshot": snapshot} if snapshot else {}),
-                        **({"check": (stands_of_round(ctx) or {}).get("check") if role_check(ctx, role) is checks.CHECKS["walk"] and role in live_check_roles(ctx) and (stands_of_round(ctx) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
+                        **({"check": (stands_of_round(ctx, role) or {}).get("check") if role_check(ctx, role) is checks.CHECKS["walk"] and role in live_check_roles(ctx) and (stands_of_round(ctx, role) or {}).get("check") is not None else role_check(ctx, role).record(selection, lambda text: settings_view.redact_all(text, list(env.values())))} if selection is not None else {}),
                         **({"per": bound} if bound else {})}        # known before the agent exists
-    if protect_stand_role(ctx):
+    if protect_stand_role(ctx, role):
         hide = stand_actions.mask(ctx, role)
         identifiers = [identifier for thread, comments in snapshot.items() for identifier in (thread, *comments)]
         identity = {key: value for key, value in entry.items() if key != 'source'}
@@ -2048,7 +2048,7 @@ def run_step(ctx, step):
         return Outcome(Wait(step), None, stop.note)
     stand_action = ctx.do == "stands up" and ctx.args["role"] in live_check_roles(ctx) and surfaces.configured(ctx.loaded, ctx.engine.repository)
     role = ctx.flow.role_of_node(step) if kind is KINDS['role'] else None
-    role_hide = stand_actions.mask(ctx, role) if role and protect_stand_role(ctx) else None
+    role_hide = stand_actions.mask(ctx, role) if role and protect_stand_role(ctx, role) else None
     hide = stand_actions.mask(ctx, ctx.args["role"]) if stand_action else lambda value: value
     try:
         if stand_action:

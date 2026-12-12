@@ -330,7 +330,7 @@ def test_without_uses_previous_failed_stands(context, monkeypatch):
     previous = {'surfaces': ['web'], 'check': {'scenarios': []}, 'stands': [],
                 'failed': [{'stand': 'api', 'slot': 1, 'exit': 1, 'tail': ''}]}
     ctx.args['without'] = True
-    monkeypatch.setattr(run, 'stands_of_round', lambda ctx: previous)
+    monkeypatch.setattr(run, 'stands_of_round', lambda ctx, role=None: previous)
     monkeypatch.setattr(walk, 'select', lambda *args: pytest.fail('selection read again'))
     result = action(ctx)
     assert result.result == 'ok'
@@ -447,7 +447,7 @@ def test_record_preserves_selection_when_node_is_role(context, tmp_path, monkeyp
     assert entry['data']['stands'][0]['slot'] == 1
     assert entry['data']['check']['scenarios'][0]['steps'][0]['text'] == 'ready ***'
     ctx.round = ctx.journal.entries
-    monkeypatch.setattr(run, 'action_of', lambda flow, node: ('stands up', {}) if node == 'qa' else None)
+    monkeypatch.setattr(run, 'action_of', lambda flow, node: ('stands up', {'role': 'qa'}) if node == 'qa' else None)
     monkeypatch.setattr(walk, 'select', lambda *args: pytest.fail('selected again'))
     selected = run.check_selection(ctx, 'qa', '/tmp/safe')
     assert selected.scenarios[0].name == 'original'
@@ -874,3 +874,84 @@ def test_masked_stand_records_preserve_answered_role_history(context, tmp_path, 
     history = run.history(entries, 'qa')
     assert 'Which option?' in history
     assert 'Proceed' in history
+
+
+def test_role_uses_its_own_stand_result_across_round(context, monkeypatch, tmp_path):
+    secret = tmp_path / 'password'
+    secret.write_text('surface-secret')
+    config = CONFIG.replace('roles = ["qa"]', 'roles = ["qa", "reviewer"]').replace('stand = "app"', 'stand = "app"\ntools = ["browser"]')
+    config += f'\n[repositories."owner/app".live_check.surfaces.web.env]\nPASSWORD = "{{file:{secret}}}"\n'
+    ctx = context(config)
+    qa = action(ctx).data
+    other = {'surfaces': [], 'stands': [], 'unavailable': [], 'check': {'scenarios': []}}
+    ctx.round = [{'step': 'first', 'result': 'ok', 'data': qa},
+                 {'step': 'second', 'result': 'ok', 'data': other}]
+    monkeypatch.setattr(run, 'action_of', lambda flow, node: ('stands up', {'role': {'first': 'qa', 'second': 'reviewer'}[node]}))
+    assert run.check_selection(ctx, 'qa', tmp_path).scenarios[0].name == 'example'
+    assert 'Surface web' in run.live_check_text(ctx, 'qa', tmp_path)
+    assert 'Surface web' not in run.live_check_text(ctx, 'reviewer', tmp_path)
+    ctx.flow.role_of_node = lambda step: step
+    ctx.engine.choose = lambda *args, **kwargs: providers.Pick('codex:terra')
+    monkeypatch.setattr(run, 'skills_missing', lambda *args: None)
+    run.role_ready(ctx, 'qa')
+    assert ctx.tools == ['browser']
+    run.role_ready(ctx, 'reviewer')
+    assert ctx.tools == []
+    assert run.live_check_env(ctx, 'qa') == {'PASSWORD': 'surface-secret'}
+    assert run.live_check_env(ctx, 'reviewer') == {}
+    assert run.stands_of_round(ctx, 'qa') == qa
+    assert run.stands_of_round(ctx, 'reviewer') == other
+    assert run.stands_of_round(ctx, 'worker') is None
+
+
+def test_recovery_ignores_other_stands_in_same_round(context, monkeypatch):
+    ctx = context(CONFIG + '\n[stands.api]\nup = ""\ndown = ""\n')
+    where = stands.folder(ctx.loaded)
+    owner = ('owner/app', 'owner/app#12', 0)
+    stands.take(where, {'api': 1}, owner, {}, 1)
+    stands.update(where, 'api', 1, state='held')
+    update = stands.update
+    monkeypatch.setattr(stands, 'update', lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('crash')))
+    with pytest.raises(RuntimeError):
+        action(ctx)
+    monkeypatch.setattr(stands, 'update', update)
+    result = run.ACTIONS['stands up'].recover(ctx, 'bring up', ctx.journal.entries)
+    assert result.result == 'ok'
+    assert [item['stand'] for item in result.data['stands']] == ['app']
+    assert {claim.stand: claim.state for claim in stands.read(where)} == {'api': 'held', 'app': 'held'}
+
+
+def test_without_keeps_only_stands_for_served_role(context, monkeypatch):
+    ctx = context(CONFIG + '\n[stands.api]\nup = ""\ndown = ""\n')
+    where = stands.folder(ctx.loaded)
+    owner = ('owner/app', 'owner/app#12', 0)
+    stands.take(where, {'app': 1, 'api': 1}, owner, {}, 1)
+    for name in ('app', 'api'):
+        stands.update(where, name, 1, state='held')
+    qa = {'surfaces': ['web'], 'check': {'scenarios': []}, 'stands': [{'stand': 'app', 'slot': 1, 'outputs': {}}], 'failed': []}
+    other = {'surfaces': [], 'check': {'scenarios': []}, 'stands': [{'stand': 'api', 'slot': 1, 'outputs': {}}], 'failed': []}
+    ctx.round = [{'step': 'first', 'result': 'failed', 'data': qa}, {'step': 'second', 'result': 'failed', 'data': other}]
+    monkeypatch.setattr(run, 'action_of', lambda flow, node: ('stands up', {'role': {'first': 'qa', 'second': 'reviewer'}[node]}))
+    ctx.args['without'] = True
+    result = action(ctx)
+    assert [item['stand'] for item in result.data['stands']] == ['app']
+    assert result.data['surfaces'] == ['web']
+
+
+@pytest.mark.parametrize('change', ['released', 'replaced', 'stopping'])
+def test_recovery_rejects_missing_or_changed_recorded_claim(context, change):
+    ctx = context()
+    action(ctx)
+    where = stands.folder(ctx.loaded)
+    if change in ('released', 'replaced'):
+        stands.release(where, 'app', 1)
+        if change == 'replaced':
+            stands.take(where, {'app': 1}, ('owner/app', 'owner/app#13', 0), {}, 1)
+    else:
+        stands.update(where, 'app', 1, state='stopping')
+    result = run.ACTIONS['stands up'].recover(ctx, 'bring up', ctx.journal.entries)
+    assert result.result == 'failed'
+    if change == 'replaced':
+        assert stands.read(where)[0].ref == 'owner/app#13'
+    if change == 'stopping':
+        assert stands.read(where)[0].state == 'stopping'

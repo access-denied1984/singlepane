@@ -85,9 +85,11 @@ def up_run(ctx, step):
         return run.Done(result, hide(data))
 
     if ctx.args.get('without'):
-        previous = run.stands_of_round(ctx) or {}
+        previous = run.stands_of_round(ctx, role) or {}
         owner = (repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
-        held = [claim for claim in stands.claims_of(stands.folder(ctx.loaded), owner) if claim.state == 'held']
+        selected = {surface.stand for surface in run.chosen_surfaces(ctx, previous) if surface.stand}
+        held = [claim for claim in stands.claims_of(stands.folder(ctx.loaded), owner)
+                if claim.state == 'held' and claim.stand in selected]
         old = {item['stand']: item for item in previous.get('stands', [])}
         kept = [old.get(claim.stand, {'stand': claim.stand, 'slot': claim.slot,
                  'outputs': {k: hide(v) for k, v in ctx.loaded.table(f'stands.{claim.stand}.outputs').items()}})
@@ -172,11 +174,13 @@ def up_recover(ctx, step, started):
     hide = mask(ctx, ctx.args["role"])
     validate_words(ctx, step, hide)
     owner = (ctx.engine.repository, ctx.ref.text(), rounds.last_ended(ctx.entries) + 1)
-    claims = stands.claims_of(stands.folder(ctx.loaded), owner)
+    expected = record.get("stands")
+    wanted = {(item["stand"], item["slot"]) for item in expected} if expected is not None else set()
+    claims = [claim for claim in stands.claims_of(stands.folder(ctx.loaded), owner)
+              if (claim.stand, claim.slot) in wanted]
     if any(hide(name) != name for name in [*record["surfaces"], *(c.stand for c in claims)]):
         raise run.LiveCheckError(hide("Sensitive configuration collision"))
     data = {"surfaces": record["surfaces"], "check": record["check"], "stands": [], "unavailable": []}
-    expected = record.get("stands")
     actual = sorted((c.stand, c.slot) for c in claims)
     if expected is None or actual != sorted((item["stand"], item["slot"]) for item in expected):
         return run.Done("failed", mask(ctx, ctx.args["role"])({**data, "failed": [], "reason": "stand claims changed during recovery"}))
